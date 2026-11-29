@@ -14,6 +14,8 @@ import { calculateDistanceMeters } from './utils/geoUtils';
 import { escapeHtml, markCannotMessage, sendTelegramMessage, userMentionHtml } from './utils/telegramNotify';
 import { isAdmin, adminIds } from './news';
 import { priceShort } from './texts';
+import { sendWithButtons, Btn } from './wishes';
+import { meetupCreatePath } from './eventTemplates';
 
 /**
  * Шаг 3: «Умный сбор от бота + Карта спроса + Персональные подборки (2–5 встреч)».
@@ -124,6 +126,117 @@ const SmartUserPrefSchema = new Schema<ISmartUserPref>(
 
 export const SmartUserPref: mongoose.Model<ISmartUserPref> =
   (mongoose.models.SmartUserPref as mongoose.Model<ISmartUserPref>) || model<ISmartUserPref>('SmartUserPref', SmartUserPrefSchema);
+
+interface ISmartHostPushLog {
+  campaign: string;
+  telegramId: number;
+  sentAt: Date;
+  delivered: boolean;
+}
+
+const SmartHostPushLogSchema = new Schema<ISmartHostPushLog>(
+  {
+    campaign: { type: String, required: true },
+    telegramId: { type: Number, required: true },
+    sentAt: { type: Date, default: Date.now },
+    delivered: { type: Boolean, default: false }
+  },
+  { timestamps: false }
+);
+SmartHostPushLogSchema.index({ campaign: 1, telegramId: 1 }, { unique: true });
+
+export const SmartHostPushLog: mongoose.Model<ISmartHostPushLog> =
+  (mongoose.models.SmartHostPushLog as mongoose.Model<ISmartHostPushLog>) ||
+  model<ISmartHostPushLog>('SmartHostPushLog', SmartHostPushLogSchema);
+
+const HOST_PUSH_CAMPAIGN = 'smart_gather_launch_v1';
+const pendingHostFeedback = new Map<number, number>(); // telegramId -> expiresAt
+let hostPushBusy = false;
+
+export const DEFAULT_HOST_PUSH_HTML =
+  `👋 <b>Привет! Это Миша, автор ГУЛЯЙ!</b>\n\n` +
+  `Спасибо, что собираешь людей в Минске - именно на таких встречах держится живой город 🧡\n\n` +
+  `Я только что добавил три новые штуки специально для организаторов, загляни потестировать:\n\n` +
+  `🔔 <b>Подписка на тебя как автора.</b> В карточках твоих сходок (и в боте после оценки «😍 Отлично») появилась кнопка «Звать меня на новые встречи автора». Своя тёплая аудитория теперь копится прямо внутри ГУЛЯЙ!, а рядом с именем видны живые оценки 😍 от участников.\n\n` +
+  `📊 <b>Живая «Карта спроса» в анкете сходки.</b> Когда выбираешь платный формат с фиксированной оплатой организатору, приложение сразу показывает, сколько активных ребят за последние 7-14 дней интересуются твоей темой и в каких районах Минска им удобнее.\n\n` +
+  `🎯 <b>«Умный сбор» + 2 бесплатных тест-драйва.</b> Для дружеских бесплатных сходок бот по-прежнему бесплатно зовёт людей с похожими желаниями. А для платных авторских игр, экскурсий и мастер-классов появился точечный подбор по всему Минску с учётом интересов и бюджета - первые 2 такие встречи можно протестировать бесплатно.\n\n` +
+  `Попробуй открыть создание встречи, пощёлкать рубрики и посмотреть живой спрос. А если появятся идеи или пожелания - жми кнопку ниже, буду очень рад твоей обратной связи!\n\n` +
+  `🤗 Миша Спасатель`;
+
+const hostPushButtons = (): Btn[][] => [
+  [{ text: '➕ Собрать встречу и проверить', path: meetupCreatePath() }],
+  [{ text: '🗓 Открыть ленту сходок', path: '?tab=events' }],
+  [{ text: '💬 Написать Мише впечатление', data: 'sghp:fb' }]
+];
+
+async function collectOrganizerRecipients() {
+  const now = Date.now();
+  const [events, sentIds] = await Promise.all([
+    Event.find(
+      {
+        isActive: { $ne: false },
+        $or: [
+          { externalSource: { $exists: false } },
+          { externalSource: { $ne: 'threads' } },
+          { externalClaimedBy: { $exists: true, $ne: null } }
+        ]
+      },
+      {
+        dateTime: 1,
+        isPaid: 1,
+        price: 1,
+        'creator.telegramId': 1,
+        'participants.telegramId': 1,
+        'participants.noShowAt': 1
+      }
+    ).lean(),
+    SmartHostPushLog.distinct('telegramId', { campaign: HOST_PUSH_CAMPAIGN, delivered: true })
+  ]);
+
+  const allHostSet = new Set<number>();
+  const heldHostSet = new Set<number>();
+  const paidHostSet = new Set<number>();
+  const heldCountMap = new Map<number, number>();
+
+  for (const e of events) {
+    const hostId = Number(e.creator?.telegramId);
+    if (!hostId || hostId <= 0) continue;
+    allHostSet.add(hostId);
+    if (e.isPaid || (typeof e.price === 'number' && e.price > 0)) paidHostSet.add(hostId);
+    if (new Date(e.dateTime).getTime() < now) {
+      const came = new Set((e.participants || []).filter((p) => !p.noShowAt).map((p) => p.telegramId));
+      if (came.size >= 2) {
+        heldHostSet.add(hostId);
+        heldCountMap.set(hostId, (heldCountMap.get(hostId) || 0) + 1);
+      }
+    }
+  }
+
+  const admins = new Set(adminIds());
+  const alreadySet = new Set((sentIds as number[]).map(Number));
+
+  const users = await User.find(
+    {
+      telegramId: { $in: [...allHostSet] },
+      isBanned: { $ne: true },
+      canMessage: { $ne: false }
+    },
+    { telegramId: 1, firstName: 1, username: 1 }
+  ).lean();
+
+  const reachableAll = users.filter((u) => !admins.has(u.telegramId) && !alreadySet.has(u.telegramId));
+  const reachableHeld = reachableAll.filter((u) => heldHostSet.has(u.telegramId));
+  const reachablePaid = reachableAll.filter((u) => paidHostSet.has(u.telegramId));
+
+  return {
+    reachableAll,
+    reachableHeld,
+    reachablePaidCount: reachablePaid.length,
+    alreadySentCount: alreadySet.size,
+    totalHostsInDb: allHostSet.size,
+    heldCountMap
+  };
+}
 
 const tgCall = async (method: string, body: any): Promise<any> => {
   if (!process.env.TELEGRAM_BOT_TOKEN) return null;
@@ -845,7 +958,151 @@ export async function handleSmartGatherCallback(query: any): Promise<boolean> {
     return true;
   }
 
+  if (data === 'sghp:fb') {
+    pendingHostFeedback.set(fromId, Date.now() + 30 * MIN);
+    await answer('Жду твоё сообщение 🙂');
+    sendTelegramMessage(
+      chatId,
+      `💬 Напиши одним сообщением, как тебе новые возможности для организаторов или чего не хватает для твоих встреч - я сразу передам Мише 🙂`
+    );
+    return true;
+  }
+
+  if (data === 'sghp:test' || data === 'sghp:send:held' || data === 'sghp:send:all') {
+    if (!isAdmin(fromId)) {
+      await answer('Только для автора проекта', true);
+      return true;
+    }
+
+    if (data === 'sghp:test') {
+      await answer('Отправляю тестовое уведомление тебе!');
+      await sendWithButtons(chatId, DEFAULT_HOST_PUSH_HTML, hostPushButtons());
+      return true;
+    }
+
+    if (hostPushBusy) {
+      await answer('Рассылка уже идёт, подожди пару секунд', true);
+      return true;
+    }
+
+    hostPushBusy = true;
+    try {
+      const targetMode = data === 'sghp:send:held' ? 'held' : 'all';
+      const { reachableAll, reachableHeld } = await collectOrganizerRecipients();
+      const recipients = targetMode === 'held' ? reachableHeld : reachableAll;
+
+      await answer(recipients.length ? `Запускаю отправку (${recipients.length} чел.)` : 'Всем из этого списка уже отправлено');
+      if (messageId) {
+        await tgCall('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+      }
+      if (!recipients.length) {
+        sendTelegramMessage(chatId, '👌 Все организаторы из выбранного списка уже получили это уведомление.');
+        return true;
+      }
+
+      sendTelegramMessage(
+        chatId,
+        `⏳ Запускаю рассылку организаторам (${targetMode === 'held' ? 'проведшим сходки' : 'всем создававшим встречи'}): <b>${recipients.length}</b> чел.…`
+      );
+
+      let deliveredCount = 0;
+      let failedCount = 0;
+      const buttons = hostPushButtons();
+
+      for (const u of recipients) {
+        const ok = await sendWithButtons(u.telegramId, DEFAULT_HOST_PUSH_HTML, buttons).catch(() => false);
+        if (ok) deliveredCount++;
+        else failedCount++;
+        await SmartHostPushLog.updateOne(
+          { campaign: HOST_PUSH_CAMPAIGN, telegramId: u.telegramId },
+          { $set: { sentAt: new Date(), delivered: Boolean(ok) } },
+          { upsert: true }
+        ).catch(() => {});
+        await new Promise((r) => setTimeout(r, 65));
+      }
+
+      sendTelegramMessage(
+        chatId,
+        `✅ <b>Уведомление организаторам отправлено!</b>\nДоставлено: <b>${deliveredCount}</b> · не дошло: ${failedCount}`
+      );
+    } finally {
+      hostPushBusy = false;
+    }
+    return true;
+  }
+
   return false;
+}
+
+export async function handleSmartGatherHostReply(message: any): Promise<boolean> {
+  const fromId = Number(message.from?.id);
+  const text: string = typeof message.text === 'string' ? message.text.trim() : '';
+  if (!fromId || !text || text.startsWith('/')) return false;
+
+  const expiresAt = pendingHostFeedback.get(fromId);
+  if (!expiresAt) return false;
+  pendingHostFeedback.delete(fromId);
+  if (Date.now() > expiresAt) return false;
+
+  const heldEvents = await Event.countDocuments({
+    'creator.telegramId': fromId,
+    isActive: { $ne: false },
+    dateTime: { $lt: new Date() }
+  }).catch(() => 0);
+
+  const authorLink = userMentionHtml({
+    telegramId: fromId,
+    firstName: message.from?.first_name || 'Организатор',
+    username: message.from?.username
+  });
+  const adminNote =
+    `💌 <b>Отзыв от организатора</b>\n` +
+    `От: ${authorLink} · встреч в архиве: ${heldEvents}\n\n` +
+    `${escapeHtml(text)}`;
+
+  for (const adminId of adminIds()) {
+    await sendTelegramMessage(adminId, adminNote);
+  }
+  await sendTelegramMessage(message.chat.id, 'Спасибо большое! Я передал твоё сообщение Мише 🤗');
+  return true;
+}
+
+export async function handleSmartGatherCommand(message: any): Promise<boolean> {
+  const text: string = (message.text || '').trim();
+  if (!/^\/hostpush(@\w+)?(\s|$)/i.test(text)) return false;
+  if (!isAdmin(message.from?.id)) return true;
+
+  const chatId = message.chat.id;
+  const { reachableAll, reachableHeld, reachablePaidCount, alreadySentCount, totalHostsInDb } = await collectOrganizerRecipients();
+  const sampleNames = reachableAll
+    .slice(0, 10)
+    .map((u) => escapeHtml(u.firstName || 'Без имени'))
+    .join(', ');
+
+  const previewHtml =
+    `📣 <b>Предпросмотр /hostpush (уведомление организаторам)</b>\n\n` +
+    `Всего авторов встреч в базе: <b>${totalHostsInDb}</b>\n` +
+    `Доступны для отправки сейчас:\n` +
+    `• уже провели состоявшиеся сходки (от 2 чел.): <b>${reachableHeld.length}</b> чел.\n` +
+    `• все, кто собирал встречи в ГУЛЯЙ!: <b>${reachableAll.length}</b> чел. (из них платные форматы пробовали ${reachablePaidCount})\n` +
+    `• уже получили это уведомление ранее: ${alreadySentCount}\n` +
+    (sampleNames ? `• примеры в списке: ${sampleNames}${reachableAll.length > 10 ? '…' : ''}\n` : '') +
+    `\n<b>Текст, который увидят организаторы:</b>\n` +
+    `─────────────────\n` +
+    `${DEFAULT_HOST_PUSH_HTML}\n` +
+    `─────────────────\n` +
+    `<i>Сначала нажми «Прислать тест мне», чтобы посмотреть сообщение с кнопками на своём телефоне. Повторно одним и тем же людям бот не отправит.</i>`;
+
+  const rows: Btn[][] = [[{ text: '🧪 Прислать тест мне', data: 'sghp:test' }]];
+  if (reachableHeld.length > 0) {
+    rows.push([{ text: `📨 Отправить проведшим сходки (${reachableHeld.length})`, data: 'sghp:send:held' }]);
+  }
+  if (reachableAll.length > 0) {
+    rows.push([{ text: `📨 Отправить всем организаторам (${reachableAll.length})`, data: 'sghp:send:all' }]);
+  }
+
+  await sendWithButtons(chatId, previewHtml, rows);
+  return true;
 }
 
 // ---------- Причины подбора для ленты пользователя ----------

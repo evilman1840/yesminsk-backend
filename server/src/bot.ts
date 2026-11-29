@@ -26,7 +26,7 @@ import { handleDigestCommand } from './digest';
 import { handleAfishaCommand, handleAfishaCallback, handleAfishaEditMessage } from './afisha';
 import { handleThreadsCommand, handleThreadsCallback, handleThreadsEditMessage, handleThreadsLinkMessage } from './threadsCurator';
 import { handleHostFollowCallback } from './hostFollow';
-import { handleSmartGatherCallback } from './smartGather';
+import { handleSmartGatherCallback, handleSmartGatherCommand, handleSmartGatherHostReply } from './smartGather';
 import { handleInviteStart } from './invites';
 import { markCanMessage } from './utils/telegramNotify';
 import { handlePlaceMessage, handlePlaceCallback } from './places';
@@ -107,6 +107,8 @@ async function handleMessage(message: any, chatId: number) {
   if (await handleOwnTimeReply(message)) return;
   // Пара слов организатору после «Как прошло?»
   if (await handleFeedbackText(message)) return;
+  // Ответ организатора на кнопку «Написать Мише впечатление»
+  if (await handleSmartGatherHostReply(message)) return;
   // Таблицы (CSV-файл) и шаблоны (/template) — раньше мест, чтобы файл не попал в черновик места
   if (await handleCsvMessage(message)) return;
   // Добавление мест (/place …) — раньше новостей, чтобы фото места не попали в новости
@@ -127,6 +129,7 @@ async function handleMessage(message: any, chatId: number) {
   if (await handleIdeasCommand(message)) return;
   if (await handleDigestCommand(message)) return;
   if (await handleThreadsCommand(message)) return;
+  if (await handleSmartGatherCommand(message)) return;
   if (await handleAfishaCommand(message)) return;
   if (await handleFeedbackCommand(message)) return;
   if (await handleTemplatesCommand(message)) return;
