@@ -1,10 +1,13 @@
-import { ANALYTICS_PRIVACY_VERSION, AnalyticsProperties, ClientAnalyticsEvent, CLIENT_EVENTS, DONATION_METHODS, ELEMENTS, SCREENS, UUID, NOTICE_KINDS } from './contract';
+import { AnalyticsProperties, ClientAnalyticsEvent, CLIENT_EVENTS, DONATION_METHODS, ELEMENTS, SCREENS, UUID, NOTICE_KINDS } from './contract';
+import { LEGAL_VERSION } from '../legalVersion';
 export function analyticsAllowed(configured: boolean, user: { hasAgreedToRules?: boolean; legalVersion?: string; isBanned?: boolean } | null, excluded: boolean): boolean {
-  return Boolean(configured && !excluded && user?.hasAgreedToRules && !user.isBanned && user.legalVersion === ANALYTICS_PRIVACY_VERSION);
+  return Boolean(configured && !excluded && user?.hasAgreedToRules && !user.isBanned && user.legalVersion === LEGAL_VERSION);
 }
 export function cleanProperties(value: unknown): AnalyticsProperties {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const output: AnalyticsProperties = {};
+  if (raw.navigation_layout === 'drawer_v1') output.navigation_layout = raw.navigation_layout;
+  if (typeof raw.has_badge === 'boolean') output.has_badge = raw.has_badge;
   if (SCREENS.includes(raw.screen as any)) output.screen = raw.screen as any;
   if (ELEMENTS.includes(raw.element as any)) output.element = raw.element as any;
   for (const [key, max] of [['active_ms',120000],['filters_count',20],['answered_count',8]] as const) {

@@ -1,12 +1,31 @@
 /** Shared allowlist. No free text, DOM content, URLs, entity IDs, or questionnaire answers. */
-export const ANALYTICS_PRIVACY_VERSION = '2026-11-19';
 export const SCREENS = ['map','people','meetups','places','news','games','profile','registration'] as const;
 export type AnalyticsScreen = typeof SCREENS[number];
 export const NOTICE_KINDS = ['bot','username','meetup','create','wish','poll','author','serial','buddy','profile','pin','nearby','safety'] as const;
 export type AnalyticsNotice = typeof NOTICE_KINDS[number];
 export const DONATION_METHODS = ['card','erip','phone','stars'] as const;
 export type AnalyticsDonationMethod = typeof DONATION_METHODS[number];
+export const NAVIGATION_LABELS = {
+  nav_menu: 'Меню и уведомления',
+  nav_avatar: 'Аватарка профиля',
+  menu_for_you: 'Меню · Подобрано для тебя',
+  menu_likes: 'Меню · Передали привет',
+  menu_matches: 'Меню · На связи и чаты',
+  menu_news: 'Меню · Новости',
+  menu_my_events: 'Меню · Мои сходки',
+  menu_authors: 'Меню · Мои авторы',
+  menu_wishes: 'Меню · Мои желания',
+  menu_hosts: 'Меню · Организаторы месяца',
+  menu_places: 'Меню · Места',
+  menu_donate: 'Меню · Поддержать проект',
+  account_edit: 'Профиль · Анкета и фото',
+  account_interests: 'Профиль · Интересы и бюджет',
+  account_comfort: 'Профиль · С кем комфортно',
+  account_status: 'Профиль · Редактор статуса',
+} as const;
+export type NavigationElement = keyof typeof NAVIGATION_LABELS;
 export const ELEMENTS = [
+  ...(Object.keys(NAVIGATION_LABELS) as NavigationElement[]),
   'nav_map','nav_people','nav_meetups','nav_places','nav_news','nav_games','nav_profile',
   'people_filters','meetup_create','meetup_join','person_wave','chat_open',
   'profile_save','profile_questionnaire','profile_help','profile_donate',
@@ -31,6 +50,8 @@ export const SERVER_EVENTS = [
 export type ClientEventName = typeof CLIENT_EVENTS[number];
 export type ServerEventName = typeof SERVER_EVENTS[number];
 export interface AnalyticsProperties {
+  navigation_layout?: 'drawer_v1';
+  has_badge?: boolean;
   screen?: AnalyticsScreen;
   element?: AnalyticsElement;
   active_ms?: number;
@@ -47,6 +68,7 @@ export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-
 
 export const SCREEN_LABELS: Record<AnalyticsScreen,string> = {map:'Карта',people:'Люди',meetups:'Сходки',places:'Места',news:'Новости',games:'Игры',profile:'Я',registration:'Регистрация'};
 export const ELEMENT_LABELS: Record<AnalyticsElement,string> = {
+ ...NAVIGATION_LABELS,
  nav_map:'Вкладка Карта',nav_people:'Вкладка Люди',nav_meetups:'Вкладка Сходки',nav_places:'Вкладка Места',nav_news:'Вкладка Новости',nav_games:'Вкладка Игры',nav_profile:'Вкладка Я',
  people_filters:'Фильтры людей',meetup_create:'Создать сходку',meetup_join:'Записаться на сходку',person_wave:'Отправить привет',chat_open:'Открыть переписку',
  profile_save:'Сохранить анкету',profile_questionnaire:'Подробные вопросы',profile_help:'Как работает приложение',profile_donate:'Поддержать проект',

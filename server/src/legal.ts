@@ -1,12 +1,13 @@
 import { User } from './models/User';
 import { deleteAvatar } from './avatars';
+import { LEGAL_VERSION } from './legalVersion';
+export { LEGAL_VERSION } from './legalVersion';
 
 /**
  * Пользовательское соглашение и Политика (тексты — во фронте, src/texts/legal.ts).
- * Обновили редакцию: поменяйте LEGAL_VERSION здесь и во фронте и сдвиньте LEGAL_GRACE_UNTIL
+ * Обновили редакцию: поменяйте LEGAL_VERSION в legalVersion.ts и во фронте и сдвиньте LEGAL_GRACE_UNTIL
  * на ~2 недели вперёд — столько анкеты не принявших ещё видны другим
  */
-export const LEGAL_VERSION = '2026-11-27';
 export const LEGAL_GRACE_UNTIL = new Date('2026-12-11T00:00:00+03:00');
 
 // Условие для показа анкеты другим: после льготного срока — только принявшие текущую редакцию
