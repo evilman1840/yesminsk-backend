@@ -373,6 +373,11 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
     if (!isDraft) userObj.waves = await waveQuota(user).catch(() => undefined); // дневной лимит 👋: сколько осталось
     userObj.liveStatus = activeLiveStatus(user);
     userObj.nearby = nearbySettingsOf(user); // блок «Сходки рядом» в анкете
+    await ensureHostStats();
+    const myHost = hostInfo(user.telegramId);
+    userObj.hostedCount = myHost?.held || undefined;
+    userObj.hostActive = myHost?.active || undefined;
+    userObj.attendedCount = attendedCount(user.telegramId);
 
     res.json(userObj);
   } catch (err: any) {
