@@ -1,0 +1,1019 @@
+import { Express, Response } from 'express';
+import mongoose, { Schema, model, Types } from 'mongoose';
+import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
+import { Event, IEvent, IEventSmartGather } from './models/Event';
+import { User } from './models/User';
+import { Wish } from './models/Wish';
+import { HostFollow, HostFollowPing } from './hostFollow';
+import { audienceUsersQuery } from './eventAudience';
+import { theirPreferencesAllow } from './preferences';
+import { freeSeats, joinBlockReason } from './eventJoin';
+import { eventSummaryHtml, eventAppPath } from './eventNotify';
+import { invitePoint, isKnownArea, nearestArea } from './utils/userLocation';
+import { calculateDistanceMeters } from './utils/geoUtils';
+import { escapeHtml, markCannotMessage, sendTelegramMessage, userMentionHtml } from './utils/telegramNotify';
+import { isAdmin, adminIds } from './news';
+import { priceShort } from './texts';
+
+/**
+ * Шаг 3: «Умный сбор от бота + Карта спроса + Персональные подборки (2–5 встреч)».
+ *
+ * 1. Фильтр живой активности:
+ *    - Ядро (Волна 1): заходили за последние 7 дней.
+ *    - Тёплые (Волна 2): заходили 8–14 дней назад (добираем, только если ядра меньше 120 человек).
+ *    - Старше 14 дней: в коммерческий «Умный сбор» не попадают.
+ * 2. Бюджет и интерес важнее района:
+ *    - Жёстко уважаем бюджет из анкеты (не шлём платные тем, кто выбрал «только бесплатные», и дороже выбранного потолка).
+ *    - География по умолчанию — весь Минск по совпадению интересов (удобный район даёт плюс к сортировке, но не отсекает).
+ * 3. Бережная доставка без спама:
+ *    - В боте не чаще 1 раза в 60 часов (~2,5 раза в неделю): если накопилось 2–5 подходящих встреч, склеиваем в одну подборку.
+ *    - Анти-дубль: если человек уже посмотрел подборку в приложении («Для тебя»), бот лишний раз не пишет.
+ *    - Первые 2 коммерческие встречи каждому ведущему — бесплатный тест-драйв «Умного сбора».
+ */
+
+const MIN = 60 * 1000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const MINSK = 3 * HOUR;
+
+export const SMART_FREE_TRIALS = 2;
+const MATCH_DELAY = 15 * MIN;         // даём ведущему 15 минут поправить опечатку после публикации
+const MATCH_MAX_AGE = 48 * HOUR;
+const TARGET_CORE = 120;              // если ядра 7 дней хватает, вторую волну (8–14 дней) не трогаем
+const MAX_MATCHES_PER_EVENT = 140;    // потолок подбора на одну встречу
+const BUNDLE_COOLDOWN = 60 * HOUR;    // не чаще 1 подборки раз в 2,5 дня
+const SNOOZE_DAYS = 5;                // «🙅 Реже подборки» — тишина на 5 дней
+const STRIKE_MUTE_DAYS = 30;          // 3 нажатия «Не моё» на рубрику — приглушаем рубрику на месяц
+const AREA_RADIUS_M = 3000;           // если ведущий сам выбрал локальный сбор рядом с местом
+
+// Сопоставление категорий сходок с ответами анкеты questionnaire.ts
+const CATEGORY_ACTIVITIES: Record<string, { options: string[]; legacy?: string; label: string; emoji: string }> = {
+  walk: { options: ['Прогулки по городу', 'Прогулки с собаками'], legacy: 'walk', label: 'прогулки по городу', emoji: '🚶' },
+  cafe: { options: ['Кофе и разговоры', 'Кафе и рестораны'], legacy: 'cafe_bar', label: 'кофе и разговоры', emoji: '☕' },
+  restaurant: { options: ['Кафе и рестораны', 'Кофе и разговоры'], legacy: 'cafe_bar', label: 'кафе и ужины', emoji: '🍽' },
+  bar: { options: ['Бары', 'Вечеринки и танцы'], legacy: 'cafe_bar', label: 'бары и вечера', emoji: '🍸' },
+  cafe_bar: { options: ['Кофе и разговоры', 'Кафе и рестораны', 'Бары'], legacy: 'cafe_bar', label: 'кафе и разговоры', emoji: '☕' },
+  boardgames: { options: ['Настольные игры'], legacy: 'boardgames', label: 'настольные игры', emoji: '🎲' },
+  cinema: { options: ['Кино', 'Театр и выступления'], legacy: 'expo_cinema', label: 'кино и обсуждения', emoji: '🎬' },
+  exhibition: { options: ['Выставки и музеи', 'Театр и выступления', 'Концерты'], legacy: 'expo_cinema', label: 'выставки и культуру', emoji: '🖼' },
+  museum: { options: ['Выставки и музеи'], legacy: 'expo_cinema', label: 'музеи и экскурсии', emoji: '🏛' },
+  expo_cinema: { options: ['Кино', 'Выставки и музеи', 'Театр и выступления'], legacy: 'expo_cinema', label: 'кино и выставки', emoji: '🎨' },
+  sport: { options: ['Спорт и тренировки', 'Горнолыжка', 'Велосипед'], legacy: 'sport', label: 'спорт и движение', emoji: '🚴' },
+  trip_outdoors: { options: ['Походы и прогулки на природе', 'Поездки за город'], legacy: 'trip_outdoors', label: 'природу и выезды', emoji: '🌲' },
+  relax: { options: ['Творческие занятия и мастер-классы', 'Новые и необычные занятия', 'Кофе и разговоры'], label: 'отдых и перезагрузку', emoji: '🧖' },
+  learn: { options: ['Творческие занятия и мастер-классы', 'Новые и необычные занятия'], label: 'мастер-классы и практику', emoji: '🧭' },
+  support: { options: ['Кофе и разговоры'], label: 'тёплую поддержку', emoji: '🫂' },
+  other: { options: ['Творческие занятия и мастер-классы', 'Новые и необычные занятия', 'Вечеринки и танцы', 'Концерты'], label: 'необычные занятия', emoji: '✨' }
+};
+
+export interface ISmartMatch {
+  _id: Types.ObjectId;
+  eventId: Types.ObjectId;
+  hostId: number;
+  toId: number;
+  tier: 1 | 2;
+  score: number;
+  reason: string;
+  category: string;
+  status: 'queued' | 'bundled' | 'seen_app' | 'opened' | 'dismissed';
+  batchAt?: Date;
+  seenInAppAt?: Date;
+  openedAt?: Date;
+  createdAt: Date;
+}
+
+const SmartMatchSchema = new Schema<ISmartMatch>(
+  {
+    eventId: { type: Schema.Types.ObjectId, required: true },
+    hostId: { type: Number, required: true },
+    toId: { type: Number, required: true },
+    tier: { type: Number, enum: [1, 2], default: 1 },
+    score: { type: Number, default: 0 },
+    reason: { type: String, required: true, maxlength: 100 },
+    category: { type: String, required: true },
+    status: { type: String, enum: ['queued', 'bundled', 'seen_app', 'opened', 'dismissed'], default: 'queued' },
+    batchAt: { type: Date },
+    seenInAppAt: { type: Date },
+    openedAt: { type: Date }
+  },
+  { timestamps: { createdAt: true, updatedAt: false } }
+);
+SmartMatchSchema.index({ eventId: 1, toId: 1 }, { unique: true });
+SmartMatchSchema.index({ toId: 1, status: 1, score: -1 });
+SmartMatchSchema.index({ eventId: 1, status: 1 });
+
+export const SmartMatch: mongoose.Model<ISmartMatch> =
+  (mongoose.models.SmartMatch as mongoose.Model<ISmartMatch>) || model<ISmartMatch>('SmartMatch', SmartMatchSchema);
+
+interface ISmartUserPref {
+  telegramId: number;
+  lastBundleAt?: Date;
+  snoozedUntil?: Date;
+  categoryStrikes?: Record<string, { count: number; mutedUntil?: Date }>;
+}
+
+const SmartUserPrefSchema = new Schema<ISmartUserPref>(
+  {
+    telegramId: { type: Number, required: true, unique: true },
+    lastBundleAt: { type: Date },
+    snoozedUntil: { type: Date },
+    categoryStrikes: { type: Schema.Types.Mixed, default: {} }
+  },
+  { timestamps: false }
+);
+
+export const SmartUserPref: mongoose.Model<ISmartUserPref> =
+  (mongoose.models.SmartUserPref as mongoose.Model<ISmartUserPref>) || model<ISmartUserPref>('SmartUserPref', SmartUserPrefSchema);
+
+const tgCall = async (method: string, body: any): Promise<any> => {
+  if (!process.env.TELEGRAM_BOT_TOKEN) return null;
+  const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  }).catch(() => null);
+  return res ? res.json().catch(() => null) : null;
+};
+
+const isBundleDaytime = (now = Date.now()) => {
+  const h = new Date(now + MINSK).getUTCHours();
+  return h >= 11 && h < 21;
+};
+
+const formatMinskShort = (d: Date) =>
+  new Date(d).toLocaleString('ru-RU', {
+    timeZone: 'Europe/Minsk',
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+
+// ---------- Проверка бюджета, графика и интереса ----------
+
+function fitsBudget(u: any, isPaid?: boolean, price?: number, donation?: boolean): boolean {
+  if (!isPaid || donation || typeof price !== 'number' || price <= 0) return true;
+  const b = u?.questionnaire?.budget?.[0];
+  if (!b) return true;
+  if (b === 'Предпочитаю бесплатные встречи') return false;
+  if (b === 'До 15 BYN' && price > 15) return false;
+  if (b === 'Больше 15, но не больше 35 BYN' && price > 35) return false;
+  return true;
+}
+
+function scheduleBonus(u: any, dateTime?: Date | null): number {
+  if (!dateTime) return 0;
+  const avail: string[] | undefined = u?.questionnaire?.availability;
+  if (!avail?.length || avail.includes('У меня плавающий график')) return 1;
+  const local = new Date(new Date(dateTime).getTime() + MINSK);
+  const hour = local.getUTCHours();
+  const weekend = [0, 6].includes(local.getUTCDay());
+  const slot =
+    hour >= 22 || hour < 6
+      ? 'Поздним вечером и ночью'
+      : weekend
+        ? hour < 17
+          ? 'В выходные днём'
+          : 'В выходные вечером'
+        : hour < 12
+          ? 'В будни утром'
+          : hour < 17
+            ? 'В будни днём'
+            : 'В будни вечером';
+  return avail.includes(slot) ? 3 : -2;
+}
+
+function matchUserInterest(
+  category: string,
+  u: any,
+  opts: { isFollower?: boolean; lovedHost?: boolean; hasWish?: boolean } = {}
+): { matched: boolean; score: number; reason: string } {
+  const cfg = CATEGORY_ACTIVITIES[category] || CATEGORY_ACTIVITIES.other;
+  if (opts.isFollower) {
+    return { matched: true, score: 500, reason: '🔔 Новая встреча у твоего автора' };
+  }
+  if (opts.lovedHost) {
+    return { matched: true, score: 450, reason: '😍 Ты уже был(а) у этого ведущего' };
+  }
+  if (opts.hasWish) {
+    return { matched: true, score: 420, reason: `🙋 Совпало с твоим «Хочу»` };
+  }
+  const q = u?.questionnaire;
+  if (q?.activities?.length) {
+    if (q.favouriteActivity && cfg.options.includes(q.favouriteActivity)) {
+      return { matched: true, score: 340, reason: `${cfg.emoji} Твоё любимое: ${cfg.label}` };
+    }
+    if (q.activities.some((a: string) => cfg.options.includes(a))) {
+      return { matched: true, score: 260, reason: `${cfg.emoji} Тебе близки ${cfg.label}` };
+    }
+    return { matched: false, score: 0, reason: '' };
+  }
+  const goals: string[] = u?.goals?.length ? u.goals : u?.goal ? [u.goal] : [];
+  if (cfg.legacy && goals.includes(cfg.legacy)) {
+    return { matched: true, score: 220, reason: `${cfg.emoji} По твоим интересам: ${cfg.label}` };
+  }
+  // Если в анкете отмечено «Компанию для прогулок и сходок», но детальные виды ещё не выбраны
+  if (q?.intentions?.includes('Компанию для прогулок и сходок')) {
+    return { matched: true, score: 150, reason: `${cfg.emoji} Ищешь компанию на сходки` };
+  }
+  return { matched: false, score: 0, reason: '' };
+}
+
+export async function countHostSmartTrialsUsed(hostId: number): Promise<number> {
+  if (!hostId || hostId <= 0) return 0;
+  return Event.countDocuments({ 'creator.telegramId': Number(hostId), 'smartGather.freeTrial': true });
+}
+
+// ---------- Подготовка smartGather при создании сходки ----------
+
+export async function prepareEventSmartGather(
+  body: any,
+  hostId: number,
+  isCommercialHostFixed: boolean
+): Promise<{ smartGather?: IEventSmartGather; suppressNearby: boolean; notifyAdminRequest?: boolean }> {
+  if (!isCommercialHostFixed) {
+    return { smartGather: undefined, suppressNearby: false };
+  }
+  const scope: 'city' | 'area' = body?.smartGatherScope === 'area' ? 'area' : 'city';
+  const requestedMode = body?.smartGatherMode === 'basic' ? 'basic' : 'smart';
+
+  if (requestedMode === 'basic') {
+    return {
+      smartGather: { mode: 'basic', scope },
+      suppressNearby: true
+    };
+  }
+
+  const used = await countHostSmartTrialsUsed(hostId);
+  if (used < SMART_FREE_TRIALS || isAdmin(hostId)) {
+    return {
+      smartGather: {
+        mode: 'smart',
+        scope,
+        freeTrial: !isAdmin(hostId),
+        approvedAt: new Date()
+      },
+      suppressNearby: true
+    };
+  }
+
+  // Пробные 2 встречи уже использованы: публикуем сразу бесплатно в ленте и на Карте + отправляем запрос на Умный сбор
+  return {
+    smartGather: {
+      mode: 'basic',
+      scope,
+      requestedAt: new Date()
+    },
+    suppressNearby: true,
+    notifyAdminRequest: true
+  };
+}
+
+export async function notifySmartGatherAdminRequest(ev: IEvent, requesterId: number) {
+  const user = await User.findOne({ telegramId: requesterId }, { telegramId: 1, firstName: 1, username: 1 }).lean();
+  const who = user
+    ? userMentionHtml({ telegramId: user.telegramId, firstName: user.firstName, username: user.username })
+    : `ID ${requesterId}`;
+  const priceText = ev.price ? `${ev.price} BYN` : 'платно';
+  const msg =
+    `🎯 <b>Запрос на «Умный сбор» (сверх 2 пробных)</b>\n\n` +
+    `Ведущий: ${who}\n` +
+    `Встреча: <b>${escapeHtml(ev.title)}</b> (${escapeHtml(priceText)})\n` +
+    `Когда: ${escapeHtml(formatMinskShort(ev.dateTime))} · ${escapeHtml(ev.locationName)}`;
+
+  for (const adminId of adminIds()) {
+    await tgCall('sendMessage', {
+      chat_id: adminId,
+      text: msg,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: '✅ Включить Умный сбор', callback_data: `sga:ok:${ev._id}` },
+            { text: '❌ Оставить бесплатной', callback_data: `sga:no:${ev._id}` }
+          ]
+        ]
+      }
+    });
+  }
+}
+
+// ---------- Карта спроса (живой расчёт потенциала по Минску) ----------
+
+export async function calculateDemandPreview(params: {
+  viewerId: number;
+  category: string;
+  price?: number;
+  isPaid?: boolean;
+  donation?: boolean;
+  dateTime?: Date | null;
+}) {
+  const now = Date.now();
+  const cut7d = now - 7 * DAY;
+  const cut14d = now - 14 * DAY;
+
+  const [users, followers, freeTrialsUsed] = await Promise.all([
+    User.find(
+      {
+        telegramId: { $ne: params.viewerId },
+        hasAgreedToRules: true,
+        isBanned: { $ne: true },
+        lastActiveAt: { $gte: new Date(cut14d) },
+        noShowCount: { $lt: 3 }
+      },
+      {
+        telegramId: 1,
+        lastActiveAt: 1,
+        areaName: 1,
+        goal: 1,
+        goals: 1,
+        'questionnaire.activities': 1,
+        'questionnaire.favouriteActivity': 1,
+        'questionnaire.intentions': 1,
+        'questionnaire.availability': 1,
+        'questionnaire.meetingAreas': 1,
+        'questionnaire.budget': 1
+      }
+    ).lean(),
+    HostFollow.distinct('followerId', { hostId: params.viewerId }),
+    countHostSmartTrialsUsed(params.viewerId)
+  ]);
+
+  const followerSet = new Set(followers.map(Number));
+  let active7d = 0;
+  let active14d = 0;
+  const areaCounts = new Map<string, number>();
+
+  for (const u of users) {
+    if (!fitsBudget(u, params.isPaid, params.price, params.donation)) continue;
+    const m = matchUserInterest(params.category || 'other', u, { isFollower: followerSet.has(u.telegramId) });
+    if (!m.matched) continue;
+    if (params.dateTime && scheduleBonus(u, params.dateTime) < 0 && !followerSet.has(u.telegramId)) continue;
+
+    const ts = new Date(u.lastActiveAt).getTime();
+    if (ts >= cut7d) active7d++;
+    else active14d++;
+
+    const areas = new Set<string>();
+    for (const a of u.questionnaire?.meetingAreas || []) {
+      if (isKnownArea(a)) areas.add(a);
+    }
+    if (!areas.size && isKnownArea(u.areaName)) areas.add(u.areaName!);
+    areas.forEach((a) => areaCounts.set(a, (areaCounts.get(a) || 0) + 1));
+  }
+
+  const topAreas = [...areaCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([area, count]) => ({ area, count }));
+
+  return {
+    active7d,
+    active14d,
+    total: active7d + active14d,
+    followersCount: followerSet.size,
+    topAreas,
+    freeTrialsTotal: SMART_FREE_TRIALS,
+    freeTrialsUsed,
+    freeTrialsLeft: Math.max(0, SMART_FREE_TRIALS - freeTrialsUsed)
+  };
+}
+
+// ---------- Фаза 1: Подбор кандидатов в персональные корзины SmartMatch ----------
+
+async function buildMatchesForEvent(ev: IEvent, now: number) {
+  const claimed = await Event.updateOne(
+    { _id: ev._id, 'smartGather.mode': 'smart', 'smartGather.matchedAt': { $exists: false } },
+    { $set: { 'smartGather.matchedAt': new Date() } }
+  );
+  if (!claimed.modifiedCount) return;
+  if (freeSeats(ev) <= 0) return;
+
+  const hostId = Number(ev.creator?.telegramId);
+  if (!hostId || hostId <= 0) return;
+
+  const host = await User.findOne(
+    { telegramId: hostId },
+    { firstName: 1, gender: 1, age: 1, blockedUsers: 1, hasFacePhoto: 1, photosHidden: 1, photoOnly: 1, isBanned: 1 }
+  ).lean();
+  if (!host || host.isBanned) return;
+
+  const [followers, pastEvents, wishes, mutes] = await Promise.all([
+    HostFollow.distinct('followerId', { hostId }),
+    Event.find(
+      { 'creator.telegramId': hostId, dateTime: { $lt: new Date(now) } },
+      { 'feedback.telegramId': 1, 'feedback.score': 1, likedBy: 1 }
+    ).lean(),
+    ev.templateId && ev.templateId !== 'custom'
+      ? Wish.find({ status: { $in: ['active', 'matched'] }, kind: ev.templateId }, { telegramId: 1 }).lean().catch(() => [])
+      : Promise.resolve([]),
+    SmartUserPref.find(
+      { [`categoryStrikes.${ev.category}.mutedUntil`]: { $gt: new Date(now) } },
+      { telegramId: 1 }
+    ).lean()
+  ]);
+
+  const followerSet = new Set(followers.map(Number));
+  const lovedHostSet = new Set<number>();
+  for (const pe of pastEvents) {
+    for (const f of pe.feedback || []) {
+      if (f.score === 3 && Number(f.telegramId) !== hostId) lovedHostSet.add(Number(f.telegramId));
+    }
+    for (const lid of pe.likedBy || []) {
+      if (Number(lid) !== hostId) lovedHostSet.add(Number(lid));
+    }
+  }
+  const wishSet = new Set(wishes.map((w: any) => Number(w.telegramId)));
+  const mutedSet = new Set(mutes.map((m: any) => Number(m.telegramId)));
+
+  const skip = [
+    ...new Set<number>([
+      hostId,
+      ...(ev.participants || []).map((p) => Number(p.telegramId)),
+      ...((ev.cancellations || []).map((c) => Number(c.telegramId))),
+      ...((host.blockedUsers || []).map(Number)),
+      ...mutedSet
+    ])
+  ];
+
+  const cut7d = now - 7 * DAY;
+  const cut14d = now - 14 * DAY;
+
+  const users = await User.find(
+    {
+      telegramId: { $nin: skip },
+      hasAgreedToRules: true,
+      isBanned: { $ne: true },
+      nearbyNotify: { $ne: false },
+      lastActiveAt: { $gte: new Date(cut14d) },
+      noShowCount: { $lt: 3 },
+      blockedUsers: { $ne: hostId },
+      hiddenEvents: { $ne: String(ev._id) },
+      ...audienceUsersQuery(ev),
+      $and: theirPreferencesAllow(host)
+    },
+    {
+      telegramId: 1,
+      lastActiveAt: 1,
+      gender: 1,
+      age: 1,
+      isEmpath: 1,
+      areaName: 1,
+      isTourist: 1,
+      locationExact: 1,
+      locationManual: 1,
+      noShowCount: 1,
+      goal: 1,
+      goals: 1,
+      'questionnaire.activities': 1,
+      'questionnaire.favouriteActivity': 1,
+      'questionnaire.intentions': 1,
+      'questionnaire.availability': 1,
+      'questionnaire.meetingAreas': 1,
+      'questionnaire.budget': 1
+    }
+  ).lean();
+
+  const [evLng, evLat] = ev.location.coordinates;
+  const evArea = nearestArea(ev.location.coordinates);
+  const areaScopeOnly = ev.smartGather?.scope === 'area';
+
+  const tier1: Array<{ toId: number; tier: 1 | 2; score: number; reason: string }> = [];
+  const tier2: Array<{ toId: number; tier: 1 | 2; score: number; reason: string }> = [];
+
+  for (const u of users) {
+    if (joinBlockReason(ev, u as any, u.telegramId)) continue;
+    if (!fitsBudget(u, ev.isPaid, ev.price, ev.donation)) continue;
+
+    const pt = invitePoint(u);
+    const meters = pt ? calculateDistanceMeters(pt[1], pt[0], evLat, evLng) : null;
+    if (areaScopeOnly) {
+      const sameArea = Boolean(evArea && u.areaName === evArea);
+      if (!sameArea && (meters === null || meters > AREA_RADIUS_M)) continue;
+    }
+
+    const interest = matchUserInterest(ev.category, u, {
+      isFollower: followerSet.has(u.telegramId),
+      lovedHost: lovedHostSet.has(u.telegramId),
+      hasWish: wishSet.has(u.telegramId)
+    });
+    if (!interest.matched) continue;
+
+    const sched = scheduleBonus(u, ev.dateTime);
+    const areaBonus =
+      (evArea && u.questionnaire?.meetingAreas?.includes(evArea) ? 20 : 0) +
+      (meters !== null && meters <= 3000 ? 15 : 0);
+    const penalty = (u.noShowCount || 0) * 30;
+    const totalScore = interest.score + sched * 12 + areaBonus - penalty;
+    if (totalScore < 120) continue;
+
+    const isCore = new Date(u.lastActiveAt).getTime() >= cut7d;
+    const item = { toId: u.telegramId, tier: (isCore ? 1 : 2) as 1 | 2, score: totalScore, reason: interest.reason };
+    if (isCore) tier1.push(item);
+    else tier2.push(item);
+  }
+
+  tier1.sort((a, b) => b.score - a.score);
+  tier2.sort((a, b) => b.score - a.score);
+
+  const chosen =
+    tier1.length >= TARGET_CORE
+      ? tier1.slice(0, MAX_MATCHES_PER_EVENT)
+      : [...tier1, ...tier2.slice(0, MAX_MATCHES_PER_EVENT - tier1.length)];
+
+  if (chosen.length) {
+    await SmartMatch.bulkWrite(
+      chosen.map((c) => ({
+        updateOne: {
+          filter: { eventId: ev._id, toId: c.toId },
+          update: {
+            $setOnInsert: {
+              eventId: ev._id,
+              hostId,
+              toId: c.toId,
+              tier: c.tier,
+              score: c.score,
+              reason: c.reason,
+              category: ev.category,
+              status: 'queued'
+            }
+          },
+          upsert: true
+        }
+      })),
+      { ordered: false }
+    ).catch(() => {});
+  }
+
+  await Event.updateOne({ _id: ev._id }, { $set: { 'smartGather.matchedCount': chosen.length } });
+
+  if (chosen.length > 0) {
+    const trialNote = ev.smartGather?.freeTrial ? ' <i>(пробный Умный сбор - бесплатно)</i>' : '';
+    sendTelegramMessage(
+      hostId,
+      `🎯 <b>Умный сбор запущен для «${escapeHtml(ev.title)}»!</b>${trialNote}\n\n` +
+        `Подобрали <b>${chosen.length}</b> активных ребят по Минску под твою тему и бюджет.\n` +
+        `Доставим приглашение бережно: в персональных подборках бота и в разделе «Для тебя» внутри приложения 🤗`,
+      'Открыть мою встречу',
+      eventAppPath(ev)
+    );
+  }
+}
+
+// ---------- Фаза 2: Бережная отправка персональных подборок (1 или 2..5 сходок) ----------
+
+async function deliverSmartBundles(now: number) {
+  if (!isBundleDaytime(now)) return;
+
+  const candidateUserIds = (
+    await SmartMatch.distinct('toId', {
+      status: 'queued',
+      seenInAppAt: { $exists: false }
+    })
+  )
+    .map(Number)
+    .slice(0, 60);
+  if (!candidateUserIds.length) return;
+
+  const prefs = await SmartUserPref.find({ telegramId: { $in: candidateUserIds } }).lean();
+  const prefMap = new Map(prefs.map((p) => [Number(p.telegramId), p]));
+
+  const eligibleIds = candidateUserIds.filter((uid) => {
+    const p = prefMap.get(uid);
+    if (!p) return true;
+    if (p.snoozedUntil && new Date(p.snoozedUntil).getTime() > now) return false;
+    if (p.lastBundleAt && now - new Date(p.lastBundleAt).getTime() < BUNDLE_COOLDOWN) return false;
+    return true;
+  });
+  if (!eligibleIds.length) return;
+
+  const users = await User.find(
+    {
+      telegramId: { $in: eligibleIds.slice(0, 35) },
+      hasAgreedToRules: true,
+      isBanned: { $ne: true },
+      canMessage: { $ne: false },
+      nearbyNotify: { $ne: false }
+    },
+    { telegramId: 1, hiddenEvents: 1 }
+  ).lean();
+
+  const appUrl = (process.env.MINI_APP_URL || '').replace(/\/+$/, '');
+  const botName = process.env.BOT_USERNAME || 'yesminsk_app_bot';
+
+  for (const u of users) {
+    const matches = await SmartMatch.find({
+      toId: u.telegramId,
+      status: 'queued',
+      seenInAppAt: { $exists: false }
+    })
+      .sort({ score: -1 })
+      .limit(10)
+      .lean();
+    if (!matches.length) continue;
+
+    const evIds = matches.map((m) => m.eventId);
+    const [events, followPinged] = await Promise.all([
+      Event.find({ _id: { $in: evIds }, isActive: true, dateTime: { $gt: new Date(now + HOUR) } }).lean(),
+      HostFollowPing.distinct('eventId', { toId: u.telegramId, eventId: { $in: evIds } })
+    ]);
+
+    const evMap = new Map(events.map((e) => [String(e._id), e]));
+    const followPingSet = new Set(followPinged.map(String));
+    const hiddenSet = new Set(u.hiddenEvents || []);
+
+    const valid: Array<{ match: ISmartMatch; ev: any }> = [];
+    const staleIds: Types.ObjectId[] = [];
+
+    for (const m of matches) {
+      const idStr = String(m.eventId);
+      const ev = evMap.get(idStr);
+      if (
+        !ev ||
+        hiddenSet.has(idStr) ||
+        followPingSet.has(idStr) ||
+        (ev.participants || []).some((p: any) => Number(p.telegramId) === u.telegramId) ||
+        freeSeats(ev as any) <= 0
+      ) {
+        staleIds.push(m._id);
+        continue;
+      }
+      if (valid.length < 5) valid.push({ match: m as any, ev });
+    }
+
+    if (staleIds.length) {
+      await SmartMatch.updateMany({ _id: { $in: staleIds } }, { $set: { status: 'dismissed' } });
+    }
+    if (!valid.length) continue;
+
+    let sentOk = false;
+    if (valid.length === 1) {
+      const { match, ev } = valid[0];
+      const openBtn = appUrl
+        ? { web_app: { url: `${appUrl}/${eventAppPath(ev)}&sg=1` } }
+        : { url: `https://t.me/${botName}/start?startapp=event_${ev._id}` };
+      const res = await tgCall('sendMessage', {
+        chat_id: u.telegramId,
+        text:
+          `🎯 <b>Подобрали встречу под твои интересы</b>\n` +
+          `<i>${escapeHtml(match.reason)}</i>\n\n` +
+          `${eventSummaryHtml(ev as any)}`,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: '👀 Посмотреть встречу', ...openBtn }],
+            [{ text: '🙅 Меньше такого', callback_data: `sgm:less:${match.category}` }]
+          ]
+        }
+      });
+      if (res?.ok) sentOk = true;
+      else if (res && (res.error_code === 403 || /blocked|deactivated|chat not found/i.test(res.description || ''))) {
+        await markCannotMessage(u.telegramId);
+      }
+    } else {
+      const lines = [
+        `🎯 <b>Подобрали под твои интересы (${valid.length})</b>`,
+        `<i>Только живые встречи в Минске под твою анкету и бюджет:</i>`,
+        ''
+      ];
+      for (const { match, ev } of valid) {
+        const cfg = CATEGORY_ACTIVITIES[ev.category] || CATEGORY_ACTIVITIES.other;
+        lines.push(
+          `${cfg.emoji} <b>${escapeHtml(ev.title)}</b>\n` +
+            `   ${escapeHtml(formatMinskShort(ev.dateTime))} · ${escapeHtml(ev.locationName)} · ${escapeHtml(priceShort(ev))}\n` +
+            `   <i>${escapeHtml(match.reason)}</i>`,
+          ''
+        );
+      }
+      const openAllBtn = appUrl
+        ? { web_app: { url: `${appUrl}/?forYou=1` } }
+        : { url: `https://t.me/${botName}/start?startapp=foryou` };
+
+      const res = await tgCall('sendMessage', {
+        chat_id: u.telegramId,
+        text: lines.join('\n').trim(),
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: `👀 Выбрать встречу (${valid.length})`, ...openAllBtn }],
+            [{ text: '🙅 Реже присылать подборки', callback_data: 'sgm:snooze' }]
+          ]
+        }
+      });
+      if (res?.ok) sentOk = true;
+      else if (res && (res.error_code === 403 || /blocked|deactivated|chat not found/i.test(res.description || ''))) {
+        await markCannotMessage(u.telegramId);
+      }
+    }
+
+    const usedMatchIds = valid.map((v) => v.match._id);
+    await SmartMatch.updateMany(
+      { _id: { $in: usedMatchIds } },
+      { $set: { status: sentOk ? 'bundled' : 'dismissed', batchAt: new Date() } }
+    );
+
+    if (sentOk) {
+      await SmartUserPref.updateOne(
+        { telegramId: u.telegramId },
+        { $set: { lastBundleAt: new Date() } },
+        { upsert: true }
+      );
+      await Event.updateMany(
+        { _id: { $in: valid.map((v) => v.ev._id) } },
+        { $inc: { 'smartGather.deliveredCount': 1 } }
+      );
+    }
+    await new Promise((r) => setTimeout(r, 65));
+  }
+}
+
+let smartLoopBusy = false;
+
+export async function runSmartGatherLoop() {
+  if (smartLoopBusy) return;
+  smartLoopBusy = true;
+  try {
+    const now = Date.now();
+    const readyEvents = await Event.find({
+      isActive: true,
+      'smartGather.mode': 'smart',
+      'smartGather.approvedAt': { $exists: true },
+      'smartGather.matchedAt': { $exists: false },
+      createdAt: { $gte: new Date(now - MATCH_MAX_AGE), $lte: new Date(now - MATCH_DELAY) },
+      dateTime: { $gt: new Date(now + HOUR) }
+    }).limit(15);
+
+    for (const ev of readyEvents) {
+      await buildMatchesForEvent(ev, now);
+    }
+
+    await deliverSmartBundles(now);
+  } catch (err: any) {
+    console.warn('⚠️ Ошибка цикла Умного сбора:', err?.message || err);
+  } finally {
+    smartLoopBusy = false;
+  }
+}
+
+export function startSmartGatherLoop() {
+  setTimeout(() => runSmartGatherLoop(), 85 * 1000);
+  setInterval(() => runSmartGatherLoop(), 5 * MIN);
+}
+
+// ---------- Кнопки в боте: sgm:less:<cat>, sgm:snooze, sga:ok|no:<eventId> ----------
+
+export async function handleSmartGatherCallback(query: any): Promise<boolean> {
+  const data = String(query?.data || '');
+  if (!data.startsWith('sgm:') && !data.startsWith('sga:')) return false;
+
+  const fromId = Number(query.from?.id);
+  const chatId = Number(query.message?.chat?.id);
+  const messageId = query.message?.message_id;
+  const answer = (text = '', showAlert = false) =>
+    tgCall('answerCallbackQuery', { callback_query_id: query.id, ...(text ? { text, show_alert: showAlert } : {}) });
+
+  if (data === 'sgm:snooze') {
+    await SmartUserPref.updateOne(
+      { telegramId: fromId },
+      { $set: { snoozedUntil: new Date(Date.now() + SNOOZE_DAYS * DAY) } },
+      { upsert: true }
+    );
+    await answer('Понял, сделаем паузу на несколько дней 👌');
+    return true;
+  }
+
+  if (data.startsWith('sgm:less:')) {
+    const category = data.slice('sgm:less:'.length).trim() || 'other';
+    const pref = await SmartUserPref.findOne({ telegramId: fromId }).lean();
+    const strikes = ((pref as any)?.categoryStrikes || {}) as Record<string, { count: number; mutedUntil?: Date }>;
+    const prev = strikes[category]?.count || 0;
+    const nextCount = prev + 1;
+    const mutedUntil = nextCount >= 3 ? new Date(Date.now() + STRIKE_MUTE_DAYS * DAY) : undefined;
+    await SmartUserPref.updateOne(
+      { telegramId: fromId },
+      {
+        $set: {
+          [`categoryStrikes.${category}`]: {
+            count: nextCount,
+            ...(mutedUntil ? { mutedUntil } : {})
+          }
+        }
+      },
+      { upsert: true }
+    );
+    await answer(mutedUntil ? 'Скрыли эту рубрику из подборок на месяц 👌' : 'Учли! Будем реже предлагать такие встречи 👌');
+    return true;
+  }
+
+  if (data.startsWith('sga:')) {
+    if (!isAdmin(fromId)) {
+      await answer('Только для администратора', true);
+      return true;
+    }
+    const [, action, eventId] = data.split(':');
+    const ev = mongoose.Types.ObjectId.isValid(eventId) ? await Event.findById(eventId) : null;
+    if (!ev) {
+      await answer('Встреча не найдена');
+      return true;
+    }
+    if (action === 'no') {
+      if (ev.smartGather) ev.smartGather.requestedAt = undefined;
+      await ev.save();
+      await answer('Оставили в обычном бесплатном режиме');
+      if (messageId) await tgCall('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+      return true;
+    }
+
+    ev.smartGather = {
+      mode: 'smart',
+      scope: ev.smartGather?.scope || 'city',
+      freeTrial: false,
+      approvedAt: new Date(),
+      matchedCount: 0,
+      deliveredCount: 0
+    };
+    ev.nearbyInvitedAt = new Date();
+    await ev.save();
+    await answer('Умный сбор включён!');
+    if (messageId) await tgCall('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+    sendTelegramMessage(chatId, `✅ Умный сбор включён для «${escapeHtml(ev.title)}» - подбор запустится в ближайшем цикле.`);
+    await buildMatchesForEvent(ev, Date.now());
+    return true;
+  }
+
+  return false;
+}
+
+// ---------- Причины подбора для ленты пользователя ----------
+
+export async function smartReasonsForViewer(viewerId: number): Promise<Map<string, string>> {
+  if (!viewerId || viewerId <= 0) return new Map();
+  const rows = await SmartMatch.find(
+    { toId: Number(viewerId), status: { $ne: 'dismissed' } },
+    { eventId: 1, reason: 1 }
+  )
+    .sort({ createdAt: -1 })
+    .limit(40)
+    .lean();
+  const map = new Map<string, string>();
+  for (const r of rows) map.set(String(r.eventId), r.reason);
+  return map;
+}
+
+// ---------- HTTP маршруты для приложения ----------
+
+export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, viewerId: number) => any) {
+  // Живая Карта спроса при создании коммерческой сходки (и для подсказки на карточке ведущего)
+  app.get('/api/smart-gather/demand', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const category = typeof req.query.category === 'string' ? req.query.category : 'other';
+      const priceNum = Number(String(req.query.price || '').replace(',', '.'));
+      const price = Number.isFinite(priceNum) && priceNum > 0 ? priceNum : undefined;
+      const isPaid = req.query.isPaid !== 'false' && (Boolean(price) || req.query.isPaid === 'true');
+      const donation = req.query.donation === 'true';
+      const rawDt = typeof req.query.dateTime === 'string' && req.query.dateTime ? new Date(req.query.dateTime) : null;
+      const dateTime = rawDt && Number.isFinite(rawDt.getTime()) ? rawDt : null;
+
+      const data = await calculateDemandPreview({ viewerId: myId, category, price, isPaid, donation, dateTime });
+      res.json(data);
+    } catch (err: any) {
+      console.warn('⚠️ /api/smart-gather/demand:', err?.message || err);
+      res.status(500).json({ error: 'Не удалось посчитать спрос' });
+    }
+  });
+
+  // Персональная полка «🎯 Подобрано под твои интересы» внутри приложения
+  app.get('/api/smart-gather/for-you', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const now = Date.now();
+      const [me, matches] = await Promise.all([
+        User.findOne({ telegramId: myId }, { hiddenEvents: 1 }).lean(),
+        SmartMatch.find({ toId: myId, status: { $ne: 'dismissed' } }).sort({ score: -1, createdAt: -1 }).limit(20).lean()
+      ]);
+      if (!matches.length) return res.json({ items: [], unseenCount: 0 });
+
+      const hidden = new Set(me?.hiddenEvents || []);
+      const events = await Event.find({
+        _id: { $in: matches.map((m) => m.eventId) },
+        isActive: true,
+        dateTime: { $gt: new Date(now - 30 * MIN) }
+      });
+      const evMap = new Map(events.map((e) => [String(e._id), e]));
+
+      const items: Array<{ event: any; reason: string; seen: boolean }> = [];
+      let unseenCount = 0;
+
+      for (const m of matches) {
+        const idStr = String(m.eventId);
+        if (hidden.has(idStr)) continue;
+        const ev = evMap.get(idStr);
+        if (!ev) continue;
+        const seen = Boolean(m.seenInAppAt || m.status === 'bundled' || m.status === 'opened');
+        if (!seen && !ev.participants.some((p) => p.telegramId === myId)) unseenCount++;
+        items.push({
+          event: { ...formatEvent(ev, myId), smartReason: m.reason },
+          reason: m.reason,
+          seen
+        });
+      }
+
+      res.json({ items, unseenCount });
+    } catch (err: any) {
+      console.warn('⚠️ /api/smart-gather/for-you:', err?.message || err);
+      res.status(500).json({ error: 'Не удалось загрузить подборку' });
+    }
+  });
+
+  // Отметить подборку просмотренной в приложении (анти-дубль: бот не будет слать эти встречи повторно)
+  app.post('/api/smart-gather/seen', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const fresh = await SmartMatch.find(
+        { toId: myId, seenInAppAt: { $exists: false }, status: 'queued' },
+        { _id: 1, eventId: 1 }
+      ).lean();
+
+      if (fresh.length) {
+        await SmartMatch.updateMany(
+          { _id: { $in: fresh.map((f) => f._id) } },
+          { $set: { seenInAppAt: new Date(), status: 'seen_app' } }
+        );
+        await Event.updateMany(
+          { _id: { $in: fresh.map((f) => f.eventId) } },
+          { $inc: { 'smartGather.deliveredCount': 1 } }
+        );
+      }
+      res.json({ ok: true });
+    } catch {
+      res.json({ ok: false });
+    }
+  });
+
+  // Отметить переход внутрь карточки из подборки
+  app.post('/api/smart-gather/:eventId/open', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const eventId = String(req.params.eventId || '');
+      if (mongoose.Types.ObjectId.isValid(eventId)) {
+        await SmartMatch.updateOne(
+          { eventId: new Types.ObjectId(eventId), toId: myId },
+          { $set: { openedAt: new Date(), seenInAppAt: new Date(), status: 'opened' } }
+        );
+      }
+      res.json({ ok: true });
+    } catch {
+      res.json({ ok: false });
+    }
+  });
+
+  // Ведущий просит включить Умный сбор на уже опубликованную бесплатную коммерческую сходку
+  app.post('/api/smart-gather/:eventId/request', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const eventId = String(req.params.eventId || '');
+      if (!mongoose.Types.ObjectId.isValid(eventId)) return res.status(404).json({ error: 'Сходка не найдена' });
+      const ev = await Event.findById(eventId);
+      if (!ev || !ev.isActive || Number(ev.creator?.telegramId) !== myId) {
+        return res.status(403).json({ error: 'Управлять сбором может только организатор встречи' });
+      }
+      if (ev.smartGather?.mode === 'smart' && ev.smartGather.approvedAt) {
+        return res.json({ ok: true, event: formatEvent(ev, myId) });
+      }
+
+      const used = await countHostSmartTrialsUsed(myId);
+      if (used < SMART_FREE_TRIALS || isAdmin(myId)) {
+        ev.smartGather = {
+          mode: 'smart',
+          scope: ev.smartGather?.scope || 'city',
+          freeTrial: !isAdmin(myId),
+          approvedAt: new Date(),
+          matchedCount: 0,
+          deliveredCount: 0
+        };
+        ev.nearbyInvitedAt = new Date();
+        await ev.save();
+        await buildMatchesForEvent(ev, Date.now());
+        const updated = (await Event.findById(ev._id)) || ev;
+        return res.json({ ok: true, activated: true, event: formatEvent(updated, myId) });
+      }
+
+      ev.smartGather = {
+        mode: 'basic',
+        scope: ev.smartGather?.scope || 'city',
+        requestedAt: new Date()
+      };
+      await ev.save();
+      await notifySmartGatherAdminRequest(ev, myId);
+      res.json({ ok: true, activated: false, event: formatEvent(ev, myId) });
+    } catch (err: any) {
+      console.warn('⚠️ /api/smart-gather/:eventId/request:', err?.message || err);
+      res.status(500).json({ error: 'Не получилось отправить запрос' });
+    }
+  });
+}

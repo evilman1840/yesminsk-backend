@@ -6,6 +6,7 @@ import { avatarFor } from './avatars';
 import { isAdmin } from './news';
 import { sendTelegramMessage, escapeHtml } from './utils/telegramNotify';
 import { countAttendance } from './attendanceStats';
+import { countFollowersByHost } from './hostFollow';
 
 /**
  * Организаторы: сколько сходок человек провёл, значки «🌱 Организатор» (held ≥ 1, рисует приложение) и «🔥 Активный организатор»,
@@ -28,6 +29,8 @@ export interface HostInfo {
   held: number;        // всего проведено сходок
   active?: boolean;    // «🔥 Активный организатор»
   supporter?: boolean; // «🍩 Кормит ГУЛЯЙ-Печку»
+  excellent?: number;  // сколько раз гости поставили «😍 Отлично»
+  followers?: number;  // сколько человек нажали «🔔 Звать меня на встречи автора»
 }
 
 export interface MonthHost extends HostInfo {
@@ -65,11 +68,30 @@ async function compute() {
     byHost.set(hostId, h);
   }
 
-  const supporters = new Set((await User.distinct('telegramId', { isSupporter: true })).map(Number));
+  const [supporterList, followersByHost] = await Promise.all([
+    User.distinct('telegramId', { isSupporter: true }),
+    countFollowersByHost().catch(() => new Map<number, number>())
+  ]);
+  const supporters = new Set(supporterList.map(Number));
   const info = new Map<number, HostInfo>();
-  byHost.forEach((h, id) => info.set(id, { held: h.held, ...(h.recent >= ACTIVE_MIN ? { active: true } : {}), ...(supporters.has(id) ? { supporter: true } : {}) }));
+  byHost.forEach((h, id) => {
+    const followers = followersByHost.get(id) || 0;
+    info.set(id, {
+      held: h.held,
+      ...(h.recent >= ACTIVE_MIN ? { active: true } : {}),
+      ...(supporters.has(id) ? { supporter: true } : {}),
+      ...(h.excellent > 0 ? { excellent: h.excellent } : {}),
+      ...(followers > 0 ? { followers } : {})
+    });
+  });
   supporters.forEach((id) => {
-    if (!info.has(id)) info.set(id, { held: 0, supporter: true });
+    if (!info.has(id)) {
+      const followers = followersByHost.get(id) || 0;
+      info.set(id, { held: 0, supporter: true, ...(followers > 0 ? { followers } : {}) });
+    }
+  });
+  followersByHost.forEach((followers, id) => {
+    if (followers > 0 && !info.has(id)) info.set(id, { held: 0, followers });
   });
 
   // Месяц: больше сходок — раньше, при равенстве — у кого было больше людей. Автор проекта тоже в списке
@@ -107,8 +129,12 @@ export async function ensureHostStats(): Promise<void> {
   if (!cache) await running;
 }
 
-// Для карточки сходки и анкеты: ничего не провёл и Печку не кормит — поля нет
+// Для карточки сходки и анкеты: ничего не провёл, нет подписчиков и Печку не кормит — поля нет
 export const hostInfo = (telegramId: number): HostInfo | undefined => cache?.info.get(Number(telegramId));
+
+export const invalidateHostStats = () => {
+  if (cache) cache.at = 0;
+};
 
 // Организатор тоже участник, если остался в составе. Нет данных — не выдаём ноль за проверенный результат.
 export const attendedCount = (telegramId: number): number | undefined => cache ? cache.attended.get(Number(telegramId)) || 0 : undefined;

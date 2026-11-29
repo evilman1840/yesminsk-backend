@@ -65,6 +65,8 @@ import { setupPlaceSuggestionRoutes, backfillPlaceAuthors } from './placeSuggest
 import { runPlaceImports } from './placesImport';
 import { setupAfishaRoutes, startAfishaLoop } from './afisha';
 import { setupThreadsCuratorRoutes } from './threadsCurator';
+import { setupHostFollowRoutes, startHostFollowLoop, followedHostIdsOf } from './hostFollow';
+import { setupSmartGatherRoutes, startSmartGatherLoop, prepareEventSmartGather, notifySmartGatherAdminRequest, smartReasonsForViewer } from './smartGather';
 import { setupGameRoutes, startGameStatsLoop } from './games';
 import { setupGameScoreRoutes } from './gameScores';
 import { setupSeaRoutes, startSeaStatsLoop } from './sea';
@@ -1367,6 +1369,20 @@ const formatEvent = (ev: IEvent, viewerId: number) => {
     ...(needsRecruitHelp(ev) ? { recruiting: true } : {}),
     // Организатору после сходки: ответил ли «Все, кто записался, пришли?»
     ...(isEventCreator(ev, viewerId) && ev.attendanceAnswer ? { attendanceAnswer: ev.attendanceAnswer } : {}),
+    // Организатору коммерческой встречи: статус Умного сбора и живая сводка
+    ...(isEventCreator(ev, viewerId) && ev.smartGather
+      ? {
+          smartGather: {
+            mode: ev.smartGather.mode,
+            scope: ev.smartGather.scope || 'city',
+            freeTrial: Boolean(ev.smartGather.freeTrial),
+            requested: Boolean(ev.smartGather.requestedAt && !ev.smartGather.approvedAt),
+            approved: Boolean(ev.smartGather.approvedAt),
+            matchedCount: ev.smartGather.matchedCount || 0,
+            deliveredCount: ev.smartGather.deliveredCount || 0
+          }
+        }
+      : {}),
     // «⭐ От ГУЛЯЙ!» — сходки автора проекта
     isOfficial: Boolean(ev.creator.telegramId && isAdmin(ev.creator.telegramId)),
     // Организатор: сколько сходок провёл, «🔥 Активный организатор», «🍩 Кормит Печку» (hostStats.ts)
@@ -1522,12 +1538,26 @@ app.get('/api/events', telegramAuthMiddleware as any, async (req: AuthenticatedR
         : audienceError(ev, me) || ((ev.tags || []).includes('empaths') && !me?.isEmpath ? 'Эта сходка только для эмпатов' : null);
     // «Стесняешься идти?» — тем, кто ещё не был на сходках (eventComfort.ts). Не получилось посчитать — лента важнее
     const comfort = await comfortFor(feed, me, tgUser.id, { now, force: admin }).catch(() => new Map());
-    await ensureHostStats();
+    const [, followedHosts, smartReasons] = await Promise.all([
+      ensureHostStats(),
+      followedHostIdsOf(tgUser.id).catch(() => new Set<number>()),
+      smartReasonsForViewer(tgUser.id).catch(() => new Map<string, string>())
+    ]);
     res.json(
       ranked.map(({ ev, distanceMeters }) => {
         const reason = notForMe(ev);
         const calm = reason ? undefined : comfort.get(String(ev._id));
-        return { ...formatEvent(ev, tgUser.id), ...(distanceMeters !== null ? { distanceMeters } : {}), ...(reason ? { notForMe: reason } : {}), ...(calm ? { comfort: calm } : {}) };
+        const hostId = Number(ev.creator?.telegramId);
+        const isFollowingHost = Boolean(hostId > 0 && followedHosts.has(hostId));
+        const smartReason = smartReasons.get(String(ev._id));
+        return {
+          ...formatEvent(ev, tgUser.id),
+          ...(isFollowingHost ? { isFollowingHost: true } : {}),
+          ...(smartReason ? { smartReason } : {}),
+          ...(distanceMeters !== null ? { distanceMeters } : {}),
+          ...(reason ? { notForMe: reason } : {}),
+          ...(calm ? { comfort: calm } : {})
+        };
       })
     );
   } catch (err: any) {
@@ -1581,10 +1611,14 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
     if (audience.error) return res.status(400).json({ error: audience.error });
 
     const [lat, lng] = latLng;
+    const payment = cleanPayment(req.body);
     // Митинги, протесты, политика: однозначные слова — сходку не показываем, автора в бан
     const cleanCustom = category === 'other' ? String(customCategory || '').trim().slice(0, 30) : '';
-    const stopTexts = [cleanTitle, cleanDescription, cleanLocation, cleanCustom, extrasText(tpl.extras), cleanPayment(req.body).payFor || ''];
+    const stopTexts = [cleanTitle, cleanDescription, cleanLocation, cleanCustom, extrasText(tpl.extras), payment.payFor || ''];
     const stop = checkStopWords(...stopTexts);
+
+    const isCommercialHostFixed = Boolean(payment.isPaid && payment.payTo === 'host' && !payment.donation);
+    const smartPrep = await prepareEventSmartGather(req.body, tgUser.id, isCommercialHostFixed);
 
     const newEvent = await Event.create({
       title: cleanTitle,
@@ -1598,7 +1632,9 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
       extras: tpl.extras,
       badges: tpl.badges,
       photos: cleanPhotoIds(photos) || [],
-      ...cleanPayment(req.body),
+      ...payment,
+      ...(smartPrep.smartGather ? { smartGather: smartPrep.smartGather } : {}),
+      ...(smartPrep.suppressNearby ? { nearbyInvitedAt: new Date() } : {}),
       byRequest: Boolean(req.body?.byRequest),
       locationName: cleanLocation,
       location: {
@@ -1637,6 +1673,9 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
 
     // Организатору: по желанию свой чат для участников и приветствие через «Написать участникам»
     sendTelegramMessage(tgUser.id, EVENT_MESSAGE_TEXTS.createdTip(eventSummaryHtml(newEvent)), 'Открыть сходку', eventAppPath(newEvent));
+    if (smartPrep.notifyAdminRequest) {
+      notifySmartGatherAdminRequest(newEvent, tgUser.id).catch((err) => console.warn('⚠️ Запрос Умного сбора:', err?.message || err));
+    }
 
     // Сходка в место — пишем тем, у кого оно в 🔖 сохранённых
     // Собрали по «Хочу сходить» → остальным в группе «Сходку собрали»
@@ -1732,6 +1771,8 @@ app.post('/api/events/:id/message', telegramAuthMiddleware as any, async (req: A
 
 setupEventLikeRoutes(app, formatEvent, isAdmin);
 setupThreadsCuratorRoutes(app, formatEvent);
+setupHostFollowRoutes(app);
+setupSmartGatherRoutes(app, formatEvent);
 
 app.post('/api/events/:id/hide', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -2417,6 +2458,8 @@ app.listen(PORT, () => {
   startHelloLoop();
   startRecruitLoop();
   startNearbyLoop();
+  startHostFollowLoop();
+  startSmartGatherLoop();
   startNudgeLoop();
   startProposalLoop();
   startAfishaLoop();

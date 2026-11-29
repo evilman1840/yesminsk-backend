@@ -67,8 +67,21 @@ export interface IEventExternal {
   claimRequests?: IEventClaimRequest[];
 }
 
+export interface IEventSmartGather {
+  mode: 'smart' | 'basic';
+  scope?: 'city' | 'area';
+  freeTrial?: boolean;
+  requestedAt?: Date;
+  approvedAt?: Date;
+  matchedAt?: Date;
+  matchedCount?: number;
+  deliveredCount?: number;
+  reportSentAt?: Date;
+}
+
 export interface IEvent extends Document {
   external?: IEventExternal;
+  smartGather?: IEventSmartGather;
   likedBy?: number[];
   title: string;
   description: string;
@@ -155,6 +168,23 @@ const EventSchema = new Schema<IEvent>(
             ],
             default: undefined
           }
+        },
+        { _id: false }
+      ),
+      default: undefined
+    },
+    smartGather: {
+      type: new Schema<IEventSmartGather>(
+        {
+          mode: { type: String, enum: ['smart', 'basic'], required: true },
+          scope: { type: String, enum: ['city', 'area'], default: 'city' },
+          freeTrial: { type: Boolean },
+          requestedAt: { type: Date },
+          approvedAt: { type: Date },
+          matchedAt: { type: Date },
+          matchedCount: { type: Number, default: 0 },
+          deliveredCount: { type: Number, default: 0 },
+          reportSentAt: { type: Date }
         },
         { _id: false }
       ),

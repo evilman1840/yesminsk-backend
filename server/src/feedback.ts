@@ -5,6 +5,7 @@ import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
 import { sendLike } from './social';
 import { isAdmin } from './news';
 import { RECRUIT_TEXTS as RT } from './texts';
+import { countFollowersOfHost, isFollowingHost } from './hostFollow';
 
 /**
  * «Как прошло?» — после сходки бот спрашивает участников и организатора: оценка, пара слов организатору
@@ -112,6 +113,15 @@ async function sendSummary(event: IEvent) {
   const lines = [`📊 <b>Как прошла твоя сходка «${escapeHtml(event.title)}»</b>`, '', counts.join(' · ')];
   if (comments.length) lines.push('', '<b>Что пишут:</b>', ...comments.map((f) => `«${escapeHtml(f.comment!)}», ${escapeHtml(f.name || 'участник')}`));
   if (wantContact) lines.push('', `🤝 Хотят общаться дальше: ${wantContact}`);
+  if (event.creator?.telegramId > 0) {
+    const followers = await countFollowersOfHost(event.creator.telegramId).catch(() => 0);
+    if (followers > 0) lines.push(`🔔 Ждут твоих новых встреч: <b>${followers}</b>`);
+  }
+  if (event.smartGather?.mode === 'smart' && event.smartGather.matchedCount) {
+    lines.push(
+      `🎯 Умный сбор: подобрано <b>${event.smartGather.matchedCount}</b> · увидели <b>${event.smartGather.deliveredCount || 0}</b>`
+    );
+  }
   lines.push('', 'Спасибо, что собираешь людей! Соберёшь ещё одну? 🙌');
   await sendTelegramMessage(event.creator.telegramId, lines.join('\n'), 'Создать сходку', '?tab=events');
 }
@@ -197,18 +207,24 @@ export async function handleFeedbackCallback(query: any): Promise<boolean> {
     const others = event.participants.filter((p) => p.telegramId !== fromId).length;
     const lines = [isHost ? 'Спасибо! 🙌 Когда участники оценят сходку, пришлю тебе сводку.' : 'Спасибо! ✍️ Если хочешь, напиши пару слов о сходке, передам организатору.'];
     if (others > 0) lines.push('', `🤝 Хочешь общаться с участниками дальше? Бот передаст им 👋 от тебя. Кто ответит тем же, окажется у тебя «На связи».`);
-    await say(
-      chatId,
-      lines.join('\n'),
-      others > 0
-        ? [
-            [
-              { text: '👋 Да, передай привет', callback_data: `fbc:${eventId}:yes` },
-              { text: 'Не сейчас', callback_data: `fbc:${eventId}:no` }
-            ]
-          ]
-        : undefined
-    );
+
+    const rows: ({ text: string; callback_data: string } | { text: string; web_app: { url: string } })[][] = [];
+    if (others > 0) {
+      rows.push([
+        { text: '👋 Да, передай привет', callback_data: `fbc:${eventId}:yes` },
+        { text: 'Не сейчас', callback_data: `fbc:${eventId}:no` }
+      ]);
+    }
+    // Если участнику понравилось («😍 Отлично») — сразу предлагаем подписаться на будущие встречи этого автора
+    if (!isHost && score === 3 && event.creator?.telegramId > 0) {
+      const alreadyFollowing = await isFollowingHost(fromId, event.creator.telegramId).catch(() => false);
+      if (!alreadyFollowing) {
+        const hostLabel = (event.creator.name || 'автора').slice(0, 24);
+        rows.push([{ text: `🔔 Звать на новые встречи (${hostLabel})`, callback_data: `hfw:on:${event.creator.telegramId}` }]);
+      }
+    }
+
+    await say(chatId, lines.join('\n'), rows.length ? rows : undefined);
     return true;
   }
 
