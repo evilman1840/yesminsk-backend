@@ -877,11 +877,11 @@ export function startSmartGatherLoop() {
   setInterval(() => runSmartGatherLoop(), 5 * MIN);
 }
 
-// ---------- Кнопки в боте: sgm:less:<cat>, sgm:snooze, sga:ok|no:<eventId> ----------
+// ---------- Кнопки в боте: sgm:less:<cat>, sgm:snooze, sga:ok|no:<eventId>, sghp:* ----------
 
 export async function handleSmartGatherCallback(query: any): Promise<boolean> {
   const data = String(query?.data || '');
-  if (!data.startsWith('sgm:') && !data.startsWith('sga:')) return false;
+  if (!data.startsWith('sgm:') && !data.startsWith('sga:') && !data.startsWith('sghp:')) return false;
 
   const fromId = Number(query.from?.id);
   const chatId = Number(query.message?.chat?.id);
@@ -976,7 +976,10 @@ export async function handleSmartGatherCallback(query: any): Promise<boolean> {
 
     if (data === 'sghp:test') {
       await answer('Отправляю тестовое уведомление тебе!');
-      await sendWithButtons(chatId, DEFAULT_HOST_PUSH_HTML, hostPushButtons());
+      const ok = await sendWithButtons(chatId, DEFAULT_HOST_PUSH_HTML, hostPushButtons());
+      if (!ok) {
+        sendTelegramMessage(chatId, '⚠️ Telegram отклонил отправку тестового сообщения. Скажи об этом помощнику.');
+      }
       return true;
     }
 
