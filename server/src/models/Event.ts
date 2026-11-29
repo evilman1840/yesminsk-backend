@@ -109,6 +109,7 @@ export interface IEvent extends Document {
   donation?: boolean;       // взнос организатору — донат по желанию, а не фиксированная сумма
   payFor?: string;          // за что взнос: «аренда игр», «чай и печеньки»
   byRequest?: boolean;      // «По записи»: организатор подтверждает каждого и меняет, сколько человек; сам отменить подтверждённую запись нельзя
+  welcomesSolo?: boolean;   // «🤝 Встречу новичков на месте»: обещание организатора встретить тех, кто пришёл без компании
   location: {
     type: 'Point';
     coordinates: [number, number]; // [lng, lat]
@@ -242,6 +243,7 @@ const EventSchema = new Schema<IEvent>(
     donation: { type: Boolean },
     payFor: { type: String, maxlength: 60 },
     byRequest: { type: Boolean, default: false },
+    welcomesSolo: { type: Boolean, default: false },
     location: {
       type: { type: String, enum: ['Point'], default: 'Point' },
       coordinates: { type: [Number], required: true } // [lng, lat]

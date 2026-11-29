@@ -1372,6 +1372,7 @@ const formatEvent = (ev: IEvent, viewerId: number) => {
     price: ev.isPaid && ev.price ? ev.price : undefined,
     ...(ev.isPaid && ev.payTo === 'host' ? { payTo: 'host', donation: Boolean(ev.donation) || undefined, payFor: ev.payFor || undefined } : {}),
     ...(ev.weekly?.enabled ? { weekly: true, weeklyLabel: weeklyLabelOf(ev.dateTime), weeklySeriesId: ev.weekly.seriesId || String(ev._id) } : {}),
+    ...(ev.welcomesSolo ? { welcomesSolo: true } : {}),
     // «Помощь в наборе»: до начала меньше 48 часов, а идут меньше трёх — выше в ленте и в подсказках
     ...(needsRecruitHelp(ev) ? { recruiting: true } : {}),
     // Организатору после сходки: ответил ли «Все, кто записался, пришли?»
@@ -1647,6 +1648,7 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
       ...(smartPrep.suppressNearby ? { nearbyInvitedAt: new Date() } : {}),
       ...(req.body?.weekly ? { weekly: { enabled: true, seriesId: incomingSeriesId } } : {}),
       byRequest: Boolean(req.body?.byRequest),
+      welcomesSolo: Boolean(req.body?.welcomesSolo),
       locationName: cleanLocation,
       location: {
         type: 'Point',
@@ -2073,6 +2075,9 @@ const handleUpdateEventLogic = async (req: AuthenticatedRequest, res: Response) 
       const on = Boolean(req.body.byRequest);
       if (on && !event.byRequest) for (const p of event.participants) if (!p.approvedAt && !p.approvalRequired) p.approvedAt = new Date();
       event.byRequest = on;
+    }
+    if (req.body?.welcomesSolo !== undefined) {
+      event.welcomesSolo = Boolean(req.body.welcomesSolo);
     }
     if (req.body?.weekly !== undefined) {
       const on = Boolean(req.body.weekly);
