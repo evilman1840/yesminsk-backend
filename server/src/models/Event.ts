@@ -79,9 +79,18 @@ export interface IEventSmartGather {
   reportSentAt?: Date;
 }
 
+export interface IEventWeekly {
+  enabled: boolean;
+  seriesId?: string;
+  nextOfferedAt?: Date;
+  nextEventId?: string;
+  skippedUntil?: Date;
+}
+
 export interface IEvent extends Document {
   external?: IEventExternal;
   smartGather?: IEventSmartGather;
+  weekly?: IEventWeekly;
   likedBy?: number[];
   title: string;
   description: string;
@@ -185,6 +194,19 @@ const EventSchema = new Schema<IEvent>(
           matchedCount: { type: Number, default: 0 },
           deliveredCount: { type: Number, default: 0 },
           reportSentAt: { type: Date }
+        },
+        { _id: false }
+      ),
+      default: undefined
+    },
+    weekly: {
+      type: new Schema<IEventWeekly>(
+        {
+          enabled: { type: Boolean, required: true },
+          seriesId: { type: String },
+          nextOfferedAt: { type: Date },
+          nextEventId: { type: String },
+          skippedUntil: { type: Date }
         },
         { _id: false }
       ),

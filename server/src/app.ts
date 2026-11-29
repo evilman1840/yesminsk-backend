@@ -67,6 +67,7 @@ import { setupAfishaRoutes, startAfishaLoop } from './afisha';
 import { setupThreadsCuratorRoutes } from './threadsCurator';
 import { setupHostFollowRoutes, startHostFollowLoop, followedHostIdsOf } from './hostFollow';
 import { setupSmartGatherRoutes, startSmartGatherLoop, prepareEventSmartGather, notifySmartGatherAdminRequest, smartReasonsForViewer } from './smartGather';
+import { startWeeklySeriesLoop, weeklyLabelOf } from './weeklySeries';
 import { setupGameRoutes, startGameStatsLoop } from './games';
 import { setupGameScoreRoutes } from './gameScores';
 import { setupSeaRoutes, startSeaStatsLoop } from './sea';
@@ -1370,6 +1371,7 @@ const formatEvent = (ev: IEvent, viewerId: number) => {
     isPaid: Boolean(ev.isPaid),
     price: ev.isPaid && ev.price ? ev.price : undefined,
     ...(ev.isPaid && ev.payTo === 'host' ? { payTo: 'host', donation: Boolean(ev.donation) || undefined, payFor: ev.payFor || undefined } : {}),
+    ...(ev.weekly?.enabled ? { weekly: true, weeklyLabel: weeklyLabelOf(ev.dateTime), weeklySeriesId: ev.weekly.seriesId || String(ev._id) } : {}),
     // «Помощь в наборе»: до начала меньше 48 часов, а идут меньше трёх — выше в ленте и в подсказках
     ...(needsRecruitHelp(ev) ? { recruiting: true } : {}),
     // Организатору после сходки: ответил ли «Все, кто записался, пришли?»
@@ -1624,8 +1626,11 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
 
     const isCommercialHostFixed = Boolean(payment.isPaid && payment.payTo === 'host' && !payment.donation);
     const smartPrep = await prepareEventSmartGather(req.body, tgUser.id, isCommercialHostFixed);
+    const newEventId = new mongoose.Types.ObjectId();
+    const incomingSeriesId = typeof req.body?.weeklySeriesId === 'string' && req.body.weeklySeriesId.trim() ? req.body.weeklySeriesId.trim().slice(0, 64) : String(newEventId);
 
     const newEvent = await Event.create({
+      _id: newEventId,
       title: cleanTitle,
       description: cleanDescription,
       category: normalizeCategory(category || 'walk'),
@@ -1640,6 +1645,7 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
       ...payment,
       ...(smartPrep.smartGather ? { smartGather: smartPrep.smartGather } : {}),
       ...(smartPrep.suppressNearby ? { nearbyInvitedAt: new Date() } : {}),
+      ...(req.body?.weekly ? { weekly: { enabled: true, seriesId: incomingSeriesId } } : {}),
       byRequest: Boolean(req.body?.byRequest),
       locationName: cleanLocation,
       location: {
@@ -2068,6 +2074,14 @@ const handleUpdateEventLogic = async (req: AuthenticatedRequest, res: Response) 
       if (on && !event.byRequest) for (const p of event.participants) if (!p.approvedAt && !p.approvalRequired) p.approvedAt = new Date();
       event.byRequest = on;
     }
+    if (req.body?.weekly !== undefined) {
+      const on = Boolean(req.body.weekly);
+      event.weekly = on
+        ? { ...(event.weekly || {}), enabled: true, seriesId: event.weekly?.seriesId || String(event._id) }
+        : event.weekly
+          ? { ...event.weekly, enabled: false }
+          : undefined;
+    }
     if (cleanPhotoIds(photos)) event.photos = cleanPhotoIds(photos);
     // Доп. поля шаблона (вид спорта, уровень…) — пересобираем метки
     if (extras !== undefined && event.templateId) {
@@ -2465,6 +2479,7 @@ app.listen(PORT, () => {
   startNearbyLoop();
   startHostFollowLoop();
   startSmartGatherLoop();
+  startWeeklySeriesLoop();
   startNudgeLoop();
   startProposalLoop();
   startAfishaLoop();

@@ -27,6 +27,7 @@ import { handleAfishaCommand, handleAfishaCallback, handleAfishaEditMessage } fr
 import { handleThreadsCommand, handleThreadsCallback, handleThreadsEditMessage, handleThreadsLinkMessage } from './threadsCurator';
 import { handleHostFollowCallback } from './hostFollow';
 import { handleSmartGatherCallback, handleSmartGatherCommand, handleSmartGatherHostReply } from './smartGather';
+import { handleWeeklySeriesCallback } from './weeklySeries';
 import { handleInviteStart } from './invites';
 import { markCanMessage } from './utils/telegramNotify';
 import { handlePlaceMessage, handlePlaceCallback } from './places';
@@ -71,7 +72,7 @@ export function setupTelegramBot(app: Express) {
     if (req.body?.callback_query) {
       const q = req.body.callback_query;
       if (q.from?.is_bot === true) return;
-      (async () => (await handleBuddyCallback(q)) || (await handleRecruitCallback(q)) || (await handleHostFollowCallback(q)) || (await handleSmartGatherCallback(q)) || (await handleFeedbackCallback(q)) || (await handleCsvCallback(q)) || (await handleTemplatesCallback(q)) || (await handleWishCallback(q)) || (await handleNudgeCallback(q)) || (await handleProposalCallback(q)) || (await handleSuggestionCallback(q)) || (await handleThreadsCallback(q)) || (await handleAfishaCallback(q)) || (await handlePhotoModerationCallback(q, banUser)) || (await handlePlaceCallback(q)) || (await handleHiddenCallback(q)) || (await handleModerationCallback(q)) || (await handleGameCallback(q)))().catch((err) =>
+      (async () => (await handleBuddyCallback(q)) || (await handleRecruitCallback(q)) || (await handleHostFollowCallback(q)) || (await handleSmartGatherCallback(q)) || (await handleWeeklySeriesCallback(q)) || (await handleFeedbackCallback(q)) || (await handleCsvCallback(q)) || (await handleTemplatesCallback(q)) || (await handleWishCallback(q)) || (await handleNudgeCallback(q)) || (await handleProposalCallback(q)) || (await handleSuggestionCallback(q)) || (await handleThreadsCallback(q)) || (await handleAfishaCallback(q)) || (await handlePhotoModerationCallback(q, banUser)) || (await handlePlaceCallback(q)) || (await handleHiddenCallback(q)) || (await handleModerationCallback(q)) || (await handleGameCallback(q)))().catch((err) =>
         console.warn('⚠️ Ошибка обработки кнопки:', err?.message || err)
       );
       return;
