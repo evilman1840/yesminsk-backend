@@ -56,6 +56,7 @@ interface IThreadsDraft {
   priceNote?: string;
   audienceGender: 'all' | 'female' | 'male';
   authorReply: string;
+  authorReplies?: string[];
   status: 'pending' | 'published' | 'skipped';
   publishedEventId?: string;
   createdAt: Date;
@@ -84,6 +85,7 @@ const ThreadsDraftSchema = new Schema<IThreadsDraft>(
     priceNote: { type: String },
     audienceGender: { type: String, enum: ['all', 'female', 'male'], default: 'all' },
     authorReply: { type: String, default: '' },
+    authorReplies: { type: [String], default: [] },
     status: { type: String, enum: ['pending', 'published', 'skipped'], default: 'pending', index: true },
     publishedEventId: { type: String }
   },
@@ -238,23 +240,33 @@ const ParsedThreads = z.object({
   priceByn: z.number().nullable().describe('Сумма в BYN числом, если явно указана в посте, иначе null'),
   priceNote: z.string().describe('Короткое пояснение по оплате до 50 символов, если суммы нет или есть нюанс: «Уточняется у автора», «Донат по желанию», «Вход свободный»'),
   audienceGender: z.enum(['all', 'female', 'male']).describe('female - только для женщин/девичник; male - только для мужчин; иначе all'),
-  authorReply: z
-    .string()
+  authorReplies: z
+    .array(z.string())
+    .min(3)
+    .max(3)
     .describe(
-      'Живой дружелюбный комментарий от первого лица («я») ДО 125 символов под пост автора в Threads без ссылок, без спама и без длинных тире. Отметь конкретную деталь поста и скажи, что добавил анонс на карту встреч Минска в ГУЛЯЙ!'
+      '3 разных живых комментария от первого лица («я») строго на «вы» под пост автора в Threads, каждый ДО 165 символов, без ссылок, без спама и без длинных тире. В каждом - реальный комплимент по смыслу поста и понятное объяснение про Telegram-приложение ГУЛЯЙ! и раздел «Встречи» (Сходки)'
     )
 });
 
-const SYSTEM_PROMPT = `Ты помогаешь Мише (создателю минского приложения дружеских встреч и компаний «ГУЛЯЙ!») разбирать посты из Threads.
+const SYSTEM_PROMPT = `Ты помогаешь Мише (создателю минского Telegram-приложения для дружеских встреч и компаний «ГУЛЯЙ!») разбирать посты из Threads.
 Правила:
 1. Пиши по-русски, живо, тепло, БЕЗ длинных тире (используй обычный дефис «-», никогда не ставь «—» или «–»).
 2. Если в посте несколько городов (например, Минск 5 декабря, Гродно 6 декабря) - бери ТОЛЬКО Минск и минскую дату!
 3. Если в посте нет года - ориентируйся на сегодняшнюю дату, выбирай ближайшую дату. Если все даты в посте уже прошли относительно сегодняшнего дня - ставь kind: "skip" (кроме случая, когда это явный регулярный клуб каждую неделю/месяц - тогда kind: "host").
 4. Цену НЕ додумывай: если про деньги ничего не сказано, ставь payment: "unknown" и priceNote: "Условия у автора в посте", а НЕ "free"!
-5. В authorReply пиши по-человечески от лица Миши, КОРОТКО (строго до 125 символов, без ссылок - ссылку бот подставит сам):
-   - для meetup: отметь деталь встречи и напиши, что добавил анонс -> например: «Классная идея с настолками! Добавил твой анонс на карту встреч Минска в ГУЛЯЙ!, пусть наши ребята тоже заглянут 🤗»;
-   - для host: отметь тему клуба и предложи бесплатно собирать участников и вести запись в ГУЛЯЙ! без потери людей в комментариях;
-   - для seeker: поддержи по-дружески и подскажи заглянуть в ГУЛЯЙ! в Telegram, где минчане как раз ищут компанию без дейтинга.`;
+5. В authorReplies напиши РОВНО 3 разных варианта комментария от лица Миши под пост автора в Threads:
+   - ВСЕГДА обращайся к автору строго на «вы» («ваш», «вы», «приходите», «заглядывайте»). Никакого «ты» или «твой»!
+   - Каждый вариант строго ДО 165 символов и БЕЗ ссылок (ссылку бот подставит сам).
+   - Делай РЕАЛЬНЫЙ, осмысленный комплимент именно по содержанию поста (отметь конкретную тему, книгу, формат, район, атмосферу или подачу автора). Избегай пустых штампов вроде «Классная идея!», «Здорово придумали!», «Отличная инициатива!».
+   - Понятно объясняй, что «ГУЛЯЙ!» - это Telegram-приложение для встреч и поиска компании в Минске, и что ты добавил анонс в раздел «Встречи» (Сходки).
+   - Все 3 варианта должны реально отличаться по формулировке, интонации и акценту, чтобы ответы под разными постами не выглядели шаблонными:
+     * для meetup:
+       1) тёплый конкретный отклик по смыслу поста + «добавил ваш анонс во Встречи (Сходки) в нашем ТГ-приложении ГУЛЯЙ! для Минска»;
+       2) короткий живой разговорный на «вы» (про то, что минчане часто ищут именно такой формат, поэтому выложил во Встречи в Telegram-приложении ГУЛЯЙ!);
+       3) с акцентом на пользу для автора (что в ТГ-приложении ГУЛЯЙ! в разделе «Встречи» удобно собирать участников и можно забрать карточку в своё управление).
+     * для host: 3 разных варианта на «вы» с реальным комплиментом по теме/формату клуба и предложением бесплатно выкладывать анонсы в раздел «Встречи» (Сходки) в Telegram-приложении ГУЛЯЙ! для Минска, чтобы люди не терялись в комментариях.
+     * для seeker: 3 разных варианта на «вы» с живой поддержкой по смыслу запроса и советом заглянуть в Telegram-приложение ГУЛЯЙ! (раздел «Встречи» / Сходки), где минчане ищут компанию на прогулки и события без дейтинга.`;
 
 let anthropicClient: Anthropic | null = null;
 const getClient = () => (anthropicClient ||= new Anthropic());
@@ -341,8 +353,22 @@ const KIND_HEADER: Record<DraftKind, string> = {
   skip: '⏭ <b>Похоже, мимо (проверь глазами)</b>'
 };
 
+function getDraftReplies(d: Pick<IThreadsDraft, 'authorReplies' | 'authorReply'>): string[] {
+  const list = (d.authorReplies || []).map((r) => noLongDashMultiline(r).trim()).filter(Boolean);
+  if (list.length) return list.slice(0, 3);
+  const single = noLongDashMultiline(d.authorReply || '').trim();
+  return single ? [single] : [];
+}
+
 function draftCardHtml(d: IThreadsDraft & { _id: any }) {
   const authorLabel = `${escapeHtml(d.authorName)}${d.authorHandle ? ` (@${escapeHtml(d.authorHandle)})` : ''}`;
+  const replies = getDraftReplies(d);
+  const repliesBlock =
+    replies.length > 1
+      ? ['', `💬 <b>Варианты ответа под постом:</b>`, ...replies.map((r, i) => `${i + 1}. <i>${escapeHtml(r)}</i>`)]
+      : replies.length === 1
+        ? ['', `💬 <b>Ответ под постом:</b>\n<i>${escapeHtml(replies[0])}</i>`]
+        : [];
   const lines = [
     KIND_HEADER[d.kind] || KIND_HEADER.meetup,
     d.skipReason ? `<i>Причина: ${escapeHtml(d.skipReason)}</i>` : '',
@@ -359,7 +385,7 @@ function draftCardHtml(d: IThreadsDraft & { _id: any }) {
           ...(d.audienceGender === 'female' ? ['👩 Только для девушек'] : d.audienceGender === 'male' ? ['👨 Только для мужчин'] : [])
         ]
       : []),
-    ...(d.authorReply ? ['', `💬 <b>Ответ под постом:</b>\n<i>${escapeHtml(d.authorReply)}</i>`] : [])
+    ...repliesBlock
   ];
   return lines.filter((l, i, arr) => l !== '' || arr[i - 1] !== '').join('\n');
 }
@@ -378,24 +404,29 @@ function fitCopyWithTail(leadRaw: string, tailRaw: string, maxLen = 254): string
   return `${cleanLead}… ${tail}`;
 }
 
-function buildOutreachPack(eventId: string, authorReply?: string) {
+function buildOutreachPack(eventId: string, authorReplies?: string[] | string) {
   const botName = process.env.BOT_USERNAME || 'yesminsk_app_bot';
   const eventLink = `https://t.me/${botName}/start?startapp=event_${eventId}`;
   const claimLink = `https://t.me/${botName}/start?startapp=claim_${eventId}`;
-  const baseLead = authorReply?.trim() || 'Классная идея встречи! Добавил твой анонс на карту событий Минска в ГУЛЯЙ! 🤗';
+  const rawList = Array.isArray(authorReplies) ? authorReplies : authorReplies ? [authorReplies] : [];
+  const leads = rawList.map((s) => s.trim()).filter(Boolean).slice(0, 3);
+  if (!leads.length) {
+    leads.push('Здравствуйте! Очень откликнулся ваш формат, добавил анонс во Встречи (Сходки) в нашем Telegram-приложении ГУЛЯЙ! для Минска 🤗');
+  }
 
-  const commentWithLink = fitCopyWithTail(baseLead, `Карточка: ${eventLink} (внутри есть кнопка для автора)`);
-  const commentNoLink = fitCopyWithTail(baseLead, `Карточка в Телеграме: @${botName} (внутри есть кнопка для автора)`);
+  const commentsWithLink = leads.map((lead) => fitCopyWithTail(lead, `Карточка: ${eventLink}`));
+  const commentWithLink = commentsWithLink[0];
+  const commentNoLink = fitCopyWithTail(leads[0], `В Telegram: @${botName} (раздел «Встречи»)`);
   const dmClaim = fitCopyWithTail(
-    'Привет! Я Миша из минского приложения встреч ГУЛЯЙ! 🤗 Добавил твой анонс к нам на карту.',
-    `Забрать карточку в своё управление: ${claimLink}`
+    'Здравствуйте! Я Миша, создатель Telegram-приложения ГУЛЯЙ! для встреч и компаний в Минске 🤗 Добавил ваш анонс во Встречи (Сходки) и на карту.',
+    `Забрать карточку себе: ${claimLink}`
   );
-  return { botName, eventLink, claimLink, commentWithLink, commentNoLink, dmClaim };
+  return { botName, eventLink, claimLink, commentsWithLink, commentWithLink, commentNoLink, dmClaim };
 }
 
 async function sendDraftCard(chatId: number, d: IThreadsDraft & { _id: any }) {
   const id = String(d._id);
-  const copyReply = d.authorReply ? noLongDash(d.authorReply).slice(0, 254) : '';
+  const replies = getDraftReplies(d);
   const rows: any[][] = [];
 
   if (d.status === 'pending') {
@@ -415,15 +446,22 @@ async function sendDraftCard(chatId: number, d: IThreadsDraft & { _id: any }) {
       ]);
       rows.push([{ text: '❌ Пропустить', callback_data: `thd:skip:${id}` }]);
     }
-    const bottomRow: any[] = [];
-    if (copyReply) bottomRow.push({ text: '📋 Черновик ответа', copy_text: { text: copyReply } });
-    bottomRow.push({ text: '🔗 Пост', url: d.sourceUrl });
-    rows.push(bottomRow);
+    if (replies.length > 1) {
+      rows.push(replies.map((r, i) => ({ text: `📋 Вариант ${i + 1}`, copy_text: { text: noLongDash(r).slice(0, 254) } })));
+      rows.push([{ text: '🔗 Пост', url: d.sourceUrl }]);
+    } else {
+      const bottomRow: any[] = [];
+      if (replies[0]) bottomRow.push({ text: '📋 Черновик ответа', copy_text: { text: noLongDash(replies[0]).slice(0, 254) } });
+      bottomRow.push({ text: '🔗 Пост', url: d.sourceUrl });
+      rows.push(bottomRow);
+    }
   } else if (d.status === 'published' && d.publishedEventId) {
-    const pack = buildOutreachPack(String(d.publishedEventId), d.authorReply);
-    rows.push([{ text: '📋 Коммент под пост (со ссылкой)', copy_text: { text: pack.commentWithLink } }]);
+    const pack = buildOutreachPack(String(d.publishedEventId), replies);
+    pack.commentsWithLink.forEach((txt, i) => {
+      rows.push([{ text: `📋 Вариант ${i + 1} (со ссылкой)`, copy_text: { text: txt } }]);
+    });
     rows.push([
-      { text: '💬 Коммент без ссылки', copy_text: { text: pack.commentNoLink } },
+      { text: '💬 Без ссылки', copy_text: { text: pack.commentNoLink } },
       { text: '📩 В личку (Забрать)', copy_text: { text: pack.dmClaim } }
     ]);
     rows.push([{ text: '🔗 Пост в Threads', url: d.sourceUrl }]);
@@ -759,6 +797,11 @@ export async function handleThreadsLinkMessage(message: any): Promise<boolean> {
           ? await resolveMinskCoords(parsed.searchAddress || '', parsed.locationName || '')
           : { coords: [...MINSK_CENTER] as [number, number], exact: false };
 
+      const authorReplies = (parsed.authorReplies || [])
+        .map((r) => noLongDashMultiline(r || '').trim().slice(0, 400))
+        .filter(Boolean)
+        .slice(0, 3);
+
       const draft = await ThreadsDraft.create({
         sourceUrl: post.canonicalUrl,
         shareUrl: post.shareUrl,
@@ -780,7 +823,8 @@ export async function handleThreadsLinkMessage(message: any): Promise<boolean> {
         priceByn: parsed.priceByn && parsed.priceByn > 0 ? Math.round(parsed.priceByn * 100) / 100 : undefined,
         priceNote: noLongDash(parsed.priceNote || '').slice(0, 60),
         audienceGender: parsed.audienceGender || 'all',
-        authorReply: noLongDashMultiline(parsed.authorReply || '').slice(0, 400),
+        authorReply: authorReplies[0] || '',
+        authorReplies,
         status: 'pending'
       });
 
@@ -938,25 +982,26 @@ export async function handleThreadsCallback(query: any): Promise<boolean> {
     await answer('Опубликовано в Сходках!');
     if (messageId) await tgCall('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
 
-    const pack = buildOutreachPack(String(ev._id), d.authorReply);
+    const pack = buildOutreachPack(String(ev._id), getDraftReplies(d));
     const appUrl = (process.env.MINI_APP_URL || '').replace(/\/+$/, '');
 
     const rows: any[][] = [
-      [{ text: '📋 Коммент под пост (со ссылкой на сходку)', copy_text: { text: pack.commentWithLink } }],
+      ...pack.commentsWithLink.map((txt, i) => [{ text: `📋 Вариант ${i + 1} (со ссылкой)`, copy_text: { text: txt } }]),
       [
-        { text: '💬 Коммент без ссылки', copy_text: { text: pack.commentNoLink } },
+        { text: '💬 Без ссылки', copy_text: { text: pack.commentNoLink } },
         { text: '📩 В личку (Забрать)', copy_text: { text: pack.dmClaim } }
       ]
     ];
     if (appUrl) rows.push([{ text: '👀 Посмотреть карточку в ГУЛЯЙ!', web_app: { url: `${appUrl}/?event=${ev._id}` } }]);
 
+    const commentsHtml = pack.commentsWithLink.map((txt, i) => `${i + 1}. <i>${escapeHtml(txt)}</i>`).join('\n\n');
+
     await tgCall('sendMessage', {
       chat_id: chatId,
       text:
         `✅ <b>«${escapeHtml(ev.title)}» в Сходках и на Карте!</b>\n\n` +
-        `<b>1. Публичный коммент под пост</b> (ссылка безопасна и для участников, и для автора):\n` +
-        `<i>${escapeHtml(pack.commentWithLink)}</i>\n\n` +
-        `<b>2. Если пишешь автору в личку</b> (откроет сразу «Забрать встречу»):\n` +
+        `<b>Варианты комментария под пост</b> (на «вы», со ссылкой на карточку):\n${commentsHtml}\n\n` +
+        `<b>Если пишешь автору в личку</b> (откроет сразу «Забрать встречу»):\n` +
         `<code>${escapeHtml(pack.claimLink)}</code>`,
       parse_mode: 'HTML',
       disable_web_page_preview: true,
