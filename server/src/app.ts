@@ -5,6 +5,7 @@ import { cleanQuestionnaire, publicQuestionnaire } from './profile/validation';
 import { QUESTIONNAIRE_VERSION, legacyActivities } from './profile/questionnaire';
 import dns from 'dns';
 import express, { Request, Response } from 'express';
+import { randomUUID } from 'node:crypto';
 
 // Сначала IPv4: у Render нет IPv6, и запросы к Telegram иногда ждут несколько секунд, пока IPv6 не отвалится
 dns.setDefaultResultOrder('ipv4first');
@@ -34,7 +35,8 @@ import { setupFundRoutes } from './fund';
 import { setupHostRoutes, ensureHostStats, hostInfo, attendedCount } from './hostStats';
 import { setupPollRoutes } from './polls';
 import { setupSerialRoutes } from './serial';
-import { banGuard, setupModerationRoutes, reportStopWords, BANNED_ERROR, notifyAdmins, pastAccountLine } from './moderation';
+import { banGuard, setupModerationRoutes, reportStopWords, BANNED_ERROR, notifyAdmins, notifyLiveStatusReview, pastAccountLine } from './moderation';
+import { liveStatusReviewReason } from './liveStatusModeration';
 import { pastAccount } from './deletedAccounts';
 import { checkStopWords, extrasText } from './stopWords';
 import { markInviteJoined } from './invites';
@@ -693,29 +695,56 @@ app.post('/api/users/vent', telegramAuthMiddleware as any, async (req: Authentic
   }
 });
 
-app.post('/api/users/live-status', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+app.post('/api/users/live-status', telegramAuthMiddleware as any, rateLimit({
+  name: 'статусы «Хочу / Могу»',
+  windowMs: 60 * 1000,
+  max: 6,
+  skip: req => req.body?.hours === 0
+}), async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const telegramId = req.telegramUser!.id;
+    const tgUser = req.telegramUser!;
+    const telegramId = tgUser.id;
     const { want, offer, hours } = req.body || {};
     const query = { telegramId, hasAgreedToRules: true, isBanned: { $ne: true } };
     if (hours === 0) {
-      await User.updateOne(query, { $unset: { liveStatus: 1 } });
+      await User.updateOne(query, { $unset: { liveStatus: 1, liveStatusReview: 1, liveStatusSubmissionId: 1 } });
       return res.json({ liveStatus: null });
     }
     if (typeof want !== 'string' || typeof offer !== 'string' || !Number.isInteger(hours) || hours < 1 || hours > 48) {
       return res.status(400).json({ error: 'Выбери срок от 1 до 48 часов' });
     }
     const clean = (text: string) => text.trim().replace(/\s+/g, ' ');
-    const phrases = [clean(want), clean(offer)];
-    if ((!phrases[0] && !phrases[1]) || phrases.some(text => text.length > 45)) {
+    const cleanWant = clean(want);
+    const cleanOffer = clean(offer);
+    if ((!cleanWant && !cleanOffer) || cleanWant.length > 45 || cleanOffer.length > 45) {
       return res.status(400).json({ error: 'Добавь хотя бы одну короткую фразу, до 45 символов' });
     }
-    if (checkStopWords(...phrases)) {
-      return res.status(400).json({ error: 'Измени текст статуса и попробуй снова' });
+    const id = randomUUID();
+    const started = await User.updateOne(query, { $set: { liveStatusSubmissionId: id } });
+    if (!started.matchedCount) return res.status(403).json({ error: 'Сейчас нельзя опубликовать статус' });
+
+    const reason = await liveStatusReviewReason(cleanWant, cleanOffer);
+    const liveStatus = { want: cleanWant, offer: cleanOffer, expiresAt: new Date(Date.now() + hours * 60 * 60 * 1000) };
+    const saved = await User.updateOne(
+      { ...query, liveStatusSubmissionId: id },
+      reason
+        ? { $set: { liveStatusReview: { ...liveStatus, id } }, $unset: { liveStatus: 1, liveStatusSubmissionId: 1 } }
+        : { $set: { liveStatus }, $unset: { liveStatusReview: 1, liveStatusSubmissionId: 1 } }
+    );
+    if (!saved.matchedCount) {
+      return res.status(409).json({ error: 'Статус уже изменился. Открой его заново' });
     }
-    const liveStatus = { want: phrases[0], offer: phrases[1], expiresAt: new Date(Date.now() + hours * 60 * 60 * 1000) };
-    const saved = await User.updateOne(query, { $set: { liveStatus } });
-    if (!saved.matchedCount) return res.status(403).json({ error: 'Сейчас нельзя опубликовать статус' });
+    if (reason) {
+      const sent = await notifyLiveStatusReview(
+        { telegramId, firstName: tgUser.first_name, username: tgUser.username },
+        { ...liveStatus, id },
+        reason
+      );
+      if (!sent) {
+        return res.status(503).json({ error: 'Статус скрыт. Пока не удалось отправить его на проверку. Попробуй ещё раз чуть позже' });
+      }
+      return res.status(202).json({ liveStatus: null, pendingReview: true });
+    }
     res.json({ liveStatus });
   } catch {
     res.status(500).json({ error: 'Не удалось сохранить статус' });
@@ -2432,7 +2461,7 @@ app.get('/api/users/seed', async (_req: Request, res: Response) => {
 
 // Проверка, что сервер жив (для «будильника», который не даёт серверу уснуть)
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, time: new Date().toISOString() });
+  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, time: new Date().toISOString() });
 });
 
 // Product analytics: authenticated, allowlisted, and opt-in through the current privacy notice.

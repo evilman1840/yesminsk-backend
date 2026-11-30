@@ -5,7 +5,7 @@ import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/teleg
 import { rateLimit } from './middleware/security';
 import { User } from './models/User';
 import { Event } from './models/Event';
-import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
+import { escapeHtml, sendTelegramMessage, userMentionHtml } from './utils/telegramNotify';
 import { isAdmin } from './news';
 import { formatWhen, eventSummaryHtml, eventAppPath } from './eventNotify';
 import { audienceNote } from './eventAudience';
@@ -80,25 +80,65 @@ export const Report = model<IReport>('Report', ReportSchema);
 const adminIds = () =>
   (process.env.ADMIN_TELEGRAM_IDS || '').split(',').map((s) => Number(s.trim())).filter(Boolean);
 
-async function callBot(method: string, body: any) {
+async function callBot(method: string, body: any, signal?: AbortSignal) {
   const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
+    signal
   });
   return res.json().catch(() => ({}));
 }
 
-export function notifyAdmins(html: string, buttons: { text: string; data: string }[]) {
-  for (const id of adminIds()) {
-    callBot('sendMessage', {
+export async function notifyAdmins(html: string, buttons: { text: string; data: string }[]): Promise<boolean> {
+  const sent = await Promise.all(adminIds().map(async (id) => {
+    const response = await callBot('sendMessage', {
       chat_id: id,
       text: html,
       parse_mode: 'HTML',
       disable_web_page_preview: true,
       reply_markup: { inline_keyboard: [buttons.map((b) => ({ text: b.text, callback_data: b.data }))] }
-    }).catch(() => {});
+    }, AbortSignal.timeout(5000)).catch(() => null);
+    return response?.ok === true;
+  }));
+  return sent.some(Boolean);
+}
+
+export function notifyLiveStatusReview(
+  author: { telegramId: number; firstName: string; username?: string },
+  status: { id: string; want: string; offer: string },
+  reason: string
+) {
+  const key = `${author.telegramId}:${status.id}`;
+  return notifyAdmins(
+    `⚠️ <b>Статус «Хочу / Могу» на проверке</b>\n\n` +
+      `${userMentionHtml(author)} · ID ${author.telegramId}\n` +
+      `Хочу: ${escapeHtml(status.want || 'не заполнено')}\n` +
+      `Могу: ${escapeHtml(status.offer || 'не заполнено')}\n\n` +
+      `Причина: ${escapeHtml(reason)}\nСтатус скрыт до твоего решения.`,
+    [
+      { text: '✅ Опубликовать', data: `lsok:${key}` },
+      { text: '🗑 Отклонить', data: `lsno:${key}` }
+    ]
+  );
+}
+
+async function decideLiveStatusReview(telegramId: number, id: string, approve: boolean) {
+  const query = { telegramId, 'liveStatusReview.id': id };
+  const review = (await User.findOne(query, { liveStatusReview: 1 }).lean())?.liveStatusReview;
+  if (!review) return 'Статус уже заменён, снят или проверен';
+  const { want, offer, expiresAt } = review;
+  if (approve && expiresAt.getTime() > Date.now()) {
+    const result = await User.updateOne(
+      { ...query, isBanned: { $ne: true }, 'liveStatusReview.expiresAt': { $gt: new Date() } },
+      { $set: { liveStatus: { want, offer, expiresAt } }, $unset: { liveStatusReview: 1 } }
+    );
+    return result.modifiedCount ? '✅ Статус опубликован' : 'Статус уже недоступен для публикации';
   }
+  const result = await User.updateOne(query, { $unset: { liveStatusReview: 1 } });
+  return result.modifiedCount
+    ? approve ? 'Срок статуса уже истёк' : '🗑 Статус отклонён'
+    : 'Статус уже заменён, снят или проверен';
 }
 
 /* ---------- Стоп-слова: митинги, протесты, политика ---------- */
@@ -225,8 +265,8 @@ async function clearEvent(eventId: string) {
  */
 export async function handleModerationCallback(query: any): Promise<boolean> {
   const data: string = query.data || '';
-  const [action, id] = data.split(':');
-  if (!['ban', 'okuser', 'delev', 'okev', 'delphu', 'delphe', 'okphu', 'okphe', 'swok', 'swban', 'chatok'].includes(action)) return false;
+  const [action, id, reviewId] = data.split(':');
+  if (!['ban', 'okuser', 'delev', 'okev', 'delphu', 'delphe', 'okphu', 'okphe', 'swok', 'swban', 'chatok', 'lsok', 'lsno'].includes(action)) return false;
 
   if (!isAdmin(query.from?.id)) {
     callBot('answerCallbackQuery', { callback_query_id: query.id, text: 'Только для администратора' });
@@ -234,7 +274,11 @@ export async function handleModerationCallback(query: any): Promise<boolean> {
   }
 
   let result = '';
-  if (action === 'ban') {
+  if (action === 'lsok' || action === 'lsno') {
+    result = /^\d+$/.test(id || '') && /^[a-f0-9-]{36}$/.test(reviewId || '')
+      ? await decideLiveStatusReview(Number(id), reviewId, action === 'lsok')
+      : 'Статус не найден';
+  } else if (action === 'ban') {
     await banUser(Number(id));
     result = '🚫 Пользователь забанен';
   } else if (action === 'swok') {

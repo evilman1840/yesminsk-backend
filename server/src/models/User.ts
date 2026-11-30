@@ -14,6 +14,8 @@ export type PreferredGender = 'all' | 'male' | 'female';
 export type CasualPace = 'chat_first' | 'coffee_first' | 'direct';
 export const CASUAL_PACES: CasualPace[] = ['chat_first', 'coffee_first', 'direct'];
 
+type LiveStatus = { want: string; offer: string; expiresAt: Date };
+
 export interface IUser extends Document {
   telegramId: number;
   username?: string;
@@ -77,7 +79,9 @@ export interface IUser extends Document {
   legalAcceptedAt?: Date;   // когда принял(а) — доказательство согласия на обработку данных
   isProfileActive: boolean;
   blockedUsers: number[]; // Список telegramId заблокированных пользователей
-  liveStatus?: { want: string; offer: string; expiresAt: Date };
+  liveStatus?: LiveStatus;
+  liveStatusSubmissionId?: string;
+  liveStatusReview?: LiveStatus & { id: string };
   availableUntil?: Date;  // «⚡ Есть время» — до этого времени
   isGuide: boolean;       // «🧭 Покажу город» — местный, готов показать город туристам
   isBanned?: boolean;        // забанен модератором
@@ -183,6 +187,12 @@ const UserSchema = new Schema<IUser>(
     blockedUsers: { type: [Number], default: [] },
     availableUntil: { type: Date },
     liveStatus: { type: new Schema({ want: String, offer: String, expiresAt: Date }, { _id: false }), default: undefined },
+    liveStatusSubmissionId: { type: String, select: false },
+    liveStatusReview: {
+      type: new Schema({ id: String, want: String, offer: String, expiresAt: Date }, { _id: false }),
+      select: false,
+      default: undefined
+    },
     isGuide: { type: Boolean, default: false },
     isBanned: { type: Boolean, default: false },
     invitedBy: { type: Number },
