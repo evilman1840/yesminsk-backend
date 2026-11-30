@@ -29,7 +29,7 @@ export const isAdmin = (telegramId?: number) => Boolean(telegramId && adminIds()
 
 const NEWS_CMD = /^\/news(@\w+)?\s*/i;
 const TIP_CMD = /^\/tip(top)?(@\w+)?(\s+|$)/i; // /tiptop — первой карточкой
-export const TIP_MAX = 80; // две строки карточки на телефоне
+export const TIP_MAX = 140; // длинный текст плавно прокрутится бегущей строкой внизу экрана
 const TIP_HOURS = 24;
 
 // /tip, /tiptop и /deltip — короткая запись в строке подсказок

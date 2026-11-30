@@ -16,6 +16,7 @@ import { isAdmin, adminIds } from './news';
 import { priceShort } from './texts';
 import { sendWithButtons, Btn } from './wishes';
 import { meetupCreatePath } from './eventTemplates';
+import { captureAnalytics } from './analytics';
 
 /**
  * Шаг 3: «Умный сбор от бота + Карта спроса + Персональные подборки (2–5 встреч)».
@@ -112,6 +113,9 @@ interface ISmartUserPref {
   lastBundleAt?: Date;
   snoozedUntil?: Date;
   categoryStrikes?: Record<string, { count: number; mutedUntil?: Date }>;
+  likedCategories?: Record<string, number>;
+  likedHosts?: Record<string, number>;
+  hiddenCategories?: Record<string, number>;
 }
 
 const SmartUserPrefSchema = new Schema<ISmartUserPref>(
@@ -119,13 +123,40 @@ const SmartUserPrefSchema = new Schema<ISmartUserPref>(
     telegramId: { type: Number, required: true, unique: true },
     lastBundleAt: { type: Date },
     snoozedUntil: { type: Date },
-    categoryStrikes: { type: Schema.Types.Mixed, default: {} }
+    categoryStrikes: { type: Schema.Types.Mixed, default: {} },
+    likedCategories: { type: Schema.Types.Mixed, default: {} },
+    likedHosts: { type: Schema.Types.Mixed, default: {} },
+    hiddenCategories: { type: Schema.Types.Mixed, default: {} }
   },
   { timestamps: false }
 );
 
 export const SmartUserPref: mongoose.Model<ISmartUserPref> =
   (mongoose.models.SmartUserPref as mongoose.Model<ISmartUserPref>) || model<ISmartUserPref>('SmartUserPref', SmartUserPrefSchema);
+
+interface ISmartFeedbackLog {
+  telegramId: number;
+  eventId?: Types.ObjectId;
+  category?: string;
+  action: 'like' | 'hide' | 'undo_hide' | 'more';
+  createdAt: Date;
+}
+
+const SmartFeedbackLogSchema = new Schema<ISmartFeedbackLog>(
+  {
+    telegramId: { type: Number, required: true },
+    eventId: { type: Schema.Types.ObjectId },
+    category: { type: String },
+    action: { type: String, enum: ['like', 'hide', 'undo_hide', 'more'], required: true }
+  },
+  { timestamps: { createdAt: true, updatedAt: false } }
+);
+SmartFeedbackLogSchema.index({ action: 1, createdAt: -1 });
+SmartFeedbackLogSchema.index({ telegramId: 1, action: 1 });
+
+export const SmartFeedbackLog: mongoose.Model<ISmartFeedbackLog> =
+  (mongoose.models.SmartFeedbackLog as mongoose.Model<ISmartFeedbackLog>) ||
+  model<ISmartFeedbackLog>('SmartFeedbackLog', SmartFeedbackLogSchema);
 
 interface ISmartHostPushLog {
   campaign: string;
@@ -300,35 +331,67 @@ function scheduleBonus(u: any, dateTime?: Date | null): number {
 function matchUserInterest(
   category: string,
   u: any,
-  opts: { isFollower?: boolean; lovedHost?: boolean; hasWish?: boolean } = {}
+  opts: {
+    isFollower?: boolean;
+    lovedHost?: boolean;
+    hasWish?: boolean;
+    likedCatCount?: number;
+    likedHostCount?: number;
+    hiddenCatCount?: number;
+  } = {}
 ): { matched: boolean; score: number; reason: string } {
   const cfg = CATEGORY_ACTIVITIES[category] || CATEGORY_ACTIVITIES.other;
+  const likeCatBonus = Math.min(opts.likedCatCount || 0, 3) * 25;
+  const hideCatPenalty = !opts.isFollower ? Math.min(opts.hiddenCatCount || 0, 4) * 25 : 0;
+  const netPrefDelta = likeCatBonus - hideCatPenalty;
+
   if (opts.isFollower) {
-    return { matched: true, score: 500, reason: '🔔 Новая встреча у твоего автора' };
+    return { matched: true, score: 500 + likeCatBonus, reason: '🔔 Новая встреча у твоего автора' };
   }
   if (opts.lovedHost) {
-    return { matched: true, score: 450, reason: '😍 Ты уже был(а) у этого ведущего' };
+    return { matched: true, score: 450 + netPrefDelta, reason: '😍 Ты уже был(а) у этого ведущего' };
+  }
+  if ((opts.likedHostCount || 0) > 0) {
+    return {
+      matched: true,
+      score: 430 + Math.min(opts.likedHostCount || 0, 2) * 20 + netPrefDelta,
+      reason: '❤️ Тебе нравились встречи этого автора'
+    };
   }
   if (opts.hasWish) {
-    return { matched: true, score: 420, reason: `🙋 Совпало с твоим «Хочу»` };
+    return { matched: true, score: 420 + netPrefDelta, reason: `🙋 Совпало с твоим «Хочу»` };
   }
   const q = u?.questionnaire;
   if (q?.activities?.length) {
     if (q.favouriteActivity && cfg.options.includes(q.favouriteActivity)) {
-      return { matched: true, score: 340, reason: `${cfg.emoji} Твоё любимое: ${cfg.label}` };
+      return { matched: true, score: 340 + netPrefDelta, reason: `${cfg.emoji} Твоё любимое: ${cfg.label}` };
     }
     if (q.activities.some((a: string) => cfg.options.includes(a))) {
-      return { matched: true, score: 260, reason: `${cfg.emoji} Тебе близки ${cfg.label}` };
+      return { matched: true, score: 260 + netPrefDelta, reason: `${cfg.emoji} Тебе близки ${cfg.label}` };
+    }
+    if ((opts.likedCatCount || 0) > 0) {
+      return {
+        matched: true,
+        score: 235 + likeCatBonus - hideCatPenalty,
+        reason: `❤️ По твоим лайкам: ${cfg.label}`
+      };
     }
     return { matched: false, score: 0, reason: '' };
   }
   const goals: string[] = u?.goals?.length ? u.goals : u?.goal ? [u.goal] : [];
   if (cfg.legacy && goals.includes(cfg.legacy)) {
-    return { matched: true, score: 220, reason: `${cfg.emoji} По твоим интересам: ${cfg.label}` };
+    return { matched: true, score: 220 + netPrefDelta, reason: `${cfg.emoji} По твоим интересам: ${cfg.label}` };
+  }
+  if ((opts.likedCatCount || 0) > 0) {
+    return {
+      matched: true,
+      score: 230 + likeCatBonus - hideCatPenalty,
+      reason: `❤️ По твоим лайкам: ${cfg.label}`
+    };
   }
   // Если в анкете отмечено «Компанию для прогулок и сходок», но детальные виды ещё не выбраны
   if (q?.intentions?.includes('Компанию для прогулок и сходок')) {
-    return { matched: true, score: 150, reason: `${cfg.emoji} Ищешь компанию на сходки` };
+    return { matched: true, score: 150 + netPrefDelta, reason: `${cfg.emoji} Ищешь компанию на сходки` };
   }
   return { matched: false, score: 0, reason: '' };
 }
@@ -597,6 +660,14 @@ async function buildMatchesForEvent(ev: IEvent, now: number) {
     }
   ).lean();
 
+  const userPrefs = users.length
+    ? await SmartUserPref.find(
+        { telegramId: { $in: users.map((u) => u.telegramId) } },
+        { telegramId: 1, likedCategories: 1, likedHosts: 1, hiddenCategories: 1 }
+      ).lean()
+    : [];
+  const userPrefMap = new Map(userPrefs.map((p) => [Number(p.telegramId), p]));
+
   const [evLng, evLat] = ev.location.coordinates;
   const evArea = nearestArea(ev.location.coordinates);
   const areaScopeOnly = ev.smartGather?.scope === 'area';
@@ -615,10 +686,14 @@ async function buildMatchesForEvent(ev: IEvent, now: number) {
       if (!sameArea && (meters === null || meters > AREA_RADIUS_M)) continue;
     }
 
+    const pref = userPrefMap.get(u.telegramId);
     const interest = matchUserInterest(ev.category, u, {
       isFollower: followerSet.has(u.telegramId),
       lovedHost: lovedHostSet.has(u.telegramId),
-      hasWish: wishSet.has(u.telegramId)
+      hasWish: wishSet.has(u.telegramId),
+      likedCatCount: Number(pref?.likedCategories?.[ev.category] || 0),
+      likedHostCount: Number(pref?.likedHosts?.[String(hostId)] || 0),
+      hiddenCatCount: Number(pref?.hiddenCategories?.[ev.category] || 0)
     });
     if (!interest.matched) continue;
 
@@ -1131,7 +1206,13 @@ export async function smartGatherStatsLines(): Promise<string[]> {
     matchesBundled,
     matchesSeenApp,
     matchesOpened,
-    hostPushDelivered
+    hostPushDelivered,
+    fyLikeCount,
+    fyLikeUsers,
+    fyHideCount,
+    fyUndoCount,
+    fyMoreCount,
+    fyMoreUsers
   ] = await Promise.all([
     HostFollow.countDocuments({}),
     HostFollow.distinct('hostId', {}),
@@ -1147,7 +1228,13 @@ export async function smartGatherStatsLines(): Promise<string[]> {
     SmartMatch.countDocuments({ batchAt: { $exists: true } }),
     SmartMatch.countDocuments({ seenInAppAt: { $exists: true } }),
     SmartMatch.countDocuments({ openedAt: { $exists: true } }),
-    SmartHostPushLog.countDocuments({ campaign: HOST_PUSH_CAMPAIGN, delivered: true })
+    SmartHostPushLog.countDocuments({ campaign: HOST_PUSH_CAMPAIGN, delivered: true }),
+    SmartFeedbackLog.countDocuments({ action: 'like' }),
+    SmartFeedbackLog.distinct('telegramId', { action: 'like' }),
+    SmartFeedbackLog.countDocuments({ action: 'hide' }),
+    SmartFeedbackLog.countDocuments({ action: 'undo_hide' }),
+    SmartFeedbackLog.countDocuments({ action: 'more' }),
+    SmartFeedbackLog.distinct('telegramId', { action: 'more' })
   ]);
 
   const smartHostCount = new Set(smartEvents.map((e) => Number(e.creator?.telegramId)).filter(Boolean)).size;
@@ -1177,7 +1264,8 @@ export async function smartGatherStatsLines(): Promise<string[]> {
     `🎯 <b>Умный сбор и подписки на авторов</b>`,
     `🔔 Подписок на авторов: ${followTotal} (подписчиков ${uniqueFollowers.length} · авторов ${followedHosts.length})`,
     `Сходок с Умным сбором: ${smartEvents.length} (ведущих ${smartHostCount} · пробных ${smartTrials} · сверх 2 проб: одобрено ${smartApprovedPaid}, ждут ${smartPendingReq})`,
-    `Воронка подбора: подобрано ${matchesTotal} · в подборках бота ${matchesBundled} · увидели в приложении ${matchesSeenApp} · открыли встречу ${matchesOpened} · записались ${joinedFromSmart}`
+    `Воронка подбора: подобрано ${matchesTotal} · в подборках бота ${matchesBundled} · увидели в приложении ${matchesSeenApp} · открыли встречу ${matchesOpened} · записались ${joinedFromSmart}`,
+    `👆 Свайпы в «Подобрано для тебя»: ❤️ в лайки ${fyLikeCount} (${fyLikeUsers.length} чел.) · 🙈 скрыли ${fyHideCount} (↩ отменили ${fyUndoCount}) · ✨ «Подобрать ещё» ${fyMoreCount} (${fyMoreUsers.length} чел.)`
   ];
   if (hostPushDelivered > 0) {
     lines.push(`📣 Анонс /hostpush доставлен: ${hostPushDelivered} орг.`);
@@ -1224,12 +1312,27 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
     }
   });
 
-  // Персональная полка «🎯 Подобрано под твои интересы» внутри приложения
+  // Персональная полка «🎯 Подобрано под твои интересы» внутри приложения (+ «Подобрать мне ещё»)
   app.get('/api/smart-gather/for-you', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const myId = req.telegramUser!.id;
       const now = Date.now();
-      const [me, matches, followedHostIds, wishKinds] = await Promise.all([
+      const isMore = req.query.more === '1' || req.query.more === 'true';
+      const rawExclude = typeof req.query.exclude === 'string' ? req.query.exclude : '';
+      const excludeSet = new Set(
+        rawExclude
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 120)
+      );
+
+      if (isMore) {
+        SmartFeedbackLog.create({ telegramId: myId, action: 'more' }).catch(() => {});
+        captureAnalytics(myId, 'gulyai_for_you_more');
+      }
+
+      const [me, myPref, matches, followedHostIds, wishKinds] = await Promise.all([
         User.findOne(
           { telegramId: myId },
           {
@@ -1249,13 +1352,14 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
             blockedUsers: 1
           }
         ).lean(),
-        SmartMatch.find({ toId: myId, status: { $ne: 'dismissed' } }).sort({ score: -1, createdAt: -1 }).limit(20).lean(),
+        SmartUserPref.findOne({ telegramId: myId }).lean(),
+        SmartMatch.find({ toId: myId, status: { $ne: 'dismissed' } }).sort({ score: -1, createdAt: -1 }).limit(30).lean(),
         HostFollow.distinct('hostId', { followerId: myId }),
         Wish.distinct('kind', { telegramId: myId, status: { $in: ['active', 'matched'] } }).catch(() => [] as string[])
       ]);
 
       const hidden = new Set(me?.hiddenEvents || []);
-      const includedIds = new Set<string>();
+      const includedIds = new Set<string>(excludeSet);
       const items: Array<{ event: any; reason: string; seen: boolean }> = [];
       let unseenCount = 0;
 
@@ -1263,17 +1367,22 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
         const events = await Event.find({
           _id: { $in: matches.map((m) => m.eventId) },
           isActive: true,
+          stopWordsHold: { $ne: true },
           dateTime: { $gt: new Date(now - 30 * MIN) }
         });
         const evMap = new Map(events.map((e) => [String(e._id), e]));
 
         for (const m of matches) {
           const idStr = String(m.eventId);
-          if (hidden.has(idStr) || includedIds.has(idStr)) continue;
+          if (hidden.has(idStr)) continue;
           const ev = evMap.get(idStr);
           if (!ev) continue;
+          if (ev.likedBy?.includes(myId)) continue;
+          if (ev.participants.some((p) => p.telegramId === myId)) continue;
           const seen = Boolean(m.seenInAppAt || m.status === 'bundled' || m.status === 'opened');
-          if (!seen && !ev.participants.some((p) => p.telegramId === myId)) unseenCount++;
+          if (!seen) unseenCount++;
+          if (includedIds.has(idStr)) continue;
+          if (items.length >= 5) continue;
           includedIds.add(idStr);
           items.push({
             event: { ...formatEvent(ev, myId), smartReason: m.reason },
@@ -1283,24 +1392,28 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
         }
       }
 
-      // Дополняем живыми подходящими встречами по анкете (и бесплатными, и за донат, и в рамках бюджета),
-      // чтобы раздел «Подобрано для тебя» всегда приносил пользу и не встречал пустым экраном
+      // Дополняем живыми подходящими встречами по анкете и истории свайпов/лайков
       if (me && items.length < 5) {
         const blockedSet = new Set((me.blockedUsers || []).map(Number));
         const followedSet = new Set(followedHostIds.map(Number));
         const wishKindSet = new Set((wishKinds || []).map(String));
         const pt = invitePoint(me);
+        const horizonDays = isMore ? 30 : 21;
 
         const candidates = await Event.find({
           isActive: true,
-          dateTime: { $gt: new Date(now - 15 * MIN), $lte: new Date(now + 21 * DAY) },
+          stopWordsHold: { $ne: true },
+          dateTime: { $gt: new Date(now - 15 * MIN), $lte: new Date(now + horizonDays * DAY) },
           'creator.telegramId': { $ne: myId },
-          'participants.telegramId': { $ne: myId }
+          'participants.telegramId': { $ne: myId },
+          likedBy: { $ne: myId }
         })
           .sort({ dateTime: 1 })
-          .limit(80);
+          .limit(120);
 
         const scored: Array<{ ev: IEvent; reason: string; totalScore: number }> = [];
+        const exploratory: Array<{ ev: IEvent; reason: string; totalScore: number }> = [];
+
         for (const ev of candidates) {
           const idStr = String(ev._id);
           if (hidden.has(idStr) || includedIds.has(idStr)) continue;
@@ -1310,32 +1423,57 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
           if (joinBlockReason(ev, me as any, myId)) continue;
           if (!fitsBudget(me, ev.isPaid, ev.price, ev.donation)) continue;
 
-          const interest = matchUserInterest(ev.category, me, {
-            isFollower: Boolean(hostId && followedSet.has(hostId)),
-            hasWish: Boolean(ev.templateId && wishKindSet.has(ev.templateId))
-          });
-          if (!interest.matched) continue;
+          const likedCatCount = Number(myPref?.likedCategories?.[ev.category] || 0);
+          const likedHostCount = Number(hostId ? myPref?.likedHosts?.[String(hostId)] || 0 : 0);
+          const hiddenCatCount = Number(myPref?.hiddenCategories?.[ev.category] || 0);
 
           const [evLng, evLat] = ev.location.coordinates;
           const evArea = nearestArea(ev.location.coordinates);
           const meters = pt ? calculateDistanceMeters(pt[1], pt[0], evLat, evLng) : null;
           const sched = scheduleBonus(me, ev.dateTime);
-          const areaBonus =
-            (evArea && me.questionnaire?.meetingAreas?.includes(evArea) ? 20 : 0) +
-            (meters !== null && meters <= 3000 ? 15 : 0);
-          const totalScore = interest.score + sched * 12 + areaBonus;
-          if (totalScore < 120) continue;
+          const inMyAreas = Boolean(evArea && me.questionnaire?.meetingAreas?.includes(evArea));
+          const isNear = meters !== null && meters <= 3000;
+          const areaBonus = (inMyAreas ? 20 : 0) + (isNear ? 15 : 0);
 
-          scored.push({ ev, reason: interest.reason, totalScore });
+          const interest = matchUserInterest(ev.category, me, {
+            isFollower: Boolean(hostId && followedSet.has(hostId)),
+            hasWish: Boolean(ev.templateId && wishKindSet.has(ev.templateId)),
+            likedCatCount,
+            likedHostCount,
+            hiddenCatCount
+          });
+
+          if (interest.matched) {
+            const totalScore = interest.score + sched * 12 + areaBonus;
+            if (totalScore >= 110) {
+              scored.push({ ev, reason: interest.reason, totalScore });
+              continue;
+            }
+          }
+
+          // При нажатии «Подобрать мне ещё» расширяем кругозор подходящими встречами в Минске (кроме явно заминусованных рубрик)
+          if (isMore && hiddenCatCount < 3) {
+            const cfg = CATEGORY_ACTIVITIES[ev.category] || CATEGORY_ACTIVITIES.other;
+            const soloBonus = ev.welcomesSolo ? 18 : 0;
+            const popBonus = Math.min(ev.likedBy?.length || 0, 5) * 4;
+            const expScore = 90 + sched * 10 + areaBonus + soloBonus + popBonus - hiddenCatCount * 25;
+            const expReason = inMyAreas || isNear
+              ? `📍 Удобно по району: ${evArea || 'рядом с тобой'}`
+              : ev.welcomesSolo
+                ? '🤝 Встретят новичков на месте'
+                : `${cfg.emoji} Интересный повод выбраться`;
+            exploratory.push({ ev, reason: expReason, totalScore: expScore });
+          }
         }
 
         scored.sort((a, b) => b.totalScore - a.totalScore || a.ev.dateTime.getTime() - b.ev.dateTime.getTime());
-        for (const s of scored.slice(0, Math.max(0, 5 - items.length))) {
+        exploratory.sort((a, b) => b.totalScore - a.totalScore || a.ev.dateTime.getTime() - b.ev.dateTime.getTime());
+
+        for (const s of [...scored, ...exploratory].slice(0, Math.max(0, 5 - items.length))) {
           includedIds.add(String(s.ev._id));
           items.push({
             event: { ...formatEvent(s.ev, myId), smartReason: s.reason },
             reason: s.reason,
-            // Живая подборка по анкете помечается seen=true, чтобы бейдж непрочитанного загорался только от новых SmartMatch
             seen: true
           });
         }
@@ -1345,6 +1483,107 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
     } catch (err: any) {
       console.warn('⚠️ /api/smart-gather/for-you:', err?.message || err);
       res.status(500).json({ error: 'Не удалось загрузить подборку' });
+    }
+  });
+
+  // Обратная связь по карточке в «Подобрано для тебя»: свайп вправо (like), влево (hide) и отмена за 3 сек (undo_hide)
+  app.post('/api/smart-gather/:eventId/feedback', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const eventId = String(req.params.eventId || '');
+      const action = req.body?.action as 'like' | 'hide' | 'undo_hide' | undefined;
+      if (!mongoose.Types.ObjectId.isValid(eventId) || !action || !['like', 'hide', 'undo_hide'].includes(action)) {
+        return res.status(400).json({ error: 'Некорректное действие' });
+      }
+
+      const ev = await Event.findById(eventId);
+      if (!ev || !ev.isActive || ev.stopWordsHold) {
+        return res.status(404).json({ error: 'Сходка не найдена' });
+      }
+      const cat = ev.category || 'other';
+      const hostId = Number(ev.creator?.telegramId);
+
+      if (action === 'like') {
+        const updatedEv = await Event.findOneAndUpdate(
+          { _id: ev._id },
+          { $addToSet: { likedBy: myId } },
+          { new: true }
+        );
+        await User.updateOne({ telegramId: myId }, { $pull: { hiddenEvents: String(ev._id) } });
+        await SmartMatch.updateOne(
+          { eventId: ev._id, toId: myId },
+          { $set: { seenInAppAt: new Date(), openedAt: new Date(), status: 'opened' } }
+        );
+
+        const incFields: Record<string, number> = { [`likedCategories.${cat}`]: 1 };
+        if (hostId && hostId > 0) incFields[`likedHosts.${hostId}`] = 1;
+        await SmartUserPref.updateOne(
+          { telegramId: myId },
+          {
+            $inc: incFields,
+            $unset: { [`categoryStrikes.${cat}.mutedUntil`]: 1 }
+          },
+          { upsert: true }
+        );
+
+        SmartFeedbackLog.create({ telegramId: myId, eventId: ev._id, category: cat, action: 'like' }).catch(() => {});
+        captureAnalytics(myId, 'gulyai_for_you_liked');
+        return res.json({
+          ok: true,
+          isLiked: true,
+          likesCount: updatedEv?.likedBy?.length || ev.likedBy?.length || 1
+        });
+      }
+
+      if (action === 'hide') {
+        await User.updateOne({ telegramId: myId }, { $addToSet: { hiddenEvents: String(ev._id) } });
+        await SmartMatch.updateOne(
+          { eventId: ev._id, toId: myId },
+          { $set: { seenInAppAt: new Date(), status: 'dismissed' } }
+        );
+
+        const pref = await SmartUserPref.findOne({ telegramId: myId }).lean();
+        const prevHidden = Number(pref?.hiddenCategories?.[cat] || 0);
+        const likedInCat = Number(pref?.likedCategories?.[cat] || 0);
+        const nextHidden = prevHidden + 1;
+        const setFields: Record<string, any> = { [`hiddenCategories.${cat}`]: nextHidden };
+        // Если человек 4+ раза скрыл рубрику и ни разу её не лайкал — на 14 дней приглушаем её в рассылках бота
+        if (nextHidden >= 4 && likedInCat === 0) {
+          setFields[`categoryStrikes.${cat}`] = {
+            count: Math.max(3, Number(pref?.categoryStrikes?.[cat]?.count || 0)),
+            mutedUntil: new Date(Date.now() + 14 * DAY)
+          };
+        }
+        await SmartUserPref.updateOne({ telegramId: myId }, { $set: setFields }, { upsert: true });
+
+        SmartFeedbackLog.create({ telegramId: myId, eventId: ev._id, category: cat, action: 'hide' }).catch(() => {});
+        captureAnalytics(myId, 'gulyai_for_you_hidden');
+        return res.json({ ok: true, hidden: true });
+      }
+
+      // undo_hide: отменили случайный свайп влево в течение 3 секунд
+      await User.updateOne({ telegramId: myId }, { $pull: { hiddenEvents: String(ev._id) } });
+      await SmartMatch.updateOne(
+        { eventId: ev._id, toId: myId, status: 'dismissed' },
+        { $set: { status: 'seen_app' } }
+      );
+      const pref = await SmartUserPref.findOne({ telegramId: myId }).lean();
+      const prevHidden = Number(pref?.hiddenCategories?.[cat] || 0);
+      await SmartUserPref.updateOne(
+        { telegramId: myId },
+        {
+          $set: { [`hiddenCategories.${cat}`]: Math.max(0, prevHidden - 1) },
+          $unset: { [`categoryStrikes.${cat}.mutedUntil`]: 1 }
+        },
+        { upsert: true }
+      );
+
+      SmartFeedbackLog.create({ telegramId: myId, eventId: ev._id, category: cat, action: 'undo_hide' }).catch(() => {});
+      captureAnalytics(myId, 'gulyai_for_you_undo');
+      return res.json({ ok: true, hidden: false });
+    } catch (err: any) {
+      console.warn('⚠️ /api/smart-gather/:eventId/feedback:', err?.message || err);
+      res.status(500).json({ error: 'Не удалось сохранить действие' });
     }
   });
 
