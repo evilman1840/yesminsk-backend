@@ -267,7 +267,8 @@ export async function handleWeeklySeriesCallback(query: any): Promise<boolean> {
         smartGatherScope: ev.smartGather?.scope || 'city'
       },
       fromId,
-      isCommercialHostFixed
+      isCommercialHostFixed,
+      { fromWeeklyClone: true }
     );
 
     const newId = new mongoose.Types.ObjectId();

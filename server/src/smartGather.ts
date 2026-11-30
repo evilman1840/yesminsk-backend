@@ -158,8 +158,8 @@ export const DEFAULT_HOST_PUSH_HTML =
   `Спасибо, что собираешь людей в Минске - именно на таких встречах держится живой город 🧡\n\n` +
   `Я только что добавил три новые штуки специально для организаторов, загляни потестировать:\n\n` +
   `🔔 <b>Подписка на тебя как автора.</b> В карточках твоих сходок (и в боте после оценки «😍 Отлично») появилась кнопка «Звать меня на новые встречи автора». Своя тёплая аудитория теперь копится прямо внутри ГУЛЯЙ!, а рядом с именем видны живые оценки 😍 от участников.\n\n` +
-  `📊 <b>Живая «Карта спроса» в анкете сходки.</b> Когда выбираешь платный формат с фиксированной оплатой организатору, приложение сразу показывает, сколько активных ребят за последние 7-14 дней интересуются твоей темой и в каких районах Минска им удобнее.\n\n` +
-  `🎯 <b>«Умный сбор» + 2 бесплатных тест-драйва.</b> Для дружеских бесплатных сходок бот по-прежнему бесплатно зовёт людей с похожими желаниями. А для платных авторских игр, экскурсий и мастер-классов появился точечный подбор по всему Минску с учётом интересов и бюджета - первые 2 такие встречи можно протестировать бесплатно.\n\n` +
+  `📊 <b>Живая «Карта спроса» в анкете сходки.</b> Когда выбираешь тему встречи, приложение сразу показывает, сколько активных ребят за последние 7-14 дней интересуются этим направлением и в каких районах Минска им удобнее собраться.\n\n` +
+  `🎯 <b>«Умный сбор» + 2 бесплатных тест-драйва каждому.</b> Точечный подбор активных участников по всему Минску с учётом интересов, удобного времени и бюджета - первые 2 встречи включены бесплатно по умолчанию, чтобы каждый мог попробовать в деле.\n\n` +
   `Попробуй открыть создание встречи, пощёлкать рубрики и посмотреть живой спрос. А если появятся идеи или пожелания - жми кнопку ниже, буду очень рад твоей обратной связи!\n\n` +
   `🤗 Миша Спасатель`;
 
@@ -343,18 +343,17 @@ export async function countHostSmartTrialsUsed(hostId: number): Promise<number> 
 export async function prepareEventSmartGather(
   body: any,
   hostId: number,
-  isCommercialHostFixed: boolean
+  isCommercialHostFixed: boolean,
+  opts?: { fromWeeklyClone?: boolean }
 ): Promise<{ smartGather?: IEventSmartGather; suppressNearby: boolean; notifyAdminRequest?: boolean }> {
-  if (!isCommercialHostFixed) {
-    return { smartGather: undefined, suppressNearby: false };
-  }
   const scope: 'city' | 'area' = body?.smartGatherScope === 'area' ? 'area' : 'city';
   const requestedMode = body?.smartGatherMode === 'basic' ? 'basic' : 'smart';
 
   if (requestedMode === 'basic') {
     return {
       smartGather: { mode: 'basic', scope },
-      suppressNearby: true
+      // Бесплатные и за донат при «обычном размещении» сохраняют стандартные «Сходки рядом»
+      suppressNearby: isCommercialHostFixed
     };
   }
 
@@ -367,18 +366,27 @@ export async function prepareEventSmartGather(
         freeTrial: !isAdmin(hostId),
         approvedAt: new Date()
       },
+      // Умный сбор сам подберёт людей по Минску (включая соседей), поэтому дубль «Сходки рядом» не шлём
       suppressNearby: true
     };
   }
 
-  // Пробные 2 встречи уже использованы: публикуем сразу бесплатно в ленте и на Карте + отправляем запрос на Умный сбор
+  // При автоповторе бесплатной еженедельной серии после 2 проб просто переходим в обычный бесплатный режим без запроса
+  if (opts?.fromWeeklyClone && !isCommercialHostFixed) {
+    return {
+      smartGather: { mode: 'basic', scope },
+      suppressNearby: false
+    };
+  }
+
+  // Пробные 2 встречи уже использованы, а автор явно выбрал «Запросить Умный сбор»
   return {
     smartGather: {
       mode: 'basic',
       scope,
       requestedAt: new Date()
     },
-    suppressNearby: true,
+    suppressNearby: isCommercialHostFixed,
     notifyAdminRequest: true
   };
 }
@@ -388,7 +396,7 @@ export async function notifySmartGatherAdminRequest(ev: IEvent, requesterId: num
   const who = user
     ? userMentionHtml({ telegramId: user.telegramId, firstName: user.firstName, username: user.username })
     : `ID ${requesterId}`;
-  const priceText = ev.price ? `${ev.price} BYN` : 'платно';
+  const priceText = priceShort(ev) || 'бесплатно';
   const msg =
     `🎯 <b>Запрос на «Умный сбор» (сверх 2 пробных)</b>\n\n` +
     `Ведущий: ${who}\n` +
@@ -1108,6 +1116,75 @@ export async function handleSmartGatherCommand(message: any): Promise<boolean> {
   return true;
 }
 
+// ---------- Сводка для /stats ----------
+
+export async function smartGatherStatsLines(): Promise<string[]> {
+  const [
+    followTotal,
+    followedHosts,
+    uniqueFollowers,
+    smartEvents,
+    smartTrials,
+    smartPendingReq,
+    smartApprovedPaid,
+    matchesTotal,
+    matchesBundled,
+    matchesSeenApp,
+    matchesOpened,
+    hostPushDelivered
+  ] = await Promise.all([
+    HostFollow.countDocuments({}),
+    HostFollow.distinct('hostId', {}),
+    HostFollow.distinct('followerId', {}),
+    Event.find(
+      { 'smartGather.mode': 'smart', 'smartGather.approvedAt': { $exists: true } },
+      { _id: 1, 'creator.telegramId': 1, 'participants.telegramId': 1 }
+    ).lean(),
+    Event.countDocuments({ 'smartGather.mode': 'smart', 'smartGather.freeTrial': true }),
+    Event.countDocuments({ 'smartGather.requestedAt': { $exists: true }, 'smartGather.approvedAt': { $exists: false } }),
+    Event.countDocuments({ 'smartGather.mode': 'smart', 'smartGather.freeTrial': false, 'smartGather.approvedAt': { $exists: true } }),
+    SmartMatch.countDocuments({}),
+    SmartMatch.countDocuments({ batchAt: { $exists: true } }),
+    SmartMatch.countDocuments({ seenInAppAt: { $exists: true } }),
+    SmartMatch.countDocuments({ openedAt: { $exists: true } }),
+    SmartHostPushLog.countDocuments({ campaign: HOST_PUSH_CAMPAIGN, delivered: true })
+  ]);
+
+  const smartHostCount = new Set(smartEvents.map((e) => Number(e.creator?.telegramId)).filter(Boolean)).size;
+  let joinedFromSmart = 0;
+  if (smartEvents.length > 0 && matchesTotal > 0) {
+    const participantPairs = new Set<string>();
+    for (const ev of smartEvents) {
+      const eid = String(ev._id);
+      const hostId = Number(ev.creator?.telegramId);
+      for (const p of ev.participants || []) {
+        const pid = Number(p.telegramId);
+        if (pid && pid !== hostId) participantPairs.add(`${eid}:${pid}`);
+      }
+    }
+    if (participantPairs.size > 0) {
+      const matchedPairs = await SmartMatch.find(
+        { eventId: { $in: smartEvents.map((e) => e._id) } },
+        { eventId: 1, toId: 1 }
+      ).lean();
+      for (const m of matchedPairs) {
+        if (participantPairs.has(`${String(m.eventId)}:${Number(m.toId)}`)) joinedFromSmart++;
+      }
+    }
+  }
+
+  const lines = [
+    `🎯 <b>Умный сбор и подписки на авторов</b>`,
+    `🔔 Подписок на авторов: ${followTotal} (подписчиков ${uniqueFollowers.length} · авторов ${followedHosts.length})`,
+    `Сходок с Умным сбором: ${smartEvents.length} (ведущих ${smartHostCount} · пробных ${smartTrials} · сверх 2 проб: одобрено ${smartApprovedPaid}, ждут ${smartPendingReq})`,
+    `Воронка подбора: подобрано ${matchesTotal} · в подборках бота ${matchesBundled} · увидели в приложении ${matchesSeenApp} · открыли встречу ${matchesOpened} · записались ${joinedFromSmart}`
+  ];
+  if (hostPushDelivered > 0) {
+    lines.push(`📣 Анонс /hostpush доставлен: ${hostPushDelivered} орг.`);
+  }
+  return lines;
+}
+
 // ---------- Причины подбора для ленты пользователя ----------
 
 export async function smartReasonsForViewer(viewerId: number): Promise<Map<string, string>> {
@@ -1152,35 +1229,116 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
     try {
       const myId = req.telegramUser!.id;
       const now = Date.now();
-      const [me, matches] = await Promise.all([
-        User.findOne({ telegramId: myId }, { hiddenEvents: 1 }).lean(),
-        SmartMatch.find({ toId: myId, status: { $ne: 'dismissed' } }).sort({ score: -1, createdAt: -1 }).limit(20).lean()
+      const [me, matches, followedHostIds, wishKinds] = await Promise.all([
+        User.findOne(
+          { telegramId: myId },
+          {
+            telegramId: 1,
+            gender: 1,
+            age: 1,
+            isEmpath: 1,
+            areaName: 1,
+            isTourist: 1,
+            locationExact: 1,
+            locationManual: 1,
+            noShowCount: 1,
+            goal: 1,
+            goals: 1,
+            questionnaire: 1,
+            hiddenEvents: 1,
+            blockedUsers: 1
+          }
+        ).lean(),
+        SmartMatch.find({ toId: myId, status: { $ne: 'dismissed' } }).sort({ score: -1, createdAt: -1 }).limit(20).lean(),
+        HostFollow.distinct('hostId', { followerId: myId }),
+        Wish.distinct('kind', { telegramId: myId, status: { $in: ['active', 'matched'] } }).catch(() => [] as string[])
       ]);
-      if (!matches.length) return res.json({ items: [], unseenCount: 0 });
 
       const hidden = new Set(me?.hiddenEvents || []);
-      const events = await Event.find({
-        _id: { $in: matches.map((m) => m.eventId) },
-        isActive: true,
-        dateTime: { $gt: new Date(now - 30 * MIN) }
-      });
-      const evMap = new Map(events.map((e) => [String(e._id), e]));
-
+      const includedIds = new Set<string>();
       const items: Array<{ event: any; reason: string; seen: boolean }> = [];
       let unseenCount = 0;
 
-      for (const m of matches) {
-        const idStr = String(m.eventId);
-        if (hidden.has(idStr)) continue;
-        const ev = evMap.get(idStr);
-        if (!ev) continue;
-        const seen = Boolean(m.seenInAppAt || m.status === 'bundled' || m.status === 'opened');
-        if (!seen && !ev.participants.some((p) => p.telegramId === myId)) unseenCount++;
-        items.push({
-          event: { ...formatEvent(ev, myId), smartReason: m.reason },
-          reason: m.reason,
-          seen
+      if (matches.length > 0) {
+        const events = await Event.find({
+          _id: { $in: matches.map((m) => m.eventId) },
+          isActive: true,
+          dateTime: { $gt: new Date(now - 30 * MIN) }
         });
+        const evMap = new Map(events.map((e) => [String(e._id), e]));
+
+        for (const m of matches) {
+          const idStr = String(m.eventId);
+          if (hidden.has(idStr) || includedIds.has(idStr)) continue;
+          const ev = evMap.get(idStr);
+          if (!ev) continue;
+          const seen = Boolean(m.seenInAppAt || m.status === 'bundled' || m.status === 'opened');
+          if (!seen && !ev.participants.some((p) => p.telegramId === myId)) unseenCount++;
+          includedIds.add(idStr);
+          items.push({
+            event: { ...formatEvent(ev, myId), smartReason: m.reason },
+            reason: m.reason,
+            seen
+          });
+        }
+      }
+
+      // Дополняем живыми подходящими встречами по анкете (и бесплатными, и за донат, и в рамках бюджета),
+      // чтобы раздел «Подобрано для тебя» всегда приносил пользу и не встречал пустым экраном
+      if (me && items.length < 5) {
+        const blockedSet = new Set((me.blockedUsers || []).map(Number));
+        const followedSet = new Set(followedHostIds.map(Number));
+        const wishKindSet = new Set((wishKinds || []).map(String));
+        const pt = invitePoint(me);
+
+        const candidates = await Event.find({
+          isActive: true,
+          dateTime: { $gt: new Date(now - 15 * MIN), $lte: new Date(now + 21 * DAY) },
+          'creator.telegramId': { $ne: myId },
+          'participants.telegramId': { $ne: myId }
+        })
+          .sort({ dateTime: 1 })
+          .limit(80);
+
+        const scored: Array<{ ev: IEvent; reason: string; totalScore: number }> = [];
+        for (const ev of candidates) {
+          const idStr = String(ev._id);
+          if (hidden.has(idStr) || includedIds.has(idStr)) continue;
+          const hostId = Number(ev.creator?.telegramId);
+          if (hostId && blockedSet.has(hostId)) continue;
+          if (freeSeats(ev) <= 0) continue;
+          if (joinBlockReason(ev, me as any, myId)) continue;
+          if (!fitsBudget(me, ev.isPaid, ev.price, ev.donation)) continue;
+
+          const interest = matchUserInterest(ev.category, me, {
+            isFollower: Boolean(hostId && followedSet.has(hostId)),
+            hasWish: Boolean(ev.templateId && wishKindSet.has(ev.templateId))
+          });
+          if (!interest.matched) continue;
+
+          const [evLng, evLat] = ev.location.coordinates;
+          const evArea = nearestArea(ev.location.coordinates);
+          const meters = pt ? calculateDistanceMeters(pt[1], pt[0], evLat, evLng) : null;
+          const sched = scheduleBonus(me, ev.dateTime);
+          const areaBonus =
+            (evArea && me.questionnaire?.meetingAreas?.includes(evArea) ? 20 : 0) +
+            (meters !== null && meters <= 3000 ? 15 : 0);
+          const totalScore = interest.score + sched * 12 + areaBonus;
+          if (totalScore < 120) continue;
+
+          scored.push({ ev, reason: interest.reason, totalScore });
+        }
+
+        scored.sort((a, b) => b.totalScore - a.totalScore || a.ev.dateTime.getTime() - b.ev.dateTime.getTime());
+        for (const s of scored.slice(0, Math.max(0, 5 - items.length))) {
+          includedIds.add(String(s.ev._id));
+          items.push({
+            event: { ...formatEvent(s.ev, myId), smartReason: s.reason },
+            reason: s.reason,
+            // Живая подборка по анкете помечается seen=true, чтобы бейдж непрочитанного загорался только от новых SmartMatch
+            seen: true
+          });
+        }
       }
 
       res.json({ items, unseenCount });
