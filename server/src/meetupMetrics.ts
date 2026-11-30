@@ -14,7 +14,7 @@ import { METRICS_TEXTS as T } from './texts';
 export const FORM_STEPS = ['opened', 'template', 'published', 'closed', 'error'] as const;
 // Что не заполнено и какая ошибка — чтобы понять, где бросают форму
 export const FORM_FIELDS = ['title', 'description', 'place', 'time', 'templateField'] as const;
-export const FORM_ERRORS = ['required', 'geocode', 'templateField', 'photoWait', 'customCategory', 'server'] as const;
+export const FORM_ERRORS = ['required', 'geocode', 'templateField', 'photoWait', 'customCategory', 'hostPrice', 'server'] as const;
 export const FORM_SOURCES = ['feed', 'empty', 'place', 'link', 'map', 'people', 'buddy', 'repeat', 'hosts'] as const;
 type FormStep = (typeof FORM_STEPS)[number];
 
@@ -76,7 +76,7 @@ export async function meetupStatsLines(since: Date): Promise<string[]> {
     EventTemplate.find({}, { key: 1, emoji: 1, name: 1 }).lean(),
     MeetupFormEvent.aggregate([
       { $match: { createdAt: { $gte: since } } },
-      { $group: { _id: { step: '$step', closedAt: '$closedAt', source: '$source' }, sessions: { $addToSet: '$sessionId' } } }
+      { $group: { _id: { step: '$step', closedAt: '$closedAt', source: '$source', template: '$template' }, sessions: { $addToSet: '$sessionId' } } }
     ])
   ]);
 
@@ -96,6 +96,7 @@ export async function meetupStatsLines(since: Date): Promise<string[]> {
   const published = sessions((id) => id.step === 'published');
   const quitPick = sessions((id) => id.step === 'closed' && id.closedAt === 'pick');
   const quitForm = sessions((id) => id.step === 'closed' && id.closedAt === 'form');
+  const quitFormCustom = sessions((id) => id.step === 'closed' && id.closedAt === 'form' && id.template === CUSTOM_TEMPLATE_KEY);
   const bySource = FORM_SOURCES.map((src) => [src, sessions((id) => id.step === 'opened' && id.source === src)] as const).filter(([, n]) => n);
 
   const lines = [T.title, T.created(viaTemplate, custom, noTemplate)];
@@ -103,7 +104,7 @@ export async function meetupStatsLines(since: Date): Promise<string[]> {
   // «Создано» — сходки, что есть в базе сейчас; отменённые и удалённые из неё пропадают, а публикация в воронке остаётся
   const removed = Math.max(0, published - (viaTemplate + custom + noTemplate));
   lines.push(T.funnel(opened, picked, published, pct(published, opened), removed));
-  lines.push(T.quit(quitPick, quitForm));
+  lines.push(T.quit(quitPick, quitForm, quitFormCustom));
   if (bySource.length) lines.push(T.sources(bySource.map(([src, n]) => `${T.sourceNames[src]} ${n}`).join(' · ')));
 
   // Почему бросают заполненную форму: какие поля были пустыми и какие ошибки видели

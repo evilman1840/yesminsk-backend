@@ -26,6 +26,7 @@ export async function seedEventTemplates() {
     if (res.upsertedCount) console.log(`🧩 Добавлены шаблоны сходок: ${res.upsertedCount}`);
     await splitCafeBar();
     await splitExpoCinema();
+    await reorderTemplatesByDemand();
     // Цена теперь общая для всех сходок: убираем старое поле «Сколько стоит?» у «Поиграем?», ставим «Платно»
     await EventTemplate.updateOne({ key: 'sport', 'fields.key': 'cost' }, { $pull: { fields: { key: 'cost' } }, $set: { paid: true } });
     await EventTemplate.updateOne({ key: 'cinema', paid: { $exists: false } }, { $set: { paid: true } });
@@ -90,6 +91,35 @@ async function splitExpoCinema() {
   const counts = { cinema: cinema.modifiedCount, museum: museum.modifiedCount, exhibition: exhibition.modifiedCount, templates: cinemaTpl.modifiedCount + otherTpl.modifiedCount };
   await migrations.insertOne({ key: KEY, ...counts, at: new Date() });
   console.log(`🖼 «Арт, кино» разделено: кино ${counts.cinema}, музей ${counts.museum}, выставка ${counts.exhibition} (шаблонов ${counts.templates})`);
+}
+
+// Порядок шаблонов по реальной статистике созданных сходок (топ-6 на первом экране, редкие — ниже).
+// Запускается один раз, тексты и ручные правки автора не трогает
+async function reorderTemplatesByDemand() {
+  const KEY = 'reorder-templates-demand-2026-11-30';
+  const migrations = mongoose.connection.db!.collection('migrations');
+  if (await migrations.findOne({ key: KEY })) return;
+  const orderByKey: Record<string, number> = {
+    walk: 10,
+    coffee: 20,
+    boardgames: 30,
+    cinema: 40,
+    sport: 50,
+    learn: 60,
+    relax: 70,
+    support: 80,
+    expo: 90,
+    skiing: 100,
+    custom: 999
+  };
+  await EventTemplate.bulkWrite(
+    Object.entries(orderByKey).map(([key, order]) => ({
+      updateOne: { filter: { key }, update: { $set: { order } } }
+    }))
+  );
+  await EventTemplate.updateOne({ key: 'custom', emoji: '✏️' }, { $set: { emoji: '✨' } });
+  await migrations.insertOne({ key: KEY, at: new Date() });
+  console.log('🧩 Порядок шаблонов сходок обновлён по спросу');
 }
 
 /* ---------- Для приложения ---------- */

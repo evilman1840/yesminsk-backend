@@ -10,9 +10,22 @@ export type TemplateSeed = { key: string; name: string } & Partial<
 
 export const DEFAULT_TEMPLATES: TemplateSeed[] = [
   {
+    key: 'walk',
+    wishPhrase: 'погулять',
+    order: 10,
+    emoji: '🚶',
+    name: 'Погулять и поболтать',
+    category: 'walk',
+    title: 'Погулять и поболтать',
+    description: 'Без маршрута и экскурсий, просто гуляем и разговариваем.',
+    seats: 5,
+    durationMinutes: 90,
+    placeTypes: ['Парк', 'Сквер']
+  },
+  {
     key: 'coffee',
     wishPhrase: 'на кофе',
-    order: 10,
+    order: 20,
     emoji: '☕',
     name: 'Кофе и поболтать',
     category: 'cafe',
@@ -21,36 +34,6 @@ export const DEFAULT_TEMPLATES: TemplateSeed[] = [
     seats: 4,
     durationMinutes: 90,
     placeTypes: ['Кофейня', 'Кафе']
-  },
-  {
-    key: 'skiing',
-    wishPhrase: 'на горнолыжку',
-    order: 15,
-    emoji: '⛷️',
-    name: 'Горнолыжка',
-    category: 'sport',
-    title: 'Едем на горнолыжку',
-    description: 'Собираем компанию покататься на лыжах или сноуборде. Заранее обсудим, на какой склон поедем и как доберёмся.',
-    seats: 5,
-    durationMinutes: 180,
-    placeTypes: [],
-    paid: true
-  },
-  {
-    key: 'cinema',
-    wishPhrase: 'в кино',
-    order: 20,
-    emoji: '🎬',
-    name: 'Кино',
-    category: 'cinema',
-    title: 'Идём в кино: {фильм}',
-    fallbackTitle: 'Идём в кино',
-    description: 'Смотрим фильм вместе. После, если захочется, кофе рядом и обсудим. Билеты каждый покупает себе.',
-    seats: 5,
-    durationMinutes: 180,
-    placeTypes: ['Кинотеатр'],
-    paid: true,
-    fields: [{ key: 'movie', token: 'фильм', label: 'Какой фильм?', type: 'text', placeholder: 'Например: «Дюна»' }]
   },
   {
     key: 'boardgames',
@@ -66,49 +49,25 @@ export const DEFAULT_TEMPLATES: TemplateSeed[] = [
     placeTypes: ['Антикафе', 'Кафе']
   },
   {
-    key: 'support',
-    wishPhrase: 'поныть',
+    key: 'cinema',
+    wishPhrase: 'в кино',
     order: 40,
-    emoji: '🫂',
-    name: 'Поныть',
-    category: 'support',
-    title: 'Поныть за чаем',
-    description: 'Можно рассказать, что накопилось. Не осуждаем и не даём советов, если не просят. Что сказано здесь, остаётся здесь.',
-    seats: 4,
-    durationMinutes: 90,
-    placeTypes: ['Кафе', 'Кофейня'],
-    tags: ['empaths']
-  },
-  {
-    key: 'expo',
-    wishPhrase: 'на выставку',
-    order: 50,
-    emoji: '🖼',
-    name: 'Выставка',
-    category: 'exhibition',
-    title: 'Сходим на выставку',
-    description: 'Идём смотреть выставку, потом можно обсудить за кофе.',
+    emoji: '🎬',
+    name: 'Кино',
+    category: 'cinema',
+    title: 'Идём в кино: {фильм}',
+    fallbackTitle: 'Идём в кино',
+    description: 'Смотрим фильм вместе. После, если захочется, кофе рядом и обсудим. Билеты каждый покупает себе.',
     seats: 5,
-    durationMinutes: 120,
-    placeTypes: ['Музей', 'Галерея']
-  },
-  {
-    key: 'walk',
-    wishPhrase: 'погулять',
-    order: 60,
-    emoji: '🚶',
-    name: 'Погулять и поболтать',
-    category: 'walk',
-    title: 'Погулять и поболтать',
-    description: 'Без маршрута и экскурсий, просто гуляем и разговариваем.',
-    seats: 5,
-    durationMinutes: 90,
-    placeTypes: ['Парк', 'Сквер']
+    durationMinutes: 180,
+    placeTypes: ['Кинотеатр'],
+    paid: true,
+    fields: [{ key: 'movie', token: 'фильм', label: 'Какой фильм?', type: 'text', placeholder: 'Например: «Дюна»' }]
   },
   {
     key: 'sport',
     wishPhrase: 'поиграть в {спорт}',
-    order: 70,
+    order: 50,
     emoji: '🏓',
     name: 'Поиграем?',
     category: 'sport',
@@ -165,9 +124,27 @@ export const DEFAULT_TEMPLATES: TemplateSeed[] = [
     ]
   },
   {
+    key: 'learn',
+    wishPhrase: 'на экскурсию',
+    order: 60,
+    emoji: '🧭',
+    name: 'Просвещение',
+    category: 'learn',
+    title: 'Экскурсия: {куда}',
+    fallbackTitle: 'Экскурсия с гидом',
+    description: 'Идём узнавать новое: интересное место или производство изнутри. Рассказывает гид или кто-то из нас, кто в теме.',
+    seats: 8,
+    durationMinutes: 120,
+    placeTypes: ['Музей', 'Достопримечательность', 'Исторический', 'Архитектура'],
+    fields: [
+      { key: 'spot', token: 'куда', label: 'Куда идём?', type: 'text', placeholder: 'Например: пивоварня, обсерватория, старый город' },
+      { key: 'guide', label: 'Кто рассказывает?', type: 'text', placeholder: 'Например: гид музея или я сам(а), работаю там', badge: '🎤 {value}' }
+    ]
+  },
+  {
     key: 'relax',
     wishPhrase: 'в баню или бассейн',
-    order: 80,
+    order: 70,
     emoji: '🧖',
     name: 'Релакс',
     category: 'relax',
@@ -205,27 +182,50 @@ export const DEFAULT_TEMPLATES: TemplateSeed[] = [
     ]
   },
   {
-    key: 'learn',
-    wishPhrase: 'на экскурсию',
+    key: 'support',
+    wishPhrase: 'поныть',
+    order: 80,
+    emoji: '🫂',
+    name: 'Поныть',
+    category: 'support',
+    title: 'Поныть за чаем',
+    description: 'Можно рассказать, что накопилось. Не осуждаем и не даём советов, если не просят. Что сказано здесь, остаётся здесь.',
+    seats: 4,
+    durationMinutes: 90,
+    placeTypes: ['Кафе', 'Кофейня'],
+    tags: ['empaths']
+  },
+  {
+    key: 'expo',
+    wishPhrase: 'на выставку',
     order: 90,
-    emoji: '🧭',
-    name: 'Просвещение',
-    category: 'learn',
-    title: 'Экскурсия: {куда}',
-    fallbackTitle: 'Экскурсия с гидом',
-    description: 'Идём узнавать новое: интересное место или производство изнутри. Рассказывает гид или кто-то из нас, кто в теме.',
-    seats: 8,
+    emoji: '🖼',
+    name: 'Выставка',
+    category: 'exhibition',
+    title: 'Сходим на выставку',
+    description: 'Идём смотреть выставку, потом можно обсудить за кофе.',
+    seats: 5,
     durationMinutes: 120,
-    placeTypes: ['Музей', 'Достопримечательность', 'Исторический', 'Архитектура'],
-    fields: [
-      { key: 'spot', token: 'куда', label: 'Куда идём?', type: 'text', placeholder: 'Например: пивоварня, обсерватория, старый город' },
-      { key: 'guide', label: 'Кто рассказывает?', type: 'text', placeholder: 'Например: гид музея или я сам(а), работаю там', badge: '🎤 {value}' }
-    ]
+    placeTypes: ['Музей', 'Галерея']
+  },
+  {
+    key: 'skiing',
+    wishPhrase: 'на горнолыжку',
+    order: 100,
+    emoji: '⛷️',
+    name: 'Горнолыжка',
+    category: 'sport',
+    title: 'Едем на горнолыжку',
+    description: 'Собираем компанию покататься на лыжах или сноуборде. Заранее обсудим, на какой склон поедем и как доберёмся.',
+    seats: 5,
+    durationMinutes: 180,
+    placeTypes: [],
+    paid: true
   },
   {
     key: 'custom',
     order: 999,
-    emoji: '✏️',
+    emoji: '✨',
     name: 'Своя идея',
     placeTypes: []
   }

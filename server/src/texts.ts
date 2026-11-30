@@ -52,7 +52,8 @@ export const METRICS_TEXTS = {
   top: (list: string) => `Чаще выбирают: ${list}`,
   funnel: (opened: number, picked: number, published: number, rate: string, removed: number) =>
     `Форма: открыли ${opened} → выбрали идею ${picked} → опубликовали ${published} (${rate})${removed ? ` · потом удалили не меньше ${removed}` : ''}`,
-  quit: (atPick: number, atForm: number) => `Бросили: на выборе идеи ${atPick} · в заполненной форме ${atForm}`,
+  quit: (atPick: number, atForm: number, custom = 0) =>
+    `Бросили: на выборе идеи ${atPick} · в заполненной форме ${atForm}${custom ? ` («Своя идея» ${custom})` : ''}`,
   sources: (list: string) => `Откуда открывают: ${list}`,
   sourceNames: { feed: 'лента', empty: 'пустая лента', place: 'карточка места', link: 'ссылка', map: 'призыв на карте', people: '«Тоже хотят»', buddy: '«Пойдём вместе»', repeat: '«Повторить»', hosts: '«Организаторы месяца»' } as Record<string, string>,
   quitFields: (list: string, filled: number) => `Бросили форму, не заполнив: ${list || 'всё было заполнено'}${list && filled ? ` · всё заполнено, но ушли: ${filled}` : ''}`,
@@ -64,6 +65,7 @@ export const METRICS_TEXTS = {
     templateField: 'поле шаблона',
     photoWait: 'ждали фото',
     customCategory: 'своя идея без названия',
+    hostPrice: 'взнос без суммы',
     server: 'ошибка сервера'
   } as Record<string, string>
 };
