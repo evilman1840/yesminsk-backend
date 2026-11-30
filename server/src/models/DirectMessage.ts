@@ -54,6 +54,7 @@ schema.index({ pairKey: 1, _id: -1 });
 schema.index({ pairKey: 1, senderId: 1, clientId: 1 }, { unique: true });
 schema.index({ recipientId: 1, expiresAt: 1, createdAt: -1 });
 schema.index({ senderId: 1, expiresAt: 1, createdAt: -1 });
+schema.index({ senderId: 1, createdAt: -1 });
 schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 export const DirectMessage = model<IDirectMessage>('DirectMessage', schema);

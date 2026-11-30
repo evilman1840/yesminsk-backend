@@ -13,6 +13,7 @@ import { checkStopWords } from './stopWords';
 import { BANNED_ERROR, reportStopWords, submitUserReport } from './moderation';
 import { captureAnalytics } from './analytics';
 import { canStart } from './games';
+import { hasRepeatedOpening } from './directChatOpening';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -336,6 +337,20 @@ export function setupDirectChatRoutes(app: Express) {
         }
       }
 
+      const [myReaction, peerReaction, existingBefore] = await Promise.all([
+        Reaction.findOne({ fromTelegramId: me.telegramId, toTelegramId: peer.telegramId, type: 'like' }).lean(),
+        Reaction.findOne({ fromTelegramId: peer.telegramId, toTelegramId: me.telegramId, type: 'like' }).lean(),
+        DirectMessage.exists({ pairKey, expiresAt: { $gt: now } })
+      ]);
+      if (!existingBefore && req.body?.confirmRepeatedOpening !== true &&
+          await hasRepeatedOpening(me.telegramId, pairKey, text, now)) {
+        throw new DirectChatError(
+          409,
+          'В других чатах уже есть похожее сообщение. Загляни в анкету собеседника и начни с того, что тебя там зацепило. Так вам обоим будет проще начать разговор.',
+          { code: 'REPEATED_CHAT_OPENING' }
+        );
+      }
+
       let replyTo: IDirectMessageReply | undefined;
       if (replyToId) {
         const target = await DirectMessage.findOne({
@@ -352,12 +367,6 @@ export function setupDirectChatRoutes(app: Express) {
           };
         }
       }
-
-      const [myReaction, peerReaction, existingBefore] = await Promise.all([
-        Reaction.findOne({ fromTelegramId: me.telegramId, toTelegramId: peer.telegramId, type: 'like' }).lean(),
-        Reaction.findOne({ fromTelegramId: peer.telegramId, toTelegramId: me.telegramId, type: 'like' }).lean(),
-        DirectMessage.exists({ pairKey, expiresAt: { $gt: now } })
-      ]);
 
       const expiresAt = new Date(now.getTime() + RETENTION_MS);
       const key = { pairKey, senderId: me.telegramId, clientId };
