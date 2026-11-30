@@ -1028,17 +1028,18 @@ async function getReactionFlags(myId: number, otherIds: number[]): Promise<Map<n
   if (otherIds.length === 0) return map;
 
   const reactions = await Reaction.find({
-    type: 'like',
     $or: [
-      { fromTelegramId: myId, toTelegramId: { $in: otherIds } },
-      { toTelegramId: myId, fromTelegramId: { $in: otherIds } }
+      { fromTelegramId: myId, toTelegramId: { $in: otherIds }, type: { $in: ['like', 'decline'] } },
+      { toTelegramId: myId, fromTelegramId: { $in: otherIds }, type: 'like' }
     ]
   }).lean();
 
   for (const id of otherIds) map.set(id, { iLiked: false, likedMe: false, isMatch: false });
+  const declined = new Set(reactions.filter((r) => r.type === 'decline').map((r) => r.toTelegramId));
   for (const r of reactions) {
+    if (r.type === 'decline') continue;
     if (r.fromTelegramId === myId) map.get(r.toTelegramId)!.iLiked = true;
-    else map.get(r.fromTelegramId)!.likedMe = true;
+    else if (!declined.has(r.fromTelegramId)) map.get(r.fromTelegramId)!.likedMe = true;
   }
   map.forEach((f) => (f.isMatch = f.iLiked && f.likedMe));
   return map;
@@ -1222,6 +1223,26 @@ app.post('/api/reactions/unmatch', telegramAuthMiddleware as any, async (req: Au
   } catch (err: any) {
     console.warn('⚠️ /api/reactions/unmatch:', err?.message || err);
     res.status(500).json({ error: 'Не получилось отменить' });
+  }
+});
+
+// Отказ от входящего 👋. Уже отправленный ответ или скрытие не перезаписываем.
+app.post('/api/reactions/decline', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const myId = req.telegramUser!.id;
+    const targetId = Number(req.body?.targetTelegramId);
+    if (!Number.isSafeInteger(targetId) || targetId <= 0 || targetId === myId) return res.sendStatus(400);
+    if (await Reaction.exists({ fromTelegramId: targetId, toTelegramId: myId, type: 'like' })) {
+      const now = new Date();
+      await Reaction.updateOne(
+        { fromTelegramId: myId, toTelegramId: targetId },
+        { $setOnInsert: { type: 'decline', createdAt: now, updatedAt: now } },
+        { upsert: true, timestamps: false }
+      );
+    }
+    res.sendStatus(204);
+  } catch {
+    res.sendStatus(500);
   }
 });
 

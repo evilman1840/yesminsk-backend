@@ -1,7 +1,8 @@
 import { Schema, model, Document } from 'mongoose';
 
 // unmatch — был 👋, потом передумал общаться (из «На связи»)
-export type ReactionType = 'like' | 'dislike' | 'unmatch';
+// decline — отказ от входящего 👋 без скрытия анкеты
+export type ReactionType = 'like' | 'dislike' | 'unmatch' | 'decline';
 
 export interface IReaction extends Document {
   fromTelegramId: number; // Кто поставил реакцию
@@ -30,7 +31,7 @@ const ReactionSchema = new Schema<IReaction>(
   {
     fromTelegramId: { type: Number, required: true, index: true },
     toTelegramId: { type: Number, required: true, index: true },
-    type: { type: String, enum: ['like', 'dislike', 'unmatch'], required: true },
+    type: { type: String, enum: ['like', 'dislike', 'unmatch', 'decline'], required: true },
     likedAt: { type: Date },
     likeFree: { type: Boolean },
     firstMove: { type: Number },
