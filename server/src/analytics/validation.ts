@@ -1,4 +1,4 @@
-import { AnalyticsProperties, ClientAnalyticsEvent, CLIENT_EVENTS, DONATION_METHODS, ELEMENTS, SCREENS, UUID, NOTICE_KINDS } from './contract';
+import { AnalyticsProperties, CHAT_DONATE_KINDS, CHAT_DONATE_VARIANTS, ClientAnalyticsEvent, CLIENT_EVENTS, DONATION_METHODS, ELEMENTS, SCREENS, UUID, NOTICE_KINDS } from './contract';
 import { LEGAL_VERSION } from '../legalVersion';
 export function analyticsAllowed(configured: boolean, user: { hasAgreedToRules?: boolean; legalVersion?: string; isBanned?: boolean } | null, excluded: boolean): boolean {
   return Boolean(configured && !excluded && user?.hasAgreedToRules && !user.isBanned && user.legalVersion === LEGAL_VERSION);
@@ -19,6 +19,13 @@ export function cleanProperties(value: unknown): AnalyticsProperties {
   if (raw.entry_point === 'bottom_notice') output.entry_point = raw.entry_point;
   const method = DONATION_METHODS.find(method => method === raw.donation_method);
   if (method) output.donation_method = method;
+  const cdVariant = CHAT_DONATE_VARIANTS.find(v => v === raw.chat_donate_variant);
+  if (cdVariant) output.chat_donate_variant = cdVariant;
+  const cdKind = CHAT_DONATE_KINDS.find(k => k === raw.chat_donate_kind);
+  if (cdKind) output.chat_donate_kind = cdKind;
+  if (typeof raw.donation_rub === 'number' && Number.isFinite(raw.donation_rub) && raw.donation_rub >= 0 && raw.donation_rub <= 1000) {
+    output.donation_rub = Math.floor(raw.donation_rub);
+  }
   return output;
 }
 export function cleanClientBatch(input: unknown, now = Date.now()): ClientAnalyticsEvent[] {
