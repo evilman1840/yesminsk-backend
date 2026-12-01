@@ -960,7 +960,35 @@ export function startSmartGatherLoop() {
   setInterval(() => runSmartGatherLoop(), 5 * MIN);
 }
 
-// ---------- Кнопки в боте: sgm:less:<cat>, sgm:snooze, sga:ok|no:<eventId>, sghp:* ----------
+export async function forceStartSmartGatherForEvent(
+  ev: IEvent
+): Promise<{ ok: true; matchedCount: number; event: IEvent } | { ok: false; error: string }> {
+  if (!ev.isActive) return { ok: false, error: 'Сходка скрыта или неактивна' };
+  if (new Date(ev.dateTime).getTime() <= Date.now()) return { ok: false, error: 'Сходка уже прошла' };
+  const hostId = Number(ev.creator?.telegramId);
+  if (!hostId || hostId <= 0) {
+    return { ok: false, error: 'У сходки ещё нет подтверждённого организатора' };
+  }
+  if (freeSeats(ev) <= 0) return { ok: false, error: 'Свободных мест уже нет' };
+
+  ev.smartGather = {
+    mode: 'smart',
+    scope: ev.smartGather?.scope || 'city',
+    freeTrial: false,
+    approvedAt: ev.smartGather?.approvedAt || new Date(),
+    matchedCount: ev.smartGather?.matchedCount || 0,
+    deliveredCount: ev.smartGather?.deliveredCount || 0
+  };
+  ev.nearbyInvitedAt = new Date();
+  await ev.save();
+  // Сбрасываем matchedAt в базе, чтобы buildMatchesForEvent сработал даже при повторном доборе (SmartMatch не дублируется)
+  await Event.updateOne({ _id: ev._id }, { $unset: { 'smartGather.matchedAt': 1 } });
+  await buildMatchesForEvent(ev, Date.now());
+  const updated = (await Event.findById(ev._id)) || ev;
+  return { ok: true, matchedCount: updated.smartGather?.matchedCount || 0, event: updated };
+}
+
+// ---------- Кнопки в боте: sgm:less:<cat>, sgm:snooze, sga:ok|no|force:<eventId>, sghp:* ----------
 
 export async function handleSmartGatherCallback(query: any): Promise<boolean> {
   const data = String(query?.data || '');
@@ -1024,20 +1052,18 @@ export async function handleSmartGatherCallback(query: any): Promise<boolean> {
       return true;
     }
 
-    ev.smartGather = {
-      mode: 'smart',
-      scope: ev.smartGather?.scope || 'city',
-      freeTrial: false,
-      approvedAt: new Date(),
-      matchedCount: 0,
-      deliveredCount: 0
-    };
-    ev.nearbyInvitedAt = new Date();
-    await ev.save();
-    await answer('Умный сбор включён!');
+    const result = await forceStartSmartGatherForEvent(ev);
+    if (!result.ok) {
+      await answer(result.error, true);
+      return true;
+    }
+    await answer(action === 'force' ? `Умный сбор запущен (${result.matchedCount} чел.)` : 'Умный сбор включён!');
     if (messageId) await tgCall('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
-    sendTelegramMessage(chatId, `✅ Умный сбор включён для «${escapeHtml(ev.title)}» - подбор запустится в ближайшем цикле.`);
-    await buildMatchesForEvent(ev, Date.now());
+    sendTelegramMessage(
+      chatId,
+      `🎯 Умный сбор запущен для «${escapeHtml(ev.title)}»!\n` +
+        `Подобрано: <b>${result.matchedCount}</b> чел. — появятся в «Для тебя» сразу и уйдут в подборках бота.`
+    );
     return true;
   }
 
@@ -1155,6 +1181,57 @@ export async function handleSmartGatherHostReply(message: any): Promise<boolean>
 
 export async function handleSmartGatherCommand(message: any): Promise<boolean> {
   const text: string = (message.text || '').trim();
+  const smartMatchCmd = text.match(/^\/smart(?:@\w+)?(?:\s+([\s\S]+))?$/i);
+  if (smartMatchCmd) {
+    if (!isAdmin(message.from?.id)) return true;
+    const chatId = message.chat.id;
+    const query = (smartMatchCmd[1] || '').trim().slice(0, 60);
+    if (!query) {
+      await sendTelegramMessage(chatId, '🎯 Напиши часть названия или места сходки, например:\n<code>/smart Бизнес игры</code>');
+      return true;
+    }
+    const re = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const events = await Event.find({
+      isActive: true,
+      dateTime: { $gt: new Date() },
+      $or: [{ title: re }, { locationName: re }]
+    })
+      .sort({ dateTime: 1 })
+      .limit(5);
+
+    if (!events.length) {
+      await sendTelegramMessage(chatId, `🔎 По «${escapeHtml(query)}» не нашёл активных будущих сходок.`);
+      return true;
+    }
+
+    for (const ev of events) {
+      const hostId = Number(ev.creator?.telegramId);
+      const hasHost = Boolean(hostId && hostId > 0);
+      const sg = ev.smartGather;
+      const statusLine = !hasHost
+        ? '⚠️ Ещё не передана организатору (сначала автор должен подтвердить её)'
+        : sg?.matchedAt
+          ? `🎯 Уже запускался: подобрано <b>${sg.matchedCount || 0}</b>, доставлено <b>${sg.deliveredCount || 0}</b>`
+          : sg?.requestedAt && !sg?.approvedAt
+            ? '⏳ Организатор запрашивал Умный сбор'
+            : '⚪ Умный сбор ещё не запускался';
+      const seatsLeft = freeSeats(ev);
+      const msg =
+        `${eventSummaryHtml(ev)}\n` +
+        `👤 ${escapeHtml(ev.creator?.name || '-')}${ev.creator?.username ? ` · @${escapeHtml(ev.creator.username)}` : ''}\n` +
+        `🪑 Свободных мест: ${seatsLeft}\n` +
+        `${statusLine}`;
+
+      if (hasHost && seatsLeft > 0) {
+        const btnText = sg?.matchedAt ? '🎯 Добрать ещё через Умный сбор' : '🎯 Запустить Умный сбор';
+        await sendWithButtons(chatId, msg, [[{ text: btnText, data: `sga:force:${ev._id}` }]]);
+      } else {
+        await sendTelegramMessage(chatId, msg);
+      }
+    }
+    return true;
+  }
+
   if (!/^\/hostpush(@\w+)?(\s|$)/i.test(text)) return false;
   if (!isAdmin(message.from?.id)) return true;
 
@@ -1671,6 +1748,25 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
     } catch (err: any) {
       console.warn('⚠️ /api/smart-gather/:eventId/request:', err?.message || err);
       res.status(500).json({ error: 'Не получилось отправить запрос' });
+    }
+  });
+
+  // Админ принудительно запускает Умный сбор для любой активной будущей сходки
+  app.post('/api/smart-gather/:eventId/admin-run', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      if (!isAdmin(myId)) return res.status(403).json({ error: 'Только для администратора' });
+      const eventId = String(req.params.eventId || '');
+      if (!mongoose.Types.ObjectId.isValid(eventId)) return res.status(404).json({ error: 'Сходка не найдена' });
+      const ev = await Event.findById(eventId);
+      if (!ev) return res.status(404).json({ error: 'Сходка не найдена' });
+
+      const result = await forceStartSmartGatherForEvent(ev);
+      if (!result.ok) return res.status(400).json({ error: result.error });
+      res.json({ ok: true, matchedCount: result.matchedCount, event: formatEvent(result.event, myId) });
+    } catch (err: any) {
+      console.warn('⚠️ /api/smart-gather/:eventId/admin-run:', err?.message || err);
+      res.status(500).json({ error: 'Не получилось запустить Умный сбор' });
     }
   });
 }

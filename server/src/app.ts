@@ -1427,8 +1427,8 @@ const formatEvent = (ev: IEvent, viewerId: number) => {
     ...(needsRecruitHelp(ev) ? { recruiting: true } : {}),
     // Организатору после сходки: ответил ли «Все, кто записался, пришли?»
     ...(isEventCreator(ev, viewerId) && ev.attendanceAnswer ? { attendanceAnswer: ev.attendanceAnswer } : {}),
-    // Организатору коммерческой встречи: статус Умного сбора и живая сводка
-    ...(isEventCreator(ev, viewerId) && ev.smartGather
+    // Организатору и админу: статус Умного сбора и живая сводка
+    ...((isEventCreator(ev, viewerId) || isAdmin(viewerId)) && ev.smartGather
       ? {
           smartGather: {
             mode: ev.smartGather.mode,
