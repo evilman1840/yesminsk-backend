@@ -17,6 +17,8 @@ import { priceShort } from './texts';
 import { sendWithButtons, Btn } from './wishes';
 import { meetupCreatePath } from './eventTemplates';
 import { captureAnalytics } from './analytics';
+import { cleanQuestionnaire } from './profile/validation';
+import { legacyActivities, QUESTIONNAIRE_VERSION, questionnaireCount } from './profile/questionnaire';
 
 /**
  * Шаг 3: «Умный сбор от бота + Карта спроса + Персональные подборки (2–5 встреч)».
@@ -768,9 +770,7 @@ async function deliverSmartBundles(now: number) {
       status: 'queued',
       seenInAppAt: { $exists: false }
     })
-  )
-    .map(Number)
-    .slice(0, 60);
+  ).map(Number);
   if (!candidateUserIds.length) return;
 
   const prefs = await SmartUserPref.find({ telegramId: { $in: candidateUserIds } }).lean();
@@ -787,14 +787,16 @@ async function deliverSmartBundles(now: number) {
 
   const users = await User.find(
     {
-      telegramId: { $in: eligibleIds.slice(0, 35) },
+      telegramId: { $in: eligibleIds },
       hasAgreedToRules: true,
       isBanned: { $ne: true },
       canMessage: { $ne: false },
       nearbyNotify: { $ne: false }
     },
     { telegramId: 1, hiddenEvents: 1 }
-  ).lean();
+  )
+    .limit(35)
+    .lean();
 
   const appUrl = (process.env.MINI_APP_URL || '').replace(/\/+$/, '');
   const botName = process.env.BOT_USERNAME || 'yesminsk_app_bot';
@@ -1395,6 +1397,8 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
       const myId = req.telegramUser!.id;
       const now = Date.now();
       const isMore = req.query.more === '1' || req.query.more === 'true';
+      const rawLimit = Number(req.query.limit);
+      const maxItems = Number.isFinite(rawLimit) && rawLimit >= 5 ? Math.min(24, Math.floor(rawLimit)) : 5;
       const rawExclude = typeof req.query.exclude === 'string' ? req.query.exclude : '';
       const excludeSet = new Set(
         rawExclude
@@ -1459,7 +1463,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
           const seen = Boolean(m.seenInAppAt || m.status === 'bundled' || m.status === 'opened');
           if (!seen) unseenCount++;
           if (includedIds.has(idStr)) continue;
-          if (items.length >= 5) continue;
+          if (items.length >= maxItems) continue;
           includedIds.add(idStr);
           items.push({
             event: { ...formatEvent(ev, myId), smartReason: m.reason },
@@ -1470,7 +1474,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
       }
 
       // Дополняем живыми подходящими встречами по анкете и истории свайпов/лайков
-      if (me && items.length < 5) {
+      if (me && items.length < maxItems) {
         const blockedSet = new Set((me.blockedUsers || []).map(Number));
         const followedSet = new Set(followedHostIds.map(Number));
         const wishKindSet = new Set((wishKinds || []).map(String));
@@ -1528,8 +1532,8 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
             }
           }
 
-          // При нажатии «Подобрать мне ещё» расширяем кругозор подходящими встречами в Минске (кроме явно заминусованных рубрик)
-          if (isMore && hiddenCatCount < 3) {
+          // При нажатии «Подобрать мне ещё» или при сборке газетного выпуска расширяем кругозор живыми встречами Минска
+          if ((isMore || maxItems > 5) && hiddenCatCount < 3) {
             const cfg = CATEGORY_ACTIVITIES[ev.category] || CATEGORY_ACTIVITIES.other;
             const soloBonus = ev.welcomesSolo ? 18 : 0;
             const popBonus = Math.min(ev.likedBy?.length || 0, 5) * 4;
@@ -1546,7 +1550,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
         scored.sort((a, b) => b.totalScore - a.totalScore || a.ev.dateTime.getTime() - b.ev.dateTime.getTime());
         exploratory.sort((a, b) => b.totalScore - a.totalScore || a.ev.dateTime.getTime() - b.ev.dateTime.getTime());
 
-        for (const s of [...scored, ...exploratory].slice(0, Math.max(0, 5 - items.length))) {
+        for (const s of [...scored, ...exploratory].slice(0, Math.max(0, maxItems - items.length))) {
           includedIds.add(String(s.ev._id));
           items.push({
             event: { ...formatEvent(s.ev, myId), smartReason: s.reason },
@@ -1767,6 +1771,45 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
     } catch (err: any) {
       console.warn('⚠️ /api/smart-gather/:eventId/admin-run:', err?.message || err);
       res.status(500).json({ error: 'Не получилось запустить Умный сбор' });
+    }
+  });
+
+  // Быстрая настройка вкуса и бюджета прямо из «Тёплой газеты» (бережно обновляет questionnaire без потери остальных ответов)
+  app.post('/api/smart-gather/taste', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const user = await User.findOne({ telegramId: myId });
+      if (!user) return res.json({ ok: true, saved: false });
+
+      const prevQ: Record<string, any> = user.questionnaire
+        ? JSON.parse(JSON.stringify(user.questionnaire))
+        : { version: QUESTIONNAIRE_VERSION };
+
+      if (Array.isArray(req.body?.activities)) {
+        prevQ.activities = req.body.activities;
+        if (prevQ.favouriteActivity && !prevQ.activities.includes(prevQ.favouriteActivity)) {
+          delete prevQ.favouriteActivity;
+        }
+      }
+      if (Array.isArray(req.body?.budget)) {
+        prevQ.budget = req.body.budget;
+      }
+
+      const cleaned = cleanQuestionnaire(prevQ);
+      const updateFields: Record<string, any> = { questionnaire: cleaned };
+      if (cleaned.activities?.length) {
+        Object.assign(updateFields, legacyActivities(cleaned.activities));
+      }
+
+      await User.updateOne({ telegramId: myId }, { $set: updateFields });
+      const answeredCount = questionnaireCount(cleaned);
+      if (answeredCount > 0) {
+        captureAnalytics(myId, 'gulyai_questionnaire_saved', { answered_count: answeredCount, completed: answeredCount === 8 });
+      }
+      res.json({ ok: true, saved: true, questionnaire: cleaned });
+    } catch (err: any) {
+      console.warn('⚠️ /api/smart-gather/taste:', err?.message || err);
+      res.status(400).json({ error: err?.message || 'Не получилось сохранить настройки вкуса' });
     }
   });
 }
