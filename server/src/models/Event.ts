@@ -318,5 +318,5 @@ EventSchema.index({ isActive: 1, dateTime: 1 });
 
 export const Event = model<IEvent>('Event', EventSchema);
 
-export const participantPending = (event: IEvent, p: IEventParticipant) =>
+export const participantPending = (event: Pick<IEvent, 'creator' | 'byRequest'>, p: IEventParticipant) =>
   p.telegramId !== event.creator.telegramId && Boolean((event.byRequest || p.approvalRequired) && !p.approvedAt);

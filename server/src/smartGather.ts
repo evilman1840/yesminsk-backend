@@ -1,7 +1,8 @@
 import { Express, Response } from 'express';
 import mongoose, { Schema, model, Types } from 'mongoose';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
-import { Event, IEvent, IEventSmartGather } from './models/Event';
+import { Event, IEvent, IEventSmartGather, participantPending } from './models/Event';
+import { EventTemplate } from './models/EventTemplate';
 import { User } from './models/User';
 import { Wish } from './models/Wish';
 import { HostFollow, HostFollowPing } from './hostFollow';
@@ -31,7 +32,7 @@ import { legacyActivities, QUESTIONNAIRE_VERSION, questionnaireCount } from './p
  *    - Жёстко уважаем бюджет из анкеты (не шлём платные тем, кто выбрал «только бесплатные», и дороже выбранного потолка).
  *    - География по умолчанию — весь Минск по совпадению интересов (удобный район даёт плюс к сортировке, но не отсекает).
  * 3. Бережная доставка без спама:
- *    - В боте не чаще 1 раза в 60 часов (~2,5 раза в неделю): если накопилось 2–5 подходящих встреч, склеиваем в одну подборку.
+ *    - Обычная пауза в боте 36 часов. Через 24 часа можно прислать одну ближайшую встречу по точному совпадению с «Хочу», если ждать обычной подборки поздно.
  *    - Анти-дубль: если человек уже посмотрел подборку в приложении («Для тебя»), бот лишний раз не пишет.
  *    - Первые 2 коммерческие встречи каждому ведущему — бесплатный тест-драйв «Умного сбора».
  */
@@ -46,7 +47,12 @@ const MATCH_DELAY = 15 * MIN;         // даём ведущему 15 минут
 const MATCH_MAX_AGE = 48 * HOUR;
 const TARGET_CORE = 120;              // если ядра 7 дней хватает, вторую волну (8–14 дней) не трогаем
 const MAX_MATCHES_PER_EVENT = 140;    // потолок подбора на одну встречу
-const BUNDLE_COOLDOWN = 60 * HOUR;    // не чаще 1 подборки раз в 2,5 дня
+const BUNDLE_COOLDOWN = 36 * HOUR;
+const URGENT_WISH_COOLDOWN = 24 * HOUR;
+const URGENT_WISH_WINDOW = 12 * HOUR;
+const MIN_BUNDLE_LEAD = HOUR;
+const BUNDLE_RECIPIENT_LIMIT = 35;
+const unsentBundleMatch = { status: 'queued', seenInAppAt: { $exists: false }, batchAt: { $exists: false } };
 const SNOOZE_DAYS = 5;                // «🙅 Реже подборки» — тишина на 5 дней
 const STRIKE_MUTE_DAYS = 30;          // 3 нажатия «Не моё» на рубрику — приглушаем рубрику на месяц
 const AREA_RADIUS_M = 3000;           // если ведущий сам выбрал локальный сбор рядом с местом
@@ -82,8 +88,12 @@ export interface ISmartMatch {
   category: string;
   status: 'queued' | 'bundled' | 'seen_app' | 'opened' | 'dismissed';
   batchAt?: Date;
+  botDeliveredAt?: Date;
+  botDeliveryFailedAt?: Date;
+  urgentWishDelivery?: boolean;
   seenInAppAt?: Date;
   openedAt?: Date;
+  cardOpenedAt?: Date;
   createdAt: Date;
 }
 
@@ -98,8 +108,12 @@ const SmartMatchSchema = new Schema<ISmartMatch>(
     category: { type: String, required: true },
     status: { type: String, enum: ['queued', 'bundled', 'seen_app', 'opened', 'dismissed'], default: 'queued' },
     batchAt: { type: Date },
+    botDeliveredAt: { type: Date },
+    botDeliveryFailedAt: { type: Date },
+    urgentWishDelivery: { type: Boolean },
     seenInAppAt: { type: Date },
-    openedAt: { type: Date }
+    openedAt: { type: Date },
+    cardOpenedAt: { type: Date }
   },
   { timestamps: { createdAt: true, updatedAt: false } }
 );
@@ -113,6 +127,7 @@ export const SmartMatch: mongoose.Model<ISmartMatch> =
 interface ISmartUserPref {
   telegramId: number;
   lastBundleAt?: Date;
+  lastBundleAttemptAt?: Date;
   snoozedUntil?: Date;
   categoryStrikes?: Record<string, { count: number; mutedUntil?: Date }>;
   likedCategories?: Record<string, number>;
@@ -124,6 +139,7 @@ const SmartUserPrefSchema = new Schema<ISmartUserPref>(
   {
     telegramId: { type: Number, required: true, unique: true },
     lastBundleAt: { type: Date },
+    lastBundleAttemptAt: { type: Date },
     snoozedUntil: { type: Date },
     categoryStrikes: { type: Schema.Types.Mixed, default: {} },
     likedCategories: { type: Schema.Types.Mixed, default: {} },
@@ -569,6 +585,27 @@ export async function calculateDemandPreview(params: {
 
 // ---------- Фаза 1: Подбор кандидатов в персональные корзины SmartMatch ----------
 
+async function exactWishers(ev: Pick<IEvent, 'templateId' | 'dateTime' | 'extras' | 'placeId'>, now: number, recipientIds?: number[]): Promise<number[]> {
+  if (!ev.templateId || ev.templateId === 'custom' || ev.dateTime.getTime() <= now) return [];
+  const template = await EventTemplate.findOne(
+    { key: ev.templateId, active: true, wishPhrase: { $nin: ['', null] } },
+    { fields: 1 }
+  ).lean();
+  if (!template) return [];
+  const choice = (template.fields || []).find(field => field.type === 'select' && field.required);
+  const sport = choice ? ev.extras?.[choice.key] : null;
+  if (choice && (!sport || sport === 'other' || !choice.options?.some(option => option.value === sport))) return [];
+  return Wish.distinct('telegramId', {
+    kind: ev.templateId,
+    sport,
+    status: { $in: ['active', 'matched'] },
+    windowStart: { $lte: ev.dateTime },
+    windowEnd: { $gte: ev.dateTime },
+    placeId: { $in: ev.placeId ? [null, ev.placeId] : [null] },
+    ...(recipientIds ? { telegramId: { $in: recipientIds } } : {})
+  });
+}
+
 async function buildMatchesForEvent(ev: IEvent, now: number) {
   const claimed = await Event.updateOne(
     { _id: ev._id, 'smartGather.mode': 'smart', 'smartGather.matchedAt': { $exists: false } },
@@ -592,9 +629,7 @@ async function buildMatchesForEvent(ev: IEvent, now: number) {
       { 'creator.telegramId': hostId, dateTime: { $lt: new Date(now) } },
       { 'feedback.telegramId': 1, 'feedback.score': 1, likedBy: 1 }
     ).lean(),
-    ev.templateId && ev.templateId !== 'custom'
-      ? Wish.find({ status: { $in: ['active', 'matched'] }, kind: ev.templateId }, { telegramId: 1 }).lean().catch(() => [])
-      : Promise.resolve([]),
+    exactWishers(ev, now).catch(() => []),
     SmartUserPref.find(
       { [`categoryStrikes.${ev.category}.mutedUntil`]: { $gt: new Date(now) } },
       { telegramId: 1 }
@@ -611,7 +646,7 @@ async function buildMatchesForEvent(ev: IEvent, now: number) {
       if (Number(lid) !== hostId) lovedHostSet.add(Number(lid));
     }
   }
-  const wishSet = new Set(wishes.map((w: any) => Number(w.telegramId)));
+  const wishSet = new Set(wishes);
   const mutedSet = new Set(mutes.map((m: any) => Number(m.telegramId)));
 
   const skip = [
@@ -762,50 +797,105 @@ async function buildMatchesForEvent(ev: IEvent, now: number) {
 
 // ---------- Фаза 2: Бережная отправка персональных подборок (1 или 2..5 сходок) ----------
 
+function lastBundleContact(pref?: ISmartUserPref): number {
+  return Math.max(pref?.lastBundleAt?.getTime() || 0, pref?.lastBundleAttemptAt?.getTime() || 0);
+}
+
+function urgentWishDue(eventDate: Date, pref: ISmartUserPref | undefined, now: number): boolean {
+  const starts = eventDate.getTime();
+  return starts > now + MIN_BUNDLE_LEAD && starts <= now + URGENT_WISH_WINDOW
+    && starts - MIN_BUNDLE_LEAD <= lastBundleContact(pref) + BUNDLE_COOLDOWN;
+}
+
+async function urgentWishMatches(userIds: number[], prefMap: Map<number, ISmartUserPref>, now: number) {
+  const eligible = new Map<number, Set<string>>();
+  if (!userIds.length) return eligible;
+  const events = await Event.find({
+    isActive: true,
+    stopWordsHold: { $ne: true },
+    'smartGather.mode': 'smart',
+    dateTime: { $gt: new Date(now + MIN_BUNDLE_LEAD), $lte: new Date(now + URGENT_WISH_WINDOW) }
+  }).lean();
+  if (!events.length) return eligible;
+  const matches = await SmartMatch.find({
+    ...unsentBundleMatch, toId: { $in: userIds }, eventId: { $in: events.map(ev => ev._id) }
+  }, { toId: 1, eventId: 1 }).lean();
+  const recipientsByEvent = new Map<string, number[]>();
+  for (const match of matches) {
+    const eventId = String(match.eventId);
+    const ids = recipientsByEvent.get(eventId) || [];
+    ids.push(match.toId);
+    recipientsByEvent.set(eventId, ids);
+  }
+  for (const event of events) {
+    const eventId = String(event._id);
+    const ids = recipientsByEvent.get(eventId)?.filter(id => urgentWishDue(event.dateTime, prefMap.get(id), now));
+    if (!ids?.length) continue;
+    for (const userId of await exactWishers(event, now, ids)) {
+      const eventIds = eligible.get(userId) || new Set<string>();
+      eventIds.add(eventId);
+      eligible.set(userId, eventIds);
+    }
+  }
+  return eligible;
+}
+
+async function reserveBundle(userId: number, cooldown: number, now: Date): Promise<boolean> {
+  const cutoff = new Date(now.getTime() - cooldown);
+  try {
+    const result = await SmartUserPref.updateOne({
+      telegramId: userId,
+      $and: [
+        { $or: [{ snoozedUntil: { $exists: false } }, { snoozedUntil: null }, { snoozedUntil: { $lte: now } }] },
+        { $or: [{ lastBundleAt: { $exists: false } }, { lastBundleAt: null }, { lastBundleAt: { $lte: cutoff } }] },
+        { $or: [{ lastBundleAttemptAt: { $exists: false } }, { lastBundleAttemptAt: null }, { lastBundleAttemptAt: { $lte: cutoff } }] }
+      ]
+    }, { $set: { lastBundleAttemptAt: now } }, { upsert: true });
+    return Boolean(result.modifiedCount || result.upsertedCount);
+  } catch (error) {
+    if ((error as { code?: number }).code === 11000) return false;
+    throw error;
+  }
+}
+
 async function deliverSmartBundles(now: number) {
   if (!isBundleDaytime(now)) return;
 
   const candidateUserIds = (
-    await SmartMatch.distinct('toId', {
-      status: 'queued',
-      seenInAppAt: { $exists: false }
-    })
+    await SmartMatch.distinct('toId', unsentBundleMatch)
   ).map(Number);
   if (!candidateUserIds.length) return;
 
   const prefs = await SmartUserPref.find({ telegramId: { $in: candidateUserIds } }).lean();
   const prefMap = new Map(prefs.map((p) => [Number(p.telegramId), p]));
 
-  const eligibleIds = candidateUserIds.filter((uid) => {
-    const p = prefMap.get(uid);
-    if (!p) return true;
-    if (p.snoozedUntil && new Date(p.snoozedUntil).getTime() > now) return false;
-    if (p.lastBundleAt && now - new Date(p.lastBundleAt).getTime() < BUNDLE_COOLDOWN) return false;
-    return true;
-  });
-  if (!eligibleIds.length) return;
-
-  const users = await User.find(
-    {
-      telegramId: { $in: eligibleIds },
-      hasAgreedToRules: true,
-      isBanned: { $ne: true },
-      canMessage: { $ne: false },
-      nearbyNotify: { $ne: false }
-    },
-    { telegramId: 1, hiddenEvents: 1 }
-  )
-    .limit(35)
-    .lean();
+  const regularIds: number[] = [];
+  const earlyIds: number[] = [];
+  for (const id of candidateUserIds) {
+    const pref = prefMap.get(id);
+    if (pref?.snoozedUntil && pref.snoozedUntil.getTime() > now) continue;
+    const sinceContact = now - lastBundleContact(pref);
+    if (sinceContact >= BUNDLE_COOLDOWN) regularIds.push(id);
+    else if (sinceContact >= URGENT_WISH_COOLDOWN) earlyIds.push(id);
+  }
+  const urgentByUser = await urgentWishMatches(earlyIds, prefMap, now);
+  const findRecipients = (ids: number[], limit: number) => limit && ids.length
+    ? User.find({
+        telegramId: { $in: ids }, hasAgreedToRules: true, isBanned: { $ne: true },
+        canMessage: { $ne: false }, nearbyNotify: { $ne: false }
+      }, { telegramId: 1, hiddenEvents: 1 }).limit(limit).lean()
+    : Promise.resolve([]);
+  const urgentUsers = await findRecipients([...urgentByUser.keys()], BUNDLE_RECIPIENT_LIMIT);
+  const users = [...urgentUsers, ...await findRecipients(regularIds, BUNDLE_RECIPIENT_LIMIT - urgentUsers.length)];
 
   const appUrl = (process.env.MINI_APP_URL || '').replace(/\/+$/, '');
   const botName = process.env.BOT_USERNAME || 'yesminsk_app_bot';
 
   for (const u of users) {
+    const urgentIds = urgentByUser.get(u.telegramId);
     const matches = await SmartMatch.find({
-      toId: u.telegramId,
-      status: 'queued',
-      seenInAppAt: { $exists: false }
+      ...unsentBundleMatch, toId: u.telegramId,
+      ...(urgentIds ? { eventId: { $in: [...urgentIds].map(id => new Types.ObjectId(id)) } } : {})
     })
       .sort({ score: -1 })
       .limit(10)
@@ -814,7 +904,7 @@ async function deliverSmartBundles(now: number) {
 
     const evIds = matches.map((m) => m.eventId);
     const [events, followPinged] = await Promise.all([
-      Event.find({ _id: { $in: evIds }, isActive: true, dateTime: { $gt: new Date(now + HOUR) } }).lean(),
+      Event.find({ _id: { $in: evIds }, isActive: true, stopWordsHold: { $ne: true }, dateTime: { $gt: new Date(now + MIN_BUNDLE_LEAD) } }),
       HostFollowPing.distinct('eventId', { toId: u.telegramId, eventId: { $in: evIds } })
     ]);
 
@@ -822,7 +912,7 @@ async function deliverSmartBundles(now: number) {
     const followPingSet = new Set(followPinged.map(String));
     const hiddenSet = new Set(u.hiddenEvents || []);
 
-    const valid: Array<{ match: ISmartMatch; ev: any }> = [];
+    let valid: Array<{ match: ISmartMatch; ev: IEvent }> = [];
     const staleIds: Types.ObjectId[] = [];
 
     for (const m of matches) {
@@ -833,16 +923,31 @@ async function deliverSmartBundles(now: number) {
         hiddenSet.has(idStr) ||
         followPingSet.has(idStr) ||
         (ev.participants || []).some((p: any) => Number(p.telegramId) === u.telegramId) ||
-        freeSeats(ev as any) <= 0
+        freeSeats(ev) <= 0
       ) {
         staleIds.push(m._id);
         continue;
       }
-      if (valid.length < 5) valid.push({ match: m as any, ev });
+      if (urgentIds && !urgentWishDue(ev.dateTime, prefMap.get(u.telegramId), Date.now())) continue;
+      if (urgentIds || valid.length < 5) valid.push({ match: m, ev });
     }
 
     if (staleIds.length) {
-      await SmartMatch.updateMany({ _id: { $in: staleIds } }, { $set: { status: 'dismissed' } });
+      await SmartMatch.updateMany({ ...unsentBundleMatch, _id: { $in: staleIds } }, { $set: { status: 'dismissed' } });
+    }
+    if (urgentIds) {
+      valid.sort((a, b) => a.ev.dateTime.getTime() - b.ev.dateTime.getTime() || b.match.score - a.match.score);
+      valid.splice(1);
+    }
+    if (!valid.length) continue;
+    const batchAt = new Date();
+    if (!await reserveBundle(u.telegramId, urgentIds ? URGENT_WISH_COOLDOWN : BUNDLE_COOLDOWN, batchAt)) continue;
+    // Сохраняем попытку до запроса: при перезапуске не шлём повторно то, что Telegram мог принять.
+    const matchIds = valid.map(v => v.match._id);
+    const claimed = await SmartMatch.updateMany({ ...unsentBundleMatch, _id: { $in: matchIds } }, { $set: { batchAt } });
+    if (claimed.modifiedCount !== valid.length) {
+      const ids = new Set((await SmartMatch.distinct('_id', { _id: { $in: matchIds }, batchAt })).map(String));
+      valid = valid.filter(v => ids.has(String(v.match._id)));
     }
     if (!valid.length) continue;
 
@@ -856,8 +961,8 @@ async function deliverSmartBundles(now: number) {
         chat_id: u.telegramId,
         text:
           `🎯 <b>Подобрали встречу под твои интересы</b>\n` +
-          `<i>${escapeHtml(match.reason)}</i>\n\n` +
-          `${eventSummaryHtml(ev as any)}`,
+          `<i>${escapeHtml(urgentIds ? '🙋 Совпало с твоим «Хочу»' : match.reason)}</i>\n\n` +
+          `${eventSummaryHtml(ev)}`,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
         reply_markup: {
@@ -909,9 +1014,17 @@ async function deliverSmartBundles(now: number) {
     }
 
     const usedMatchIds = valid.map((v) => v.match._id);
+    const resultAt = new Date();
+    const delivery = sentOk
+      ? { botDeliveredAt: resultAt, urgentWishDelivery: Boolean(urgentIds) }
+      : { botDeliveryFailedAt: resultAt };
     await SmartMatch.updateMany(
       { _id: { $in: usedMatchIds } },
-      { $set: { status: sentOk ? 'bundled' : 'dismissed', batchAt: new Date() } }
+      { $set: delivery }
+    );
+    await SmartMatch.updateMany(
+      { _id: { $in: usedMatchIds }, status: 'queued' },
+      { $set: { status: sentOk ? 'bundled' : 'dismissed' } }
     );
 
     if (sentOk) {
@@ -1282,9 +1395,13 @@ export async function smartGatherStatsLines(): Promise<string[]> {
     smartPendingReq,
     smartApprovedPaid,
     matchesTotal,
-    matchesBundled,
+    matchesBotAttempts,
     matchesSeenApp,
     matchesOpened,
+    matchesDelivered,
+    matchesFailed,
+    matchesUrgentDelivered,
+    matchesCardOpened,
     hostPushDelivered,
     fyLikeCount,
     fyLikeUsers,
@@ -1298,7 +1415,8 @@ export async function smartGatherStatsLines(): Promise<string[]> {
     HostFollow.distinct('followerId', {}),
     Event.find(
       { 'smartGather.mode': 'smart', 'smartGather.approvedAt': { $exists: true } },
-      { _id: 1, 'creator.telegramId': 1, 'participants.telegramId': 1 }
+      { _id: 1, dateTime: 1, byRequest: 1, 'creator.telegramId': 1,
+        'participants.telegramId': 1, 'participants.joinedAt': 1, 'participants.approvedAt': 1, 'participants.approvalRequired': 1 }
     ).lean(),
     Event.countDocuments({ 'smartGather.mode': 'smart', 'smartGather.freeTrial': true }),
     Event.countDocuments({ 'smartGather.requestedAt': { $exists: true }, 'smartGather.approvedAt': { $exists: false } }),
@@ -1307,6 +1425,10 @@ export async function smartGatherStatsLines(): Promise<string[]> {
     SmartMatch.countDocuments({ batchAt: { $exists: true } }),
     SmartMatch.countDocuments({ seenInAppAt: { $exists: true } }),
     SmartMatch.countDocuments({ openedAt: { $exists: true } }),
+    SmartMatch.countDocuments({ botDeliveredAt: { $exists: true } }),
+    SmartMatch.countDocuments({ botDeliveryFailedAt: { $exists: true } }),
+    SmartMatch.countDocuments({ botDeliveredAt: { $exists: true }, urgentWishDelivery: true }),
+    SmartMatch.countDocuments({ cardOpenedAt: { $exists: true } }),
     SmartHostPushLog.countDocuments({ campaign: HOST_PUSH_CAMPAIGN, delivered: true }),
     SmartFeedbackLog.countDocuments({ action: 'like' }),
     SmartFeedbackLog.distinct('telegramId', { action: 'like' }),
@@ -1317,24 +1439,32 @@ export async function smartGatherStatsLines(): Promise<string[]> {
   ]);
 
   const smartHostCount = new Set(smartEvents.map((e) => Number(e.creator?.telegramId)).filter(Boolean)).size;
-  let joinedFromSmart = 0;
+  let joinedAfterBot = 0;
+  let joinedAfterUrgent = 0;
+  let joinedAfterCard = 0;
   if (smartEvents.length > 0 && matchesTotal > 0) {
-    const participantPairs = new Set<string>();
+    const participantPairs = new Map<string, Date>();
     for (const ev of smartEvents) {
       const eid = String(ev._id);
-      const hostId = Number(ev.creator?.telegramId);
       for (const p of ev.participants || []) {
-        const pid = Number(p.telegramId);
-        if (pid && pid !== hostId) participantPairs.add(`${eid}:${pid}`);
+        if (p.telegramId <= 0 || p.telegramId === ev.creator.telegramId || participantPending(ev, p)) continue;
+        if (!p.joinedAt || p.joinedAt >= ev.dateTime || (p.approvedAt && p.approvedAt >= ev.dateTime)) continue;
+        participantPairs.set(`${eid}:${p.telegramId}`, p.joinedAt);
       }
     }
     if (participantPairs.size > 0) {
       const matchedPairs = await SmartMatch.find(
-        { eventId: { $in: smartEvents.map((e) => e._id) } },
-        { eventId: 1, toId: 1 }
+        { eventId: { $in: smartEvents.map((e) => e._id) }, $or: [{ botDeliveredAt: { $exists: true } }, { cardOpenedAt: { $exists: true } }] },
+        { eventId: 1, toId: 1, botDeliveredAt: 1, urgentWishDelivery: 1, cardOpenedAt: 1 }
       ).lean();
       for (const m of matchedPairs) {
-        if (participantPairs.has(`${String(m.eventId)}:${Number(m.toId)}`)) joinedFromSmart++;
+        const joinedAt = participantPairs.get(`${m.eventId}:${m.toId}`);
+        if (!joinedAt) continue;
+        if (m.botDeliveredAt && m.botDeliveredAt <= joinedAt) {
+          joinedAfterBot++;
+          if (m.urgentWishDelivery) joinedAfterUrgent++;
+        }
+        if (m.cardOpenedAt && m.cardOpenedAt <= joinedAt) joinedAfterCard++;
       }
     }
   }
@@ -1343,7 +1473,9 @@ export async function smartGatherStatsLines(): Promise<string[]> {
     `🎯 <b>Умный сбор и подписки на авторов</b>`,
     `🔔 Подписок на авторов: ${followTotal} (подписчиков ${uniqueFollowers.length} · авторов ${followedHosts.length})`,
     `Сходок с Умным сбором: ${smartEvents.length} (ведущих ${smartHostCount} · пробных ${smartTrials} · сверх 2 проб: одобрено ${smartApprovedPaid}, ждут ${smartPendingReq})`,
-    `Воронка подбора: подобрано ${matchesTotal} · в подборках бота ${matchesBundled} · увидели в приложении ${matchesSeenApp} · открыли встречу ${matchesOpened} · записались ${joinedFromSmart}`,
+    `Подбор за всё время (пары «человек × сходка»): подобрано ${matchesTotal} · попыток отправки ${matchesBotAttempts} · отметок в приложении ${matchesSeenApp} · отметок открытия ${matchesOpened}`,
+    `По новому учёту: Telegram принял ${matchesDelivered} · ошибки отправки ${matchesFailed} · открыли карточку в подборке ${matchesCardOpened}. Записей после доставки ${joinedAfterBot} · после открытия ${joinedAfterCard}.`,
+    `По «Хочу» с короткой паузой: доставлено ${matchesUrgentDelivered} · записей после доставки ${joinedAfterUrgent}.`,
     `👆 Свайпы в «Подобрано для тебя»: ❤️ в лайки ${fyLikeCount} (${fyLikeUsers.length} чел.) · 🙈 скрыли ${fyHideCount} (↩ отменили ${fyUndoCount}) · ✨ «Подобрать ещё» ${fyMoreCount} (${fyMoreUsers.length} чел.)`
   ];
   if (hostPushDelivered > 0) {
@@ -1673,7 +1805,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
     try {
       const myId = req.telegramUser!.id;
       const fresh = await SmartMatch.find(
-        { toId: myId, seenInAppAt: { $exists: false }, status: 'queued' },
+        { ...unsentBundleMatch, toId: myId },
         { _id: 1, eventId: 1 }
       ).lean();
 
@@ -1701,7 +1833,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
       if (mongoose.Types.ObjectId.isValid(eventId)) {
         await SmartMatch.updateOne(
           { eventId: new Types.ObjectId(eventId), toId: myId },
-          { $set: { openedAt: new Date(), seenInAppAt: new Date(), status: 'opened' } }
+          { $set: { openedAt: new Date(), seenInAppAt: new Date(), status: 'opened' }, $min: { cardOpenedAt: new Date() } }
         );
       }
       res.json({ ok: true });
