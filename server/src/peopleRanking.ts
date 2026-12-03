@@ -8,6 +8,7 @@ import { realPoint, shownPoint } from './utils/userLocation';
 import { PEOPLE_TEXTS as T } from './texts';
 import { CUSTOM_WISH } from './wishes';
 import { isOwnPhotoUrl } from './avatars';
+import { CORE_QUESTIONS, Questionnaire } from './profile/questionnaire';
 
 /**
  * Порядок во вкладке «Люди» и на карте: по тому, что сближает (общие интересы и планы, близость, как человек ходит),
@@ -16,6 +17,26 @@ import { isOwnPhotoUrl } from './avatars';
  */
 
 const DAY = 24 * 60 * 60 * 1000;
+const SAME_FORMAT_BONUS = 12;
+const MATCH_QUESTIONS = ['topics', 'companySizes', 'budget'] as const;
+const MATCH_QUESTION_OPTIONS = new Map(CORE_QUESTIONS.map(q => [q.key, q.options]));
+const GENERAL_ANSWERS = new Set(['Понемногу обо всём', 'Размер компании не важен', 'Зависит от события, обсужу заранее']);
+type PeopleAnswerMatches = Pick<Questionnaire, typeof MATCH_QUESTIONS[number]>;
+type PeopleMatchProfile = { questionnaire?: Questionnaire; openToSerious?: boolean; openToCasual?: boolean };
+
+export function sharedPeopleAnswers(mine?: Questionnaire, theirs?: Questionnaire): PeopleAnswerMatches | undefined {
+  if (!mine || !theirs) return undefined;
+  const matches: PeopleAnswerMatches = {};
+  for (const key of MATCH_QUESTIONS) {
+    const myAnswers = mine[key];
+    const theirAnswers = theirs[key];
+    if (!Array.isArray(myAnswers) || !Array.isArray(theirAnswers)) continue;
+    const options = MATCH_QUESTION_OPTIONS.get(key) || [];
+    const common = options.filter(option => myAnswers.includes(option) && theirAnswers.includes(option));
+    if (common.length) matches[key] = common;
+  }
+  return Object.keys(matches).length ? matches : undefined;
+}
 
 export interface RankContext {
   viewerId: number;
@@ -28,6 +49,7 @@ export interface RankContext {
   likesIn: Map<number, number>;       // сколько «Пообщаться» получил человек
   seen: Map<number, { count: number; at: number }>; // кого я уже видел(а) в «Людях»
   dayKey: string;
+  peopleMatchProfile?: PeopleMatchProfile;
 }
 
 // Устойчивое «случайное» число 0..1 на зрителя, человека и день
@@ -44,6 +66,15 @@ export function scoreUser(u: any, ctx: RankContext, flags?: { iLiked: boolean; l
   const goals: string[] = u.goals?.length ? u.goals : u.goal ? [u.goal] : [];
   const common = goals.filter((g) => g !== 'other' && ctx.myGoals.has(g)).length;
   s += Math.min(common, 4) * 3;
+
+  const viewer = ctx.peopleMatchProfile;
+  if (viewer) {
+    if ((viewer.openToSerious && u.openToSerious) || (viewer.openToCasual && u.openToCasual)) s += SAME_FORMAT_BONUS;
+    const answers = sharedPeopleAnswers(viewer.questionnaire, u.questionnaire);
+    for (const key of MATCH_QUESTIONS) {
+      for (const answer of answers?.[key] || []) s += GENERAL_ANSWERS.has(answer) ? 1 : 3;
+    }
+  }
 
   const plans = ctx.sharedPlans.get(u.telegramId) || [];
   if (plans.length) s += 8 + (plans.length - 1) * 2;
@@ -122,7 +153,7 @@ export const sharedKinds = (id: number, ctx: RankContext) => ctx.sharedPlans.get
 /**
  * Данные для очков одним заходом: мои планы и сходки, планы и сходки кандидатов, сколько их зовут
  */
-export async function buildRankContext(me: any, candidateIds: number[]): Promise<RankContext> {
+export async function buildRankContext(me: any, candidateIds: number[], peopleFeed = false): Promise<RankContext> {
   const viewerId = me.telegramId;
   const myWishes = await Wish.find({ telegramId: viewerId, status: { $in: ['active', 'matched'] } }, { kind: 1, sport: 1 }).lean();
   const myKinds = [...new Set(myWishes.map((w) => w.kind))];
@@ -171,6 +202,9 @@ export async function buildRankContext(me: any, candidateIds: number[]): Promise
     sameEvent,
     likesIn,
     seen,
-    dayKey
+    dayKey,
+    peopleMatchProfile: peopleFeed ? {
+      questionnaire: me.questionnaire, openToSerious: me.openToSerious, openToCasual: me.openToCasual
+    } : undefined
   };
 }

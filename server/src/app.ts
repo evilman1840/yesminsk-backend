@@ -50,7 +50,7 @@ import { setupPlacesRoutes } from './places';
 import { seedEventTemplates, setupEventTemplateRoutes, findTemplate, buildExtras } from './eventTemplates';
 import { setupMeetupMetricsRoutes } from './meetupMetrics';
 import { rankEvent, distanceTo, Viewer } from './eventRanking';
-import { buildRankContext, scoreUser, whyShown, sharedKinds, orderForFeed } from './peopleRanking';
+import { buildRankContext, scoreUser, whyShown, sharedKinds, orderForFeed, sharedPeopleAnswers } from './peopleRanking';
 import { PeopleSeen } from './models/PeopleSeen';
 import { cleanAudience, audienceError, audienceFeedQuery, audienceUsersQuery, audienceNote } from './eventAudience';
 import { setupPhotoRoutes, cleanPhotoIds, photoUrl } from './photos';
@@ -906,13 +906,15 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
     const { and, maxKm } = peopleFilters(req.query, currentUser);
     if (and.length) query.$and = [...(query.$and || []), ...and];
     const offset = Math.max(0, Math.min(3000, Math.floor(Number(req.query.offset)) || 0));
+    const peopleFeed = req.query.surface === 'people';
 
     // Берём широко (все, кто подходит под фильтры, по свежести), считаем очки и отдаём страницу из 300 лучших.
     // Внутри страницы — сначала новые для меня лица, виденные за 3 дня в конце
-    let candidates = await User.find(query, FEED_USER_FIELDS).sort({ lastActiveAt: -1 }).limit(3000).lean();
+    const fields = peopleFeed ? { ...FEED_USER_FIELDS, openToCasual: 1 } : FEED_USER_FIELDS;
+    let candidates = await User.find(query, fields).sort({ lastActiveAt: -1 }).limit(3000).lean();
     if (maxKm) candidates = candidates.filter((u) => (metersBetween(currentUser, u) ?? Infinity) <= maxKm * 1000);
     const ids = candidates.map((u) => u.telegramId);
-    const [flags, ctx] = await Promise.all([getReactionFlags(tgUser.id, ids), currentUser ? buildRankContext(currentUser, ids) : null]);
+    const [flags, ctx] = await Promise.all([getReactionFlags(tgUser.id, ids), currentUser ? buildRankContext(currentUser, ids, peopleFeed) : null]);
     // Тихая сортировка: кто жмёт 👋 всем подряд без ответа — после всех остальных (quietSort.ts)
     const quietFlag = (u: any) => Number(isQuiet(u.telegramId));
     const users = ctx
@@ -928,7 +930,11 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
         )
       : quietLast(candidates, (u) => u.telegramId).slice(offset, offset + PEOPLE_PAGE);
 
-    res.json(users.map((u) => ({ ...formatPublicUser(u, currentUser, flags.get(u.telegramId)), ...(ctx ? { why: whyShown(u.telegramId, ctx), wishKinds: sharedKinds(u.telegramId, ctx) } : {}) })));
+    res.json(users.map(u => ({
+      ...formatPublicUser(u, currentUser, flags.get(u.telegramId)),
+      ...(ctx ? { why: whyShown(u.telegramId, ctx), wishKinds: sharedKinds(u.telegramId, ctx) } : {}),
+      ...(peopleFeed ? { sharedAnswers: sharedPeopleAnswers(currentUser?.questionnaire, u.questionnaire) } : {})
+    })));
   } catch (err: any) {
     console.warn('⚠️ /api/users/nearby:', err?.message || err);
     res.status(500).json({ error: 'Ошибка загрузки пользователей' });
@@ -2461,7 +2467,7 @@ app.get('/api/users/seed', async (_req: Request, res: Response) => {
 
 // Проверка, что сервер жив (для «будильника», который не даёт серверу уснуть)
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, time: new Date().toISOString() });
+  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, time: new Date().toISOString() });
 });
 
 // Product analytics: authenticated, allowlisted, and opt-in through the current privacy notice.
