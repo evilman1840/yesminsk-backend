@@ -62,12 +62,13 @@ const formatReactions = (reactions: IDirectMessageReaction[] | undefined, myId: 
     .filter((r) => r.count > 0);
 };
 
-const messageView = (m: IDirectMessage, me: IUser, peer: IUser) => {
+const messageView = (m: IDirectMessage, me: IUser, peer: IUser, peerReadAt?: Date | null) => {
   const mine = m.senderId === me.telegramId;
   const sender = mine ? me : peer;
   return {
     id: String(m._id),
     mine,
+    ...(mine ? { read: Boolean(peerReadAt && m.createdAt.getTime() <= peerReadAt.getTime()) } : {}),
     senderId: m.senderId,
     name: mine ? 'Ты' : sender.firstName,
     avatarUrl: userAvatar(sender),
@@ -138,12 +139,15 @@ export function setupDirectChatRoutes(app: Express) {
       const [me, myLikes, theirLikes] = await Promise.all([
         User.findOne({ telegramId: myId }, { telegramId: 1, hasAgreedToRules: 1, isBanned: 1, hiddenByReports: 1, blockedUsers: 1 }).lean(),
         Reaction.find({ fromTelegramId: myId, type: 'like' }, { toTelegramId: 1, directChatReadAt: 1 }).lean(),
-        Reaction.find({ toTelegramId: myId, type: 'like' }, { fromTelegramId: 1 }).lean()
+        Reaction.find({ toTelegramId: myId, type: 'like' }, { fromTelegramId: 1, directChatReadAt: 1 }).lean()
       ]);
       if (!me?.hasAgreedToRules || me.isBanned || me.hiddenByReports) {
         return res.json({ totalUnread: 0, threads: {} });
       }
       const theirSet = new Set(theirLikes.map((r) => r.fromTelegramId));
+      const peerReadAtByPeer = new Map<number, number>(
+        theirLikes.map((r) => [r.fromTelegramId, r.directChatReadAt ? r.directChatReadAt.getTime() : 0])
+      );
       const blockedSet = new Set(me.blockedUsers || []);
       const matchedReactions = myLikes.filter((r) => theirSet.has(r.toTelegramId) && !blockedSet.has(r.toTelegramId));
       if (!matchedReactions.length) {
@@ -201,6 +205,7 @@ export function setupDirectChatRoutes(app: Express) {
           lastMessageAt: string;
           lastMessagePreview: string;
           lastMessageMine: boolean;
+          lastMessageRead?: boolean;
           peerName: string;
           peerAvatarUrl: string;
         }
@@ -211,12 +216,15 @@ export function setupDirectChatRoutes(app: Express) {
         const peerId = a === myId ? b : a;
         const peerDoc = peerById.get(peerId);
         const unreadCount = unreadByPeer.get(peerId) || 0;
+        const lastMessageMine = row.senderId === myId;
+        const peerReadAtMs = peerReadAtByPeer.get(peerId) || 0;
         totalUnread += unreadCount;
         threads[String(peerId)] = {
           unreadCount,
           lastMessageAt: row.lastMessageAt.toISOString(),
           lastMessagePreview: row.text.slice(0, 80),
-          lastMessageMine: row.senderId === myId,
+          lastMessageMine,
+          ...(lastMessageMine ? { lastMessageRead: peerReadAtMs >= row.lastMessageAt.getTime() } : {}),
           peerName: peerDoc?.firstName || 'Собеседник',
           peerAvatarUrl: peerDoc ? userAvatar(peerDoc) : ''
         };
@@ -240,7 +248,7 @@ export function setupDirectChatRoutes(app: Express) {
       }
 
       const now = new Date();
-      const [rows, myReaction] = await Promise.all([
+      const [rows, myReaction, peerReaction] = await Promise.all([
         DirectMessage.find({
           pairKey,
           expiresAt: { $gt: now },
@@ -249,11 +257,13 @@ export function setupDirectChatRoutes(app: Express) {
           .sort({ _id: -1 })
           .limit(PAGE_SIZE + 1)
           .lean(),
-        Reaction.findOne({ fromTelegramId: me.telegramId, toTelegramId: peer.telegramId, type: 'like' }).lean()
+        Reaction.findOne({ fromTelegramId: me.telegramId, toTelegramId: peer.telegramId, type: 'like' }).lean(),
+        Reaction.findOne({ fromTelegramId: peer.telegramId, toTelegramId: me.telegramId, type: 'like' }, { directChatReadAt: 1 }).lean()
       ]);
 
+      const peerReadAt = peerReaction?.directChatReadAt || null;
       const page = rows.slice(0, PAGE_SIZE).reverse();
-      const messages = page.map((m) => messageView(m, me, peer));
+      const messages = page.map((m) => messageView(m, me, peer, peerReadAt));
 
       // Отмечаем прочтение и факт открытия чата (только для актуальной страницы)
       if (!before) {
@@ -292,6 +302,7 @@ export function setupDirectChatRoutes(app: Express) {
         firstMoveAt: myReaction?.firstMoveAt || null,
         phrases,
         messages,
+        peerReadAt: peerReadAt ? peerReadAt.toISOString() : null,
         before: rows.length > PAGE_SIZE ? String(page[0]._id) : null,
         canSend: true,
         expiresInDays: DIRECT_CHAT_TTL_DAYS,

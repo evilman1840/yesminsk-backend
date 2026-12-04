@@ -882,6 +882,13 @@ app.get('/api/users/nearby-count', telegramAuthMiddleware as any, async (req: Au
       { blockedUsers: 1, skipped: 1, gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, hasFacePhoto: 1, photosHidden: 1, locationExact: 1, areaName: 1, openToSerious: 1 }
     ).lean();
     const query = nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined);
+    if (req.query.surface === 'people') {
+      const liked = await Reaction.find({ fromTelegramId: tgUser.id, type: 'like' }, { toTelegramId: 1 }).lean();
+      if (liked.length) {
+        const existingNin = Array.isArray(query.telegramId?.$nin) ? query.telegramId.$nin : [];
+        query.telegramId = { ...query.telegramId, $nin: [...existingNin, ...liked.map((r) => r.toTelegramId)] };
+      }
+    }
     const { and, maxKm } = peopleFilters(req.query, currentUser);
     if (and.length) query.$and = [...(query.$and || []), ...and];
     // «До N км» — по настоящей точке (или району), её в запросе не выразить: считаем по лёгким записям
@@ -907,6 +914,15 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
     if (and.length) query.$and = [...(query.$and || []), ...and];
     const offset = Math.max(0, Math.min(3000, Math.floor(Number(req.query.offset)) || 0));
     const peopleFeed = req.query.surface === 'people';
+
+    // В ленте «Люди» не показываем повторно тех, кому человек уже отправил «привет» (ждут ответа или уже «На связи»)
+    if (peopleFeed) {
+      const liked = await Reaction.find({ fromTelegramId: tgUser.id, type: 'like' }, { toTelegramId: 1 }).lean();
+      if (liked.length) {
+        const existingNin = Array.isArray(query.telegramId?.$nin) ? query.telegramId.$nin : [];
+        query.telegramId = { ...query.telegramId, $nin: [...existingNin, ...liked.map((r) => r.toTelegramId)] };
+      }
+    }
 
     // Берём широко (все, кто подходит под фильтры, по свежести), считаем очки и отдаём страницу из 300 лучших.
     // Внутри страницы — сначала новые для меня лица, виденные за 3 дня в конце
