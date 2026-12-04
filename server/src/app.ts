@@ -1398,6 +1398,7 @@ const formatEvent = (ev: IEvent, viewerId: number) => {
     locationName: ev.locationName,
     coordinates: [ev.location.coordinates[1], ev.location.coordinates[0]], // [lat, lng]
     dateTime: ev.dateTime,
+    createdAt: ev.createdAt,
     chatExpiresAt: meetupChatExpiresAt(ev),
     creator: {
       telegramId: ev.creator.telegramId,
