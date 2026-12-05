@@ -24,7 +24,7 @@ import { handleReturnTest } from './returnTest';
 import { handleCoffeeCommand } from './coffee';
 import { handleIdeasCommand } from './ideas';
 import { handleDigestCommand } from './digest';
-import { handleAfishaCommand, handleAfishaCallback, handleAfishaEditMessage } from './afisha';
+import { handleAfishaCommand, handleAfishaCallback, handleAfishaEditMessage, isAfishaEnabled } from './afisha';
 import { handleThreadsCommand, handleThreadsCallback, handleThreadsEditMessage, handleThreadsLinkMessage } from './threadsCurator';
 import { handleHostFollowCallback } from './hostFollow';
 import { handleSmartGatherCallback, handleSmartGatherCommand, handleSmartGatherHostReply } from './smartGather';
@@ -235,7 +235,7 @@ async function registerBotCommands(botToken: string) {
   const adminCommands = [
     { command: 'stats', description: 'Статистика приложения' },
     { command: 'threads', description: 'Находки и авторы из Threads' },
-    { command: 'afisha', description: 'Афиша из Telegram-каналов' },
+    ...(isAfishaEnabled() ? [{ command: 'afisha', description: 'Афиша из Telegram-каналов' }] : []),
     { command: 'ideas', description: 'Что вписывают в «Своя идея»' },
     { command: 'digest', description: 'Моя подборка сейчас: /digest daily|weekend|weekly' },
     { command: 'feedback', description: 'Проверить «Как прошло?» на своей сходке' },

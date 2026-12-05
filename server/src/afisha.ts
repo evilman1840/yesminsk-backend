@@ -32,6 +32,8 @@ const MODEL = 'claude-haiku-5-5';
 const MAX_AGE_DAYS = 14; // посты старше — не разбираем (первый запуск не тянет весь архив)
 const EVERY_HOURS = 3;
 
+export const isAfishaEnabled = () => process.env.AFISHA_ENABLED === '1';
+
 // ---------- Чтение канала ----------
 
 interface ChannelPost {
@@ -265,6 +267,7 @@ const editing = new Map<number, string>(); // chatId → id события
 
 // Ответ автора с исправленной карточкой. /cancel — передумал
 export async function handleAfishaEditMessage(message: any): Promise<boolean> {
+  if (!isAfishaEnabled()) return false;
   const chatId: number = message.chat?.id;
   const id = editing.get(chatId);
   if (!id || !isAdmin(message.from?.id)) return false;
@@ -296,7 +299,7 @@ let running = false;
 
 export async function runAfisha(): Promise<{ read: number; events: number; dups: number; errors: number }> {
   const stats = { read: 0, events: 0, dups: 0, errors: 0 };
-  if (running || !process.env.ANTHROPIC_API_KEY) return stats;
+  if (running || !isAfishaEnabled() || !process.env.ANTHROPIC_API_KEY) return stats;
   running = true;
   try {
     const minDate = new Date(Date.now() - MAX_AGE_DAYS * 24 * 60 * 60 * 1000);
@@ -356,6 +359,7 @@ export async function runAfisha(): Promise<{ read: number; events: number; dups:
 }
 
 export function startAfishaLoop() {
+  if (!isAfishaEnabled()) return;
   if (!process.env.ANTHROPIC_API_KEY) {
     console.log('ℹ️ Афиша выключена: нет ANTHROPIC_API_KEY');
     return;
@@ -372,6 +376,10 @@ export async function handleAfishaCommand(message: any): Promise<boolean> {
   const m = text.match(/^\/afisha(@\w+)?\s*(list)?/i);
   if (!m || !isAdmin(message.from?.id)) return false;
   const chatId = message.chat.id;
+  if (!isAfishaEnabled()) {
+    sendTelegramMessage(chatId, 'Афиша выключена.');
+    return true;
+  }
   if (!process.env.ANTHROPIC_API_KEY) {
     sendTelegramMessage(chatId, 'Афиша выключена: на сервере нет ANTHROPIC_API_KEY.');
     return true;
@@ -398,6 +406,10 @@ export async function handleAfishaCallback(query: any): Promise<boolean> {
   if (!data.startsWith('aff:')) return false;
   const call = (method: string, body: any) =>
     fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});
+  if (!isAfishaEnabled()) {
+    await call('answerCallbackQuery', { callback_query_id: query.id, text: 'Афиша выключена.' });
+    return true;
+  }
   call('answerCallbackQuery', { callback_query_id: query.id });
   if (!isAdmin(query.from?.id)) return true;
   const [, action, id] = data.split(':');
@@ -428,6 +440,7 @@ export async function handleAfishaCallback(query: any): Promise<boolean> {
 export function setupAfishaRoutes(app: Express) {
   // Одобренные события, которые ещё не закончились. ?free=1 — бесплатные, ?indoor=1 — под крышей, ?days=7 — на ближайшие дни
   app.get('/api/afisha', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    if (!isAfishaEnabled()) return res.json([]);
     try {
       const today = minskToday();
       const q: any = { status: 'approved', endDate: { $gte: today } };
