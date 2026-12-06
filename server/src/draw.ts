@@ -319,10 +319,21 @@ export function setupDrawRoutes(app: Express) {
       const myId = req.telegramUser!.id;
       const today = startOfMinskDay();
 
-      const [activeChains, finishedToday, totalFinished, myDocs] = await Promise.all([
+      const [activeChains, finishedToday, totalFinished, stepsAgg, playersAgg, myDocs] = await Promise.all([
         DrawChain.countDocuments({ status: 'open', hidden: false, 'steps.0': { $exists: true } }),
         DrawChain.countDocuments({ status: 'finished', hidden: false, finishedAt: { $gte: today } }),
         DrawChain.countDocuments({ status: 'finished', hidden: false }),
+        DrawChain.aggregate([
+          { $match: { hidden: false, 'steps.0': { $exists: true } } },
+          { $project: { n: { $size: '$steps' } } },
+          { $group: { _id: null, total: { $sum: '$n' } } }
+        ]),
+        DrawChain.aggregate([
+          { $match: { hidden: false, 'participants.0': { $exists: true } } },
+          { $unwind: '$participants' },
+          { $group: { _id: '$participants' } },
+          { $count: 'n' }
+        ]),
         DrawChain.find(
           { participants: myId, hidden: false, 'reports.from': { $ne: myId } },
           { status: 1, prompt: 1, maxSteps: 1, 'steps.idx': 1, 'steps.text': 1, 'steps.firstName': 1, seenBy: 1, finishedAt: 1, updatedAt: 1 }
@@ -331,6 +342,9 @@ export function setupDrawRoutes(app: Express) {
           .limit(12)
           .lean()
       ]);
+
+      const totalSteps = stepsAgg[0]?.total || 0;
+      const totalPlayers = playersAgg[0]?.n || 0;
 
       const myComics = myDocs.map((c: any) => {
         const lastStep = c.steps?.[c.steps.length - 1];
@@ -349,7 +363,7 @@ export function setupDrawRoutes(app: Express) {
       });
 
       const unseenReady = myComics.filter((c) => c.unseen).length;
-      res.json({ activeChains, finishedToday, totalFinished, unseenReady, myComics });
+      res.json({ activeChains, finishedToday, totalFinished, totalSteps, totalPlayers, unseenReady, myComics });
     } catch (err) {
       console.error('draw lobby error:', err);
       res.status(500).json({ error: 'Не получилось загрузить игру' });
