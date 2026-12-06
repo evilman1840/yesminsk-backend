@@ -2016,7 +2016,7 @@ app.post('/api/events/:id/participant', telegramAuthMiddleware as any, async (re
     await event.save();
 
     if (analyticsNewApproval && (event.byRequest || target.approvalRequired)) {
-      captureAnalytics(target.telegramId,'gulyai_meetup_joined');
+      captureAnalytics(target.telegramId, 'gulyai_meetup_joined', { meetup_id: String(event._id) });
       if (target.approvedAt) {
         await recordSmartInviteApproval(event._id, target.telegramId, target.approvedAt)
           .catch(error => console.warn('⚠️ Учёт подтверждения из Умного подбора:', error?.message));
@@ -2498,7 +2498,7 @@ app.get('/api/users/seed', async (_req: Request, res: Response) => {
 
 // Проверка, что сервер жив (для «будильника», который не даёт серверу уснуть)
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, time: new Date().toISOString() });
+  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, meetupAnalyticsVersion: 1, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, time: new Date().toISOString() });
 });
 
 // Product analytics: authenticated, allowlisted, and opt-in through the current privacy notice.

@@ -46,7 +46,7 @@ async function identity(id: number): Promise<string | null> {
   return anonymousId;
 }
 function envelope(id: string, event: string, props: AnalyticsProperties, uuid: string = randomUUID(), at = Date.now(), session?: string): PostHogEvent {
-  return { uuid,event,distinct_id:id,timestamp:new Date(at).toISOString(),properties:{...cleanProperties(props),...(props.screen ? {screen_label:SCREEN_LABELS[props.screen]} : {}),...(props.element ? {element_label:ELEMENT_LABELS[props.element]} : {}),...(props.partner_id ? {partner_label:PARTNER_LABELS[props.partner_id]} : {}),...(session && UUID.test(session) ? { $session_id:session } : {}),$process_person_profile:false,$geoip_disable:true,$ip:null,app:'gulyai',analytics_schema:1,origin:SERVER_EVENTS.includes(event as any)?'server':'client'} };
+  return { uuid,event,distinct_id:id,timestamp:new Date(at).toISOString(),properties:{...cleanProperties(props,event),...(props.screen ? {screen_label:SCREEN_LABELS[props.screen]} : {}),...(props.element ? {element_label:ELEMENT_LABELS[props.element]} : {}),...(props.partner_id ? {partner_label:PARTNER_LABELS[props.partner_id]} : {}),...(session && UUID.test(session) ? { $session_id:session } : {}),$process_person_profile:false,$geoip_disable:true,$ip:null,app:'gulyai',analytics_schema:1,origin:SERVER_EVENTS.includes(event as any)?'server':'client'} };
 }
 /** Safe to call after a successful mutation; failures never change the business result. */
 export function captureAnalytics(id: number, event: ServerEventName, props: AnalyticsProperties = {}): void {

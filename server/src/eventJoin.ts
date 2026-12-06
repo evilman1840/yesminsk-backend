@@ -142,7 +142,11 @@ export async function joinEvent(
   if (!mine && !isEventCreator(event,tg.id)) {
     const origin = opts.analyticsEntryPoint === 'bottom_notice' ? { entry_point: 'bottom_notice' as const } : {};
     captureAnalytics(tg.id,'gulyai_meetup_signup_saved', origin);
-    captureAnalytics(tg.id,(event.byRequest || approvalRequired)?'gulyai_meetup_join_requested':'gulyai_meetup_joined', origin);
+    if (event.byRequest || approvalRequired) {
+      captureAnalytics(tg.id, 'gulyai_meetup_join_requested', origin);
+    } else {
+      captureAnalytics(tg.id, 'gulyai_meetup_joined', { ...origin, meetup_id: String(event._id) });
+    }
   }
 
   // Организатору — кто идёт и с кем (у внешних незабранных находок creator.telegramId = 0)

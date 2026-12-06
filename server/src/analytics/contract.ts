@@ -1,4 +1,4 @@
-/** Shared allowlist. No free text, DOM content, URLs, entity IDs, or questionnaire answers. */
+/** Shared allowlist. No free text, DOM content, URLs, or questionnaire answers. Entity IDs are limited to designated meetup events. */
 export const SCREENS = ['map','people','meetups','places','news','games','profile','registration'] as const;
 export type AnalyticsScreen = typeof SCREENS[number];
 export const NOTICE_KINDS = ['bot','username','meetup','create','wish','poll','author','serial','buddy','profile','pin','nearby','safety'] as const;
@@ -66,6 +66,7 @@ export interface AnalyticsProperties {
   has_badge?: boolean;
   screen?: AnalyticsScreen;
   element?: AnalyticsElement;
+  meetup_id?: string;
   active_ms?: number;
   filters_count?: number;
   answered_count?: number;

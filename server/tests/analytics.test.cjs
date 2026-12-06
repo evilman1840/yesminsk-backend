@@ -45,8 +45,11 @@ test('transport drops permanent errors and forgets deleted identities',async()=>
 
 test('server boundary uses random identity, suppresses excluded/no-consent accounts, and deduplicates retries',async()=>{
  process.env.POSTHOG_ENABLED='1';process.env.POSTHOG_PROJECT_TOKEN='phc_test';process.env.POSTHOG_HOST='https://eu.i.posthog.com';process.env.ADMIN_TELEGRAM_IDS='999';
- const {User}=require(join(out,'models/User.js'));
- const originalFind=User.findOne,originalUpdate=User.findOneAndUpdate,originalFetch=global.fetch;
+ // Exercise the capture boundary without loading the database driver.
+ const userModule=require.resolve(join(out,'models/User.js'));
+ const User={};
+ require.cache[userModule]={exports:{User}};
+ const originalFetch=global.fetch;
  const user={telegramId:101,firstName:'Private Name',hasAgreedToRules:true,legalVersion:LEGAL_VERSION};
  let reads=0;const batches=[];
  User.findOne=()=>({lean:async()=>{reads++;return {...user}}});
@@ -65,8 +68,36 @@ test('server boundary uses random identity, suppresses excluded/no-consent accou
    const captured=batches[0].batch[0];assert.match(captured.distinct_id,/^[0-9a-f-]{36}$/);assert.notEqual(captured.distinct_id,'101');
    assert.equal(captured.properties.screen_label,'Люди');assert.equal(captured.properties.$geoip_disable,true);assert.equal(captured.properties.$process_person_profile,false);assert.equal(captured.properties.$ip,null);
    assert.equal(JSON.stringify(captured).includes('secret'),false);assert.equal(JSON.stringify(captured).includes('Private Name'),false);assert.equal('telegramId' in captured.properties,false);
+
+   const meetupId = '0123456789abcdef01234567';
+   const meetupEvents = [
+     ['gulyai_meetup_opened', {}],
+     ['gulyai_element_clicked', { element: 'meetup_join' }],
+     ['gulyai_element_clicked', { element: 'nav_meetups' }],
+     ['gulyai_meetup_opened', { meetup_id: 'arbitrary text' }],
+   ];
+   for (const [index, [name, properties]] of meetupEvents.entries()) {
+     await send(101, {
+       ...event,
+       id: '00000000-0000-4000-8000-00000000000' + (index + 3),
+       at: Date.now(),
+       event: name,
+       properties: { screen: 'meetups', meetup_id: meetupId.toUpperCase(), ...properties },
+     });
+   }
+   analytics.captureAnalytics(101, 'gulyai_meetup_joined', { meetup_id: meetupId });
+   await new Promise(resolve => setImmediate(resolve));
+   await analytics.shutdownAnalytics();
+   assert.deepEqual(batches[1].batch.map(item => [item.event, item.properties.meetup_id]), [
+     ['gulyai_meetup_opened', meetupId],
+     ['gulyai_element_clicked', meetupId],
+     ['gulyai_element_clicked', undefined],
+     ['gulyai_meetup_opened', undefined],
+     ['gulyai_meetup_joined', meetupId],
+   ]);
+   assert.ok(batches[1].batch.every(item => item.distinct_id === captured.distinct_id));
    assert.ok(status.every(n=>n===204));
- } finally {User.findOne=originalFind;User.findOneAndUpdate=originalUpdate;global.fetch=originalFetch;await analytics.shutdownAnalytics();}
+ } finally {delete require.cache[userModule];global.fetch=originalFetch;await analytics.shutdownAnalytics();}
 });
 
 test('accepts marked navigation and legacy batches, discarding arbitrary labels and badge counts', () => {

@@ -3,13 +3,18 @@ import { LEGAL_VERSION } from '../legalVersion';
 export function analyticsAllowed(configured: boolean, user: { hasAgreedToRules?: boolean; legalVersion?: string; isBanned?: boolean } | null, excluded: boolean): boolean {
   return Boolean(configured && !excluded && user?.hasAgreedToRules && !user.isBanned && user.legalVersion === LEGAL_VERSION);
 }
-export function cleanProperties(value: unknown): AnalyticsProperties {
+export function cleanProperties(value: unknown, event?: string): AnalyticsProperties {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const output: AnalyticsProperties = {};
   if (raw.navigation_layout === 'drawer_v1') output.navigation_layout = raw.navigation_layout;
   if (typeof raw.has_badge === 'boolean') output.has_badge = raw.has_badge;
   if (SCREENS.includes(raw.screen as any)) output.screen = raw.screen as any;
   if (ELEMENTS.includes(raw.element as any)) output.element = raw.element as any;
+  const allowsMeetupId = event === 'gulyai_meetup_opened' || event === 'gulyai_meetup_joined' ||
+    (event === 'gulyai_element_clicked' && output.element === 'meetup_join');
+  if (allowsMeetupId && typeof raw.meetup_id === 'string' && raw.meetup_id.length === 24 && /^[a-f0-9]+$/i.test(raw.meetup_id)) {
+    output.meetup_id = raw.meetup_id.toLowerCase();
+  }
   for (const [key, max] of [['active_ms',120000],['filters_count',20],['answered_count',8]] as const) {
     const n = raw[key]; if (typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= max) output[key] = Math.floor(n);
   }
@@ -37,7 +42,7 @@ export function cleanClientBatch(input: unknown, now = Date.now()): ClientAnalyt
   const seen = new Set<string>();
   return input.map(raw => {
     if (!raw || typeof raw !== 'object' || !UUID.test(raw.id) || !UUID.test(raw.session_id) || !CLIENT_EVENTS.includes(raw.event) || typeof raw.at !== 'number' || !Number.isFinite(raw.at) || raw.at > now + 60000 || raw.at < now - 3600000) throw new Error('Invalid event');
-    const properties = cleanProperties(raw.properties);
+    const properties = cleanProperties(raw.properties, raw.event);
     if (!properties.screen) throw new Error('Missing screen');
     if (['gulyai_notice_seen','gulyai_notice_clicked','gulyai_notice_dismissed'].includes(raw.event) &&
       (!properties.notice_kind || !properties.notice_placement)) throw new Error('Missing notice category');
