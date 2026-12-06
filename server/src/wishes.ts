@@ -310,6 +310,7 @@ export async function notifyWishersOfMeetup(event: IEvent, skipGroupId?: unknown
     telegramId: { $nin: [event.creator.telegramId, ...skipIds] },
     windowStart: { $lte: event.dateTime },
     windowEnd: { $gte: event.dateTime },
+    $or: [{ notifyNewSince: { $exists: false } }, { notifyNewSince: { $gte: event.createdAt } }],
     ...(skipGroupId && mongoose.Types.ObjectId.isValid(String(skipGroupId)) ? { groupId: { $ne: new mongoose.Types.ObjectId(String(skipGroupId)) } } : {})
   }).limit(50).lean();
   // Только тем, кому сходка подходит по полу и возрасту

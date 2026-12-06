@@ -119,7 +119,8 @@ async function pingWishers(ev: IEvent, now: number) {
       windowStart: { $lte: ev.dateTime },
       windowEnd: { $gte: ev.dateTime }
     }).lean()
-  ).filter((w) => !skip.has(w.telegramId) && optionFits(ev, w.sport));
+  ).filter((w) => !skip.has(w.telegramId) && optionFits(ev, w.sport)
+    && (!w.notifyNewSince || ev.createdAt <= w.notifyNewSince || (w.placeId && w.placeId !== ev.placeId)));
   if (!wishes.length) return;
 
   // Сегодня уже получил такое сообщение (про другую сходку) — не пишем

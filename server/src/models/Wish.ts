@@ -28,6 +28,10 @@ export interface IWish extends Document {
   meetupId?: string;
   pending?: WishPending;
   notifiedAt?: Date;     // когда бот последний раз писал о совпадении
+  notifyNewSince?: Date;
+  notifyNewAttemptAt?: Date;
+  notifyNewSentAt?: Date;
+  openedMeetupIds?: string[];
   createdAt: Date;
 }
 
@@ -46,11 +50,16 @@ const WishSchema = new Schema<IWish>(
     matchedAt: { type: Date },
     meetupId: { type: String },
     pending: { type: String, enum: ['match', 'built', 'proposal', 'askplace', null], default: null },
-    notifiedAt: { type: Date }
+    notifiedAt: { type: Date },
+    notifyNewSince: { type: Date },
+    notifyNewAttemptAt: { type: Date },
+    notifyNewSentAt: { type: Date },
+    openedMeetupIds: { type: [String], default: undefined }
   },
   { timestamps: true }
 );
 
+WishSchema.index({ _id: 1, notifyNewSince: 1 }, { partialFilterExpression: { notifyNewSince: { $exists: true } } });
 export const Wish = model<IWish>('Wish', WishSchema);
 
 // Группа совпавших желаний: общее окно времени и место (если кто-то указал)

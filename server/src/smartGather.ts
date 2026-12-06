@@ -4,7 +4,7 @@ import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/teleg
 import { Event, IEvent, IEventSmartGather, participantPending } from './models/Event';
 import { EventTemplate } from './models/EventTemplate';
 import { User } from './models/User';
-import { Wish } from './models/Wish';
+import { Wish, IWish } from './models/Wish';
 import { HostFollow, HostFollowPing } from './hostFollow';
 import { audienceUsersQuery } from './eventAudience';
 import { theirPreferencesAllow } from './preferences';
@@ -18,6 +18,7 @@ import { priceShort } from './texts';
 import { sendWithButtons, Btn } from './wishes';
 import { meetupCreatePath } from './eventTemplates';
 import { captureAnalytics } from './analytics';
+import { RecruitPing } from './recruitHelp';
 import { cleanQuestionnaire } from './profile/validation';
 import { legacyActivities, QUESTIONNAIRE_VERSION, questionnaireCount } from './profile/questionnaire';
 
@@ -97,6 +98,7 @@ export interface ISmartMatch {
   botJoinClickedAt?: Date;
   botSignupAt?: Date;
   botConfirmedAt?: Date;
+  wishWatchId?: Types.ObjectId;
   urgentWishDelivery?: boolean;
   seenInAppAt?: Date;
   openedAt?: Date;
@@ -123,6 +125,7 @@ const SmartMatchSchema = new Schema<ISmartMatch>(
     botJoinClickedAt: { type: Date },
     botSignupAt: { type: Date },
     botConfirmedAt: { type: Date },
+    wishWatchId: { type: Schema.Types.ObjectId },
     urgentWishDelivery: { type: Boolean },
     seenInAppAt: { type: Date },
     openedAt: { type: Date },
@@ -361,12 +364,13 @@ function scheduleBonus(u: any, dateTime?: Date | null): number {
 
 function fitsBotInvite(
   user: { questionnaire?: { budget?: string[]; availability?: string[] } },
-  event: Pick<IEvent, 'isPaid' | 'price' | 'donation' | 'dateTime'>
+  event: Pick<IEvent, 'isPaid' | 'price' | 'donation' | 'dateTime'>,
+  respectSchedule = true
 ): boolean {
   const paid = event.isPaid && !event.donation;
   return (!paid || Boolean(user.questionnaire?.budget?.[0] && typeof event.price === 'number' && event.price > 0))
     && fitsBudget(user, event.isPaid, event.price, event.donation)
-    && scheduleBonus(user, event.dateTime) >= 0;
+    && (!respectSchedule || scheduleBonus(user, event.dateTime) >= 0);
 }
 
 function matchUserInterest(
@@ -627,6 +631,111 @@ async function exactWishers(ev: Pick<IEvent, 'templateId' | 'dateTime' | 'extras
     placeId: { $in: ev.placeId ? [null, ev.placeId] : [null] },
     ...(recipientIds ? { telegramId: { $in: recipientIds } } : {})
   });
+}
+
+const matchableWish = { status: { $in: ['active', 'matched'] }, kind: { $nin: ['custom', 'support'] } };
+const wishReason = '🙋 Совпало с твоим «Хочу»';
+type WishViewer = NonNullable<Parameters<typeof joinBlockReason>[1]> & {
+  hiddenEvents?: string[];
+  blockedUsers?: number[];
+  questionnaire?: { budget?: string[]; availability?: string[] };
+};
+
+async function wishMeetups(wish: IWish, viewer: WishViewer, now: number, notify = false) {
+  const template = await EventTemplate.findOne({ key: wish.kind, active: true, wishPhrase: { $nin: ['', null] } }, { fields: 1 }).lean();
+  if (!template) return [];
+  const choice = template.fields?.find(field => field.type === 'select' && field.required);
+  const events = await Event.find({
+    isActive: true, stopWordsHold: { $ne: true }, tags: { $ne: 'empaths' }, category: { $ne: 'support' },
+    templateId: wish.kind,
+    'creator.telegramId': { $gt: 0, $nin: [wish.telegramId, ...(viewer.blockedUsers || [])] },
+    'participants.telegramId': { $ne: wish.telegramId },
+    _id: { $nin: (viewer.hiddenEvents || []).filter(id => Types.ObjectId.isValid(id)) },
+    dateTime: { $gte: new Date(Math.max(+wish.windowStart, now + (notify ? 3 * HOUR : MIN))), $lte: wish.windowEnd },
+    ...(wish.placeId ? { placeId: wish.placeId } : {}),
+    ...(notify ? { createdAt: { $gt: wish.notifyNewSince } } : {})
+  }).sort({ dateTime: 1 }).limit(50);
+  if (!events.length) return [];
+  const blockedHosts = new Set(await User.distinct('telegramId', {
+    telegramId: { $in: events.map(event => event.creator.telegramId).filter(id => id > 0) },
+    $or: [{ isBanned: true }, { blockedUsers: wish.telegramId }]
+  }));
+  return events.filter(event => !blockedHosts.has(event.creator.telegramId)
+    && (!choice || Boolean(wish.sport && event.extras?.[choice.key] === wish.sport))
+    && freeSeats(event) > 0 && !joinBlockReason(event, viewer, wish.telegramId)
+    && (notify ? fitsBotInvite(viewer, event, false) : fitsBudget(viewer, event.isPaid, event.price, event.donation)));
+}
+
+let watchCursor: Types.ObjectId | undefined;
+async function deliverWishWatches(now: number) {
+  if (!isBundleDaytime(now)) return;
+  const wishes = await Wish.find({
+    ...matchableWish, notifyNewSince: { $exists: true }, notifyNewAttemptAt: { $exists: false },
+    windowEnd: { $gt: new Date(now + 3 * HOUR) }, ...(watchCursor ? { _id: { $gt: watchCursor } } : {})
+  }).sort({ _id: 1 }).limit(50);
+  watchCursor = wishes.length === 50 ? wishes[49]._id as Types.ObjectId : undefined;
+  if (!wishes.length) return;
+
+  const ids = wishes.map(wish => wish.telegramId);
+  const [users, prefs] = await Promise.all([
+    User.find({ telegramId: { $in: ids }, hasAgreedToRules: true, isBanned: { $ne: true }, canMessage: { $ne: false } },
+      { telegramId: 1, gender: 1, age: 1, isEmpath: 1, hiddenEvents: 1, blockedUsers: 1, 'questionnaire.budget': 1, 'questionnaire.availability': 1 }).lean(),
+    SmartUserPref.find({ telegramId: { $in: ids } }).lean()
+  ]);
+  const userById = new Map(users.map(user => [user.telegramId, user]));
+  const prefById = new Map(prefs.map(pref => [pref.telegramId, pref]));
+  for (const wish of wishes) {
+    const user = userById.get(wish.telegramId);
+    const pref = prefById.get(wish.telegramId);
+    const lastContact = lastBundleContact(pref);
+    if (!user || (pref?.snoozedUntil && +pref.snoozedUntil > now) || now - lastContact < URGENT_WISH_COOLDOWN) continue;
+    const urgent = now - lastContact < BUNDLE_COOLDOWN;
+    const candidates = (await wishMeetups(wish, user, now, true)).filter(event => !urgent
+      || (+event.dateTime <= now + URGENT_WISH_WINDOW && +event.dateTime - 3 * HOUR <= lastContact + BUNDLE_COOLDOWN));
+    if (!candidates.length) continue;
+    const eventIds = candidates.map(event => event._id);
+    const [already, followed, recruited] = await Promise.all([
+      SmartMatch.distinct('eventId', { toId: wish.telegramId, eventId: { $in: eventIds },
+        $or: [{ batchAt: { $exists: true } }, { status: { $in: ['dismissed', 'opened'] } }] }),
+      HostFollowPing.distinct('eventId', { toId: wish.telegramId, eventId: { $in: eventIds } }),
+      RecruitPing.distinct('eventId', { toId: wish.telegramId, eventId: { $in: eventIds }, status: { $ne: 'undelivered' } })
+    ]);
+    const skip = new Set([...already, ...followed, ...recruited, ...(wish.openedMeetupIds || [])].map(String));
+    const event = candidates.find(item => !skip.has(String(item._id)));
+    if (!event) continue;
+    const at = new Date();
+    if (!await reserveBundle(wish.telegramId, urgent ? URGENT_WISH_COOLDOWN : BUNDLE_COOLDOWN, at)) continue;
+    const claim = await Wish.updateOne({
+      _id: wish._id, ...matchableWish, notifyNewSince: wish.notifyNewSince, notifyNewAttemptAt: { $exists: false },
+      windowEnd: { $gt: at }, openedMeetupIds: { $ne: String(event._id) }
+    }, { $set: { notifyNewAttemptAt: at } });
+    if (!claim.modifiedCount) continue;
+
+    const match = await SmartMatch.findOneAndUpdate(
+      { eventId: event._id, toId: wish.telegramId },
+      { $setOnInsert: { hostId: event.creator.telegramId, tier: 1, score: 600, category: event.category, status: 'queued', reason: wishReason } },
+      { upsert: true, new: true }
+    );
+    if (!match) continue;
+    const marked = await SmartMatch.updateOne(
+      { _id: match._id, batchAt: { $exists: false }, status: { $nin: ['dismissed', 'opened'] } },
+      { $set: { batchAt: at, wishWatchId: wish._id, reason: wishReason } }
+    );
+    if (!marked.modifiedCount) continue;
+    const path = `${eventAppPath(event)}&sg=1&sgBatch=${match._id}`;
+    const bot = process.env.BOT_USERNAME || 'yesminsk_app_bot';
+    const sent = await sendWithButtons(wish.telegramId, `🙋 <b>Появилась сходка по твоему «Хочу»</b>\n\n${eventSummaryHtml(event)}`, [[
+      { text: 'Посмотреть сходку', ...(process.env.MINI_APP_URL ? { path } : { url: `https://t.me/${bot}/start?startapp=sg_${match._id}` }) }
+    ]]);
+    const resultAt = new Date();
+    await SmartMatch.updateOne({ _id: match._id, batchAt: at }, { $set: sent
+      ? { status: 'bundled', botDeliveredAt: resultAt, urgentWishDelivery: urgent }
+      : { status: 'dismissed', botDeliveryFailedAt: resultAt } });
+    if (sent) {
+      await Wish.updateOne({ _id: wish._id, notifyNewAttemptAt: at }, { $set: { notifyNewSentAt: resultAt } });
+      await SmartUserPref.updateOne({ telegramId: wish.telegramId }, { $set: { lastBundleAt: resultAt } });
+    }
+  }
 }
 
 async function buildMatchesForEvent(ev: IEvent, now: number) {
@@ -1091,6 +1200,7 @@ export async function runSmartGatherLoop() {
       await buildMatchesForEvent(ev, now);
     }
 
+    await deliverWishWatches(now).catch(err => console.warn('⚠️ Уведомления по «Хочу»:', err?.message));
     await deliverSmartBundles(now);
   } catch (err: any) {
     console.warn('⚠️ Ошибка цикла Умного сбора:', err?.message || err);
@@ -1442,7 +1552,9 @@ export async function smartGatherStatsLines(): Promise<string[]> {
     inviteCards,
     inviteJoinClicks,
     inviteSignups,
-    inviteConfirmations
+    inviteConfirmations,
+    watchDelivered,
+    watchConfirmed
   ] = await Promise.all([
     HostFollow.countDocuments({}),
     HostFollow.distinct('hostId', {}),
@@ -1474,7 +1586,9 @@ export async function smartGatherStatsLines(): Promise<string[]> {
     SmartMatch.countDocuments({ botCardOpenedAt: { $exists: true } }),
     SmartMatch.countDocuments({ botJoinClickedAt: { $exists: true } }),
     SmartMatch.countDocuments({ botSignupAt: { $exists: true } }),
-    SmartMatch.countDocuments({ botConfirmedAt: { $exists: true } })
+    SmartMatch.countDocuments({ botConfirmedAt: { $exists: true } }),
+    SmartMatch.countDocuments({ wishWatchId: { $exists: true }, botDeliveredAt: { $exists: true } }),
+    SmartMatch.countDocuments({ wishWatchId: { $exists: true }, botConfirmedAt: { $exists: true } })
   ]);
 
   const smartHostCount = new Set(smartEvents.map((e) => Number(e.creator?.telegramId)).filter(Boolean)).size;
@@ -1516,6 +1630,7 @@ export async function smartGatherStatsLines(): Promise<string[]> {
     `По новому учёту: Telegram принял ${matchesDelivered} · ошибки отправки ${matchesFailed} · открыли карточку в подборке ${matchesCardOpened}. Записей после доставки ${joinedAfterBot} · после открытия ${joinedAfterCard}.`,
     `По «Хочу» с короткой паузой: доставлено ${matchesUrgentDelivered} · записей после доставки ${joinedAfterUrgent}.`,
     `Из бота: открыли приглашение ${inviteOpens} · открыли карточку ${inviteCards} · нажали «Пойду» ${inviteJoinClicks} · подали заявку или записались ${inviteSignups} · подтверждено ${inviteConfirmations}.`,
+    `Разовые оповещения по «Хочу»: отправлено ${watchDelivered} · подтверждено записей ${watchConfirmed}.`,
     `👆 Свайпы в «Подобрано для тебя»: ❤️ в лайки ${fyLikeCount} (${fyLikeUsers.length} чел.) · 🙈 скрыли ${fyHideCount} (↩ отменили ${fyUndoCount}) · ✨ «Подобрать ещё» ${fyMoreCount} (${fyMoreUsers.length} чел.)`
   ];
   if (hostPushDelivered > 0) {
@@ -1563,6 +1678,58 @@ export async function recordSmartInviteApproval(eventId: Types.ObjectId, toId: n
 }
 
 export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, viewerId: number) => any) {
+  app.get('/api/smart-gather/wish/:id', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const id = String(req.params.id);
+      const telegramId = req.telegramUser!.id;
+      if (!Types.ObjectId.isValid(id)) return res.sendStatus(404);
+      const now = Date.now();
+      const [wish, viewer] = await Promise.all([
+        Wish.findOne({ _id: id, telegramId, ...matchableWish, windowEnd: { $gt: new Date(now) } }),
+        User.findOne({ telegramId, hasAgreedToRules: true, isBanned: { $ne: true } },
+          { telegramId: 1, gender: 1, age: 1, isEmpath: 1, hiddenEvents: 1, blockedUsers: 1, 'questionnaire.budget': 1 }).lean()
+      ]);
+      if (!wish || !viewer) return res.sendStatus(404);
+      const events = await wishMeetups(wish, viewer, now);
+      res.json({ items: events.slice(0, 5).map(event => formatEvent(event, telegramId)),
+        watching: Boolean(wish.notifyNewSince && !wish.notifyNewAttemptAt), sent: Boolean(wish.notifyNewSentAt), attempted: Boolean(wish.notifyNewAttemptAt) });
+    } catch {
+      res.status(500).json({ error: 'Не удалось загрузить сходки' });
+    }
+  });
+
+  app.post('/api/smart-gather/wish/:id', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const id = String(req.params.id);
+      const telegramId = req.telegramUser!.id;
+      const { enabled, opened } = req.body || {};
+      if (!Types.ObjectId.isValid(id)) return res.sendStatus(404);
+      const scope = { _id: id, telegramId, ...matchableWish, windowEnd: { $gt: new Date() } };
+      if (typeof opened === 'string' && Types.ObjectId.isValid(opened)) {
+        const result = await Wish.updateOne({
+          ...scope, $expr: { $lt: [{ $size: { $ifNull: ['$openedMeetupIds', []] } }, 100] }
+        }, { $addToSet: { openedMeetupIds: opened } });
+        if (result.matchedCount) {
+          await SmartMatch.updateOne({ ...unseenSmartMatch, eventId: opened, toId: telegramId },
+            { $set: { status: 'opened', seenInAppAt: new Date() }, $min: { cardOpenedAt: new Date() } });
+        }
+        return res.json({ ok: true });
+      }
+      if (typeof enabled !== 'boolean') return res.sendStatus(400);
+      if (enabled) {
+        await Wish.updateOne({
+          ...scope, notifyNewSince: { $exists: false }, notifyNewAttemptAt: { $exists: false }
+        }, { $set: { notifyNewSince: new Date() } });
+      } else {
+        await Wish.updateOne({ ...scope, notifyNewAttemptAt: { $exists: false } }, { $unset: { notifyNewSince: 1 } });
+      }
+      const wish = await Wish.findOne(scope, { notifyNewSince: 1, notifyNewAttemptAt: 1, notifyNewSentAt: 1 }).lean();
+      if (!wish) return res.sendStatus(404);
+      res.json({ watching: Boolean(wish.notifyNewSince && !wish.notifyNewAttemptAt), sent: Boolean(wish.notifyNewSentAt), attempted: Boolean(wish.notifyNewAttemptAt) });
+    } catch {
+      res.status(500).json({ error: 'Не удалось сохранить настройку' });
+    }
+  });
   // Ссылка содержит ID первой строки отправки. Восстанавливаем список по получателю и времени отправки.
   app.post('/api/smart-gather/invites/:id', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
     try {
@@ -1652,7 +1819,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
         captureAnalytics(myId, 'gulyai_for_you_more');
       }
 
-      const [me, myPref, matches, followedHostIds, wishKinds] = await Promise.all([
+      const [me, myPref, matches, followedHostIds, activeWishes] = await Promise.all([
         User.findOne(
           { telegramId: myId },
           {
@@ -1675,14 +1842,25 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
         SmartUserPref.findOne({ telegramId: myId }).lean(),
         SmartMatch.find({ toId: myId, status: { $ne: 'dismissed' } }).sort({ score: -1, createdAt: -1 }).limit(30).lean(),
         HostFollow.distinct('hostId', { followerId: myId }),
-        Wish.distinct('kind', { telegramId: myId, status: { $in: ['active', 'matched'] } }).catch(() => [] as string[])
+        Wish.find({ telegramId: myId, ...matchableWish, windowEnd: { $gt: new Date(now) } }).limit(5)
       ]);
 
       const hidden = new Set(me?.hiddenEvents || []);
       const includedIds = new Set<string>(excludeSet);
-      const items: Array<{ event: any; reason: string; seen: boolean }> = [];
+      const items: Array<{ event: any; reason: string; seen: boolean; personal?: boolean; wishId?: string }> = [];
       let unseenCount = 0;
 
+      if (me) {
+        const wishEvents = await Promise.all(activeWishes.map(async wish => ({ wish, events: await wishMeetups(wish, me, now).catch(() => []) })));
+        for (const { wish, events } of wishEvents) {
+          for (const event of events) {
+            const id = String(event._id);
+            if (items.length >= maxItems || includedIds.has(id) || event.likedBy?.includes(myId)) continue;
+            includedIds.add(id);
+            items.push({ event: formatEvent(event, myId), reason: wishReason, seen: true, personal: true, wishId: String(wish._id) });
+          }
+        }
+      }
       if (matches.length > 0) {
         const events = await Event.find({
           _id: { $in: matches.map((m) => m.eventId) },
@@ -1707,7 +1885,8 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
           items.push({
             event: { ...formatEvent(ev, myId), smartReason: m.reason },
             reason: m.reason,
-            seen
+            seen,
+            personal: !m.reason.includes('Ищешь компанию на сходки')
           });
         }
       }
@@ -1716,7 +1895,6 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
       if (me && items.length < maxItems) {
         const blockedSet = new Set((me.blockedUsers || []).map(Number));
         const followedSet = new Set(followedHostIds.map(Number));
-        const wishKindSet = new Set((wishKinds || []).map(String));
         const pt = invitePoint(me);
         const horizonDays = isMore ? 30 : 21;
 
@@ -1757,7 +1935,6 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
 
           const interest = matchUserInterest(ev.category, me, {
             isFollower: Boolean(hostId && followedSet.has(hostId)),
-            hasWish: Boolean(ev.templateId && wishKindSet.has(ev.templateId)),
             likedCatCount,
             likedHostCount,
             hiddenCatCount
@@ -1794,7 +1971,8 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
           items.push({
             event: { ...formatEvent(s.ev, myId), smartReason: s.reason },
             reason: s.reason,
-            seen: true
+            seen: true,
+            personal: scored.includes(s) && !s.reason.includes('Ищешь компанию на сходки')
           });
         }
       }
