@@ -9,6 +9,10 @@ export const CHAT_DONATE_VARIANTS = ['inline_sheet','docked_sheet'] as const;
 export type AnalyticsChatDonateVariant = typeof CHAT_DONATE_VARIANTS[number];
 export const CHAT_DONATE_KINDS = ['direct','meetup'] as const;
 export type AnalyticsChatDonateKind = typeof CHAT_DONATE_KINDS[number];
+export const PARTNER_IDS = ['balkon','park067'] as const;
+export type AnalyticsPartnerId = typeof PARTNER_IDS[number];
+export const PARTNER_LINK_KINDS = ['map','instagram','threads'] as const;
+export type AnalyticsPartnerLinkKind = typeof PARTNER_LINK_KINDS[number];
 export const NAVIGATION_LABELS = {
   nav_menu: 'Меню и уведомления',
   nav_avatar: 'Аватарка профиля',
@@ -45,7 +49,8 @@ export const CLIENT_EVENTS = [
   'gulyai_map_live_status_clicked',
   'gulyai_notice_seen','gulyai_notice_clicked','gulyai_notice_dismissed',
   'gulyai_chat_donate_shown','gulyai_chat_donate_opened','gulyai_chat_donate_later',
-  'gulyai_chat_donate_checkout','gulyai_chat_donate_done'
+  'gulyai_chat_donate_checkout','gulyai_chat_donate_done',
+  'gulyai_partner_opened','gulyai_partner_coupon_opened','gulyai_partner_link_clicked'
 ] as const;
 export const SERVER_EVENTS = [
   'gulyai_profile_saved','gulyai_questionnaire_saved','gulyai_questionnaire_completed',
@@ -72,11 +77,14 @@ export interface AnalyticsProperties {
   chat_donate_variant?: AnalyticsChatDonateVariant;
   chat_donate_kind?: AnalyticsChatDonateKind;
   donation_rub?: number;
+  partner_id?: AnalyticsPartnerId;
+  partner_link_kind?: AnalyticsPartnerLinkKind;
 }
 export interface ClientAnalyticsEvent { id: string; event: ClientEventName; session_id: string; at: number; properties: AnalyticsProperties; }
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export const SCREEN_LABELS: Record<AnalyticsScreen,string> = {map:'Карта',people:'Люди',meetups:'Сходки',places:'Места',news:'Новости',games:'Игры',profile:'Я',registration:'Регистрация'};
+export const PARTNER_LABELS: Record<AnalyticsPartnerId,string> = {balkon:'Кофейня Балкон',park067:'Парк 0,67'};
 export const ELEMENT_LABELS: Record<AnalyticsElement,string> = {
  ...NAVIGATION_LABELS,
  nav_map:'Вкладка Карта',nav_people:'Вкладка Люди',nav_meetups:'Вкладка Сходки',nav_places:'Вкладка Места',nav_news:'Вкладка Новости',nav_games:'Вкладка Игры',nav_profile:'Вкладка Я',

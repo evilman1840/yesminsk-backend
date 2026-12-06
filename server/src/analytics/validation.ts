@@ -1,4 +1,4 @@
-import { AnalyticsProperties, CHAT_DONATE_KINDS, CHAT_DONATE_VARIANTS, ClientAnalyticsEvent, CLIENT_EVENTS, DONATION_METHODS, ELEMENTS, SCREENS, UUID, NOTICE_KINDS } from './contract';
+import { AnalyticsProperties, CHAT_DONATE_KINDS, CHAT_DONATE_VARIANTS, ClientAnalyticsEvent, CLIENT_EVENTS, DONATION_METHODS, ELEMENTS, PARTNER_IDS, PARTNER_LINK_KINDS, SCREENS, UUID, NOTICE_KINDS } from './contract';
 import { LEGAL_VERSION } from '../legalVersion';
 export function analyticsAllowed(configured: boolean, user: { hasAgreedToRules?: boolean; legalVersion?: string; isBanned?: boolean } | null, excluded: boolean): boolean {
   return Boolean(configured && !excluded && user?.hasAgreedToRules && !user.isBanned && user.legalVersion === LEGAL_VERSION);
@@ -26,6 +26,10 @@ export function cleanProperties(value: unknown): AnalyticsProperties {
   if (typeof raw.donation_rub === 'number' && Number.isFinite(raw.donation_rub) && raw.donation_rub >= 0 && raw.donation_rub <= 1000) {
     output.donation_rub = Math.floor(raw.donation_rub);
   }
+  const partnerId = PARTNER_IDS.find(id => id === raw.partner_id);
+  if (partnerId) output.partner_id = partnerId;
+  const partnerLink = PARTNER_LINK_KINDS.find(k => k === raw.partner_link_kind);
+  if (partnerLink) output.partner_link_kind = partnerLink;
   return output;
 }
 export function cleanClientBatch(input: unknown, now = Date.now()): ClientAnalyticsEvent[] {
@@ -39,6 +43,8 @@ export function cleanClientBatch(input: unknown, now = Date.now()): ClientAnalyt
       (!properties.notice_kind || !properties.notice_placement)) throw new Error('Missing notice category');
     if (raw.event === 'gulyai_screen_active' && (!properties.active_ms || properties.active_ms > 120000)) throw new Error('Invalid duration');
     if (['gulyai_element_seen','gulyai_element_clicked'].includes(raw.event) && !properties.element) throw new Error('Missing element');
+    if (['gulyai_partner_opened','gulyai_partner_coupon_opened','gulyai_partner_link_clicked'].includes(raw.event) && !properties.partner_id) throw new Error('Missing partner');
+    if (raw.event === 'gulyai_partner_link_clicked' && !properties.partner_link_kind) throw new Error('Missing partner link kind');
     if (seen.has(raw.id)) return null; seen.add(raw.id);
     // The caller cannot add a distinct_id, IP, user profile properties, or server-only success events.
     return { id: raw.id, event: raw.event, session_id: raw.session_id, at: raw.at, properties };
