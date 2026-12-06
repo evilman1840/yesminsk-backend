@@ -52,7 +52,8 @@ const URGENT_WISH_COOLDOWN = 24 * HOUR;
 const URGENT_WISH_WINDOW = 12 * HOUR;
 const MIN_BUNDLE_LEAD = HOUR;
 const BUNDLE_RECIPIENT_LIMIT = 35;
-const unsentBundleMatch = { status: 'queued', seenInAppAt: { $exists: false }, batchAt: { $exists: false } };
+const unseenSmartMatch = { status: 'queued', seenInAppAt: { $exists: false }, batchAt: { $exists: false } };
+const unsentBundleMatch = { ...unseenSmartMatch, botFilteredAt: { $exists: false } };
 const SNOOZE_DAYS = 5;                // «🙅 Реже подборки» — тишина на 5 дней
 const STRIKE_MUTE_DAYS = 30;          // 3 нажатия «Не моё» на рубрику — приглушаем рубрику на месяц
 const AREA_RADIUS_M = 3000;           // если ведущий сам выбрал локальный сбор рядом с местом
@@ -90,6 +91,12 @@ export interface ISmartMatch {
   batchAt?: Date;
   botDeliveredAt?: Date;
   botDeliveryFailedAt?: Date;
+  botFilteredAt?: Date;
+  botLinkOpenedAt?: Date;
+  botCardOpenedAt?: Date;
+  botJoinClickedAt?: Date;
+  botSignupAt?: Date;
+  botConfirmedAt?: Date;
   urgentWishDelivery?: boolean;
   seenInAppAt?: Date;
   openedAt?: Date;
@@ -110,6 +117,12 @@ const SmartMatchSchema = new Schema<ISmartMatch>(
     batchAt: { type: Date },
     botDeliveredAt: { type: Date },
     botDeliveryFailedAt: { type: Date },
+    botFilteredAt: { type: Date },
+    botLinkOpenedAt: { type: Date },
+    botCardOpenedAt: { type: Date },
+    botJoinClickedAt: { type: Date },
+    botSignupAt: { type: Date },
+    botConfirmedAt: { type: Date },
     urgentWishDelivery: { type: Boolean },
     seenInAppAt: { type: Date },
     openedAt: { type: Date },
@@ -344,6 +357,16 @@ function scheduleBonus(u: any, dateTime?: Date | null): number {
             ? 'В будни днём'
             : 'В будни вечером';
   return avail.includes(slot) ? 3 : -2;
+}
+
+function fitsBotInvite(
+  user: { questionnaire?: { budget?: string[]; availability?: string[] } },
+  event: Pick<IEvent, 'isPaid' | 'price' | 'donation' | 'dateTime'>
+): boolean {
+  const paid = event.isPaid && !event.donation;
+  return (!paid || Boolean(user.questionnaire?.budget?.[0] && typeof event.price === 'number' && event.price > 0))
+    && fitsBudget(user, event.isPaid, event.price, event.donation)
+    && scheduleBonus(user, event.dateTime) >= 0;
 }
 
 function matchUserInterest(
@@ -883,7 +906,7 @@ async function deliverSmartBundles(now: number) {
     ? User.find({
         telegramId: { $in: ids }, hasAgreedToRules: true, isBanned: { $ne: true },
         canMessage: { $ne: false }, nearbyNotify: { $ne: false }
-      }, { telegramId: 1, hiddenEvents: 1 }).limit(limit).lean()
+      }, { telegramId: 1, hiddenEvents: 1, 'questionnaire.budget': 1, 'questionnaire.availability': 1 }).limit(limit).lean()
     : Promise.resolve([]);
   const urgentUsers = await findRecipients([...urgentByUser.keys()], BUNDLE_RECIPIENT_LIMIT);
   const users = [...urgentUsers, ...await findRecipients(regularIds, BUNDLE_RECIPIENT_LIMIT - urgentUsers.length)];
@@ -914,6 +937,7 @@ async function deliverSmartBundles(now: number) {
 
     let valid: Array<{ match: ISmartMatch; ev: IEvent }> = [];
     const staleIds: Types.ObjectId[] = [];
+    const filteredIds: Types.ObjectId[] = [];
 
     for (const m of matches) {
       const idStr = String(m.eventId);
@@ -929,11 +953,18 @@ async function deliverSmartBundles(now: number) {
         continue;
       }
       if (urgentIds && !urgentWishDue(ev.dateTime, prefMap.get(u.telegramId), Date.now())) continue;
+      if (!fitsBotInvite(u, ev)) {
+        filteredIds.push(m._id);
+        continue;
+      }
       if (urgentIds || valid.length < 5) valid.push({ match: m, ev });
     }
 
     if (staleIds.length) {
       await SmartMatch.updateMany({ ...unsentBundleMatch, _id: { $in: staleIds } }, { $set: { status: 'dismissed' } });
+    }
+    if (filteredIds.length) {
+      await SmartMatch.updateMany({ ...unsentBundleMatch, _id: { $in: filteredIds } }, { $set: { botFilteredAt: new Date() } });
     }
     if (urgentIds) {
       valid.sort((a, b) => a.ev.dateTime.getTime() - b.ev.dateTime.getTime() || b.match.score - a.match.score);
@@ -951,12 +982,14 @@ async function deliverSmartBundles(now: number) {
     }
     if (!valid.length) continue;
 
+    const inviteId = String(valid[0].match._id);
+    const fallbackQuery = valid.length === 1 ? `${eventAppPath(valid[0].ev)}&sg=1` : '?forYou=1';
+    const openInviteBtn = appUrl
+      ? { web_app: { url: `${appUrl}/${fallbackQuery}&sgBatch=${inviteId}` } }
+      : { url: `https://t.me/${botName}/start?startapp=sg_${inviteId}` };
     let sentOk = false;
     if (valid.length === 1) {
       const { match, ev } = valid[0];
-      const openBtn = appUrl
-        ? { web_app: { url: `${appUrl}/${eventAppPath(ev)}&sg=1` } }
-        : { url: `https://t.me/${botName}/start?startapp=event_${ev._id}` };
       const res = await tgCall('sendMessage', {
         chat_id: u.telegramId,
         text:
@@ -967,7 +1000,7 @@ async function deliverSmartBundles(now: number) {
         disable_web_page_preview: true,
         reply_markup: {
           inline_keyboard: [
-            [{ text: '👀 Посмотреть встречу', ...openBtn }],
+            [{ text: '👀 Посмотреть встречу', ...openInviteBtn }],
             [{ text: '🙅 Меньше такого', callback_data: `sgm:less:${match.category}` }]
           ]
         }
@@ -991,10 +1024,6 @@ async function deliverSmartBundles(now: number) {
           ''
         );
       }
-      const openAllBtn = appUrl
-        ? { web_app: { url: `${appUrl}/?forYou=1` } }
-        : { url: `https://t.me/${botName}/start?startapp=foryou` };
-
       const res = await tgCall('sendMessage', {
         chat_id: u.telegramId,
         text: lines.join('\n').trim(),
@@ -1002,7 +1031,7 @@ async function deliverSmartBundles(now: number) {
         disable_web_page_preview: true,
         reply_markup: {
           inline_keyboard: [
-            [{ text: `👀 Выбрать встречу (${valid.length})`, ...openAllBtn }],
+            [{ text: `👀 Выбрать встречу (${valid.length})`, ...openInviteBtn }],
             [{ text: '🙅 Реже присылать подборки', callback_data: 'sgm:snooze' }]
           ]
         }
@@ -1408,7 +1437,12 @@ export async function smartGatherStatsLines(): Promise<string[]> {
     fyHideCount,
     fyUndoCount,
     fyMoreCount,
-    fyMoreUsers
+    fyMoreUsers,
+    inviteOpens,
+    inviteCards,
+    inviteJoinClicks,
+    inviteSignups,
+    inviteConfirmations
   ] = await Promise.all([
     HostFollow.countDocuments({}),
     HostFollow.distinct('hostId', {}),
@@ -1435,7 +1469,12 @@ export async function smartGatherStatsLines(): Promise<string[]> {
     SmartFeedbackLog.countDocuments({ action: 'hide' }),
     SmartFeedbackLog.countDocuments({ action: 'undo_hide' }),
     SmartFeedbackLog.countDocuments({ action: 'more' }),
-    SmartFeedbackLog.distinct('telegramId', { action: 'more' })
+    SmartFeedbackLog.distinct('telegramId', { action: 'more' }),
+    SmartMatch.countDocuments({ botLinkOpenedAt: { $exists: true } }),
+    SmartMatch.countDocuments({ botCardOpenedAt: { $exists: true } }),
+    SmartMatch.countDocuments({ botJoinClickedAt: { $exists: true } }),
+    SmartMatch.countDocuments({ botSignupAt: { $exists: true } }),
+    SmartMatch.countDocuments({ botConfirmedAt: { $exists: true } })
   ]);
 
   const smartHostCount = new Set(smartEvents.map((e) => Number(e.creator?.telegramId)).filter(Boolean)).size;
@@ -1476,6 +1515,7 @@ export async function smartGatherStatsLines(): Promise<string[]> {
     `Подбор за всё время (пары «человек × сходка»): подобрано ${matchesTotal} · попыток отправки ${matchesBotAttempts} · отметок в приложении ${matchesSeenApp} · отметок открытия ${matchesOpened}`,
     `По новому учёту: Telegram принял ${matchesDelivered} · ошибки отправки ${matchesFailed} · открыли карточку в подборке ${matchesCardOpened}. Записей после доставки ${joinedAfterBot} · после открытия ${joinedAfterCard}.`,
     `По «Хочу» с короткой паузой: доставлено ${matchesUrgentDelivered} · записей после доставки ${joinedAfterUrgent}.`,
+    `Из бота: открыли приглашение ${inviteOpens} · открыли карточку ${inviteCards} · нажали «Пойду» ${inviteJoinClicks} · подали заявку или записались ${inviteSignups} · подтверждено ${inviteConfirmations}.`,
     `👆 Свайпы в «Подобрано для тебя»: ❤️ в лайки ${fyLikeCount} (${fyLikeUsers.length} чел.) · 🙈 скрыли ${fyHideCount} (↩ отменили ${fyUndoCount}) · ✨ «Подобрать ещё» ${fyMoreCount} (${fyMoreUsers.length} чел.)`
   ];
   if (hostPushDelivered > 0) {
@@ -1502,7 +1542,74 @@ export async function smartReasonsForViewer(viewerId: number): Promise<Map<strin
 
 // ---------- HTTP маршруты для приложения ----------
 
+const eligibleBotInvite = { batchAt: { $exists: true }, botDeliveryFailedAt: { $exists: false } };
+
+export async function recordSmartInviteSignup(eventId: Types.ObjectId, toId: number, joinedAt: Date, confirmed: boolean) {
+  const result = await SmartMatch.updateOne(
+    { ...eligibleBotInvite, eventId, toId, batchAt: { $lte: joinedAt } },
+    { $min: { botSignupAt: joinedAt, ...(confirmed ? { botConfirmedAt: joinedAt } : {}) } }
+  );
+  if (!result.matchedCount || confirmed) return;
+  const event = await Event.findOne({ _id: eventId, 'participants.telegramId': toId }, { 'participants.$': 1 }).lean();
+  const approvedAt = event?.participants[0]?.approvedAt;
+  if (approvedAt && approvedAt >= joinedAt) await recordSmartInviteApproval(eventId, toId, approvedAt);
+}
+
+export async function recordSmartInviteApproval(eventId: Types.ObjectId, toId: number, approvedAt: Date) {
+  await SmartMatch.updateOne(
+    { eventId, toId, botSignupAt: { $lte: approvedAt } },
+    { $min: { botConfirmedAt: approvedAt } }
+  );
+}
+
 export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, viewerId: number) => any) {
+  // Ссылка содержит ID первой строки отправки. Восстанавливаем список по получателю и времени отправки.
+  app.post('/api/smart-gather/invites/:id', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const toId = req.telegramUser!.id;
+      const id = String(req.params.id || '');
+      if (!Types.ObjectId.isValid(id)) return res.status(404).json({ error: 'Приглашение не найдено' });
+      const anchor = await SmartMatch.findOne({ ...eligibleBotInvite, _id: id, toId }).lean();
+      if (!anchor?.batchAt) return res.status(404).json({ error: 'Приглашение не найдено' });
+      const matches = await SmartMatch.find({ ...eligibleBotInvite, toId, batchAt: anchor.batchAt }).sort({ score: -1, _id: 1 }).lean();
+      const [me, events] = await Promise.all([
+        User.findOne({ telegramId: toId, hasAgreedToRules: true, isBanned: { $ne: true } },
+          { gender: 1, age: 1, isEmpath: 1, hiddenEvents: 1, blockedUsers: 1 }).lean(),
+        Event.find({ _id: { $in: matches.map(m => m.eventId) }, isActive: true, stopWordsHold: { $ne: true }, dateTime: { $gt: new Date() } })
+      ]);
+      if (!me) return res.status(404).json({ error: 'Приглашение не найдено' });
+      const hidden = new Set(me?.hiddenEvents || []);
+      const blocked = new Set(me?.blockedUsers || []);
+      const byId = new Map(events.map(event => [String(event._id), event]));
+      const items = matches.flatMap(match => {
+        const event = byId.get(String(match.eventId));
+        if (!event || hidden.has(String(event._id)) || blocked.has(event.creator.telegramId) || joinBlockReason(event, me, toId)) return [];
+        if (freeSeats(event) <= 0 && !event.participants.some(p => p.telegramId === toId)) return [];
+        return [{ event: formatEvent(event, toId), reason: match.reason }];
+      });
+      await SmartMatch.updateOne({ _id: anchor._id, toId }, { $min: { botLinkOpenedAt: new Date() } }).catch(() => {});
+      res.json({ single: matches.length === 1, items });
+    } catch {
+      res.status(500).json({ error: 'Не удалось загрузить приглашение' });
+    }
+  });
+
+  app.post('/api/smart-gather/:eventId/invite-action', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const eventId = String(req.params.eventId || '');
+      const action = req.body?.action;
+      const now = new Date();
+      const timestamps = action === 'legacy_open' ? { botLinkOpenedAt: now, botCardOpenedAt: now }
+        : action === 'open' ? { botCardOpenedAt: now }
+        : action === 'join_click' ? { botJoinClickedAt: now }
+        : null;
+      if (!Types.ObjectId.isValid(eventId) || !timestamps) return res.status(400).json({ error: 'Неизвестное действие' });
+      await SmartMatch.updateOne({ ...eligibleBotInvite, eventId, toId: req.telegramUser!.id }, { $min: timestamps });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Не удалось записать действие' });
+    }
+  });
   // Живая Карта спроса при создании коммерческой сходки (и для подсказки на карточке ведущего)
   app.get('/api/smart-gather/demand', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
     try {
@@ -1805,7 +1912,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
     try {
       const myId = req.telegramUser!.id;
       const fresh = await SmartMatch.find(
-        { ...unsentBundleMatch, toId: myId },
+        { ...unseenSmartMatch, toId: myId },
         { _id: 1, eventId: 1 }
       ).lean();
 

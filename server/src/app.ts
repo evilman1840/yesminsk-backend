@@ -68,7 +68,7 @@ import { runPlaceImports } from './placesImport';
 import { setupAfishaRoutes, startAfishaLoop } from './afisha';
 import { setupThreadsCuratorRoutes } from './threadsCurator';
 import { setupHostFollowRoutes, startHostFollowLoop, followedHostIdsOf } from './hostFollow';
-import { setupSmartGatherRoutes, startSmartGatherLoop, prepareEventSmartGather, notifySmartGatherAdminRequest, smartReasonsForViewer } from './smartGather';
+import { setupSmartGatherRoutes, startSmartGatherLoop, prepareEventSmartGather, notifySmartGatherAdminRequest, smartReasonsForViewer, recordSmartInviteSignup, recordSmartInviteApproval } from './smartGather';
 import { startWeeklySeriesLoop, weeklyLabelOf } from './weeklySeries';
 import { setupGameRoutes, startGameStatsLoop } from './games';
 import { setupGameScoreRoutes } from './gameScores';
@@ -1892,6 +1892,13 @@ app.post('/api/events/:id/join', telegramAuthMiddleware as any, async (req: Auth
     });
     if (!result.ok) return res.status(result.status).json({ error: result.error });
 
+    if (req.body?.entryPoint === 'smart_gather_bot' && !isEventCreator(event, tgUser.id)) {
+      const member = event.participants.find(p => p.telegramId === tgUser.id);
+      if (member?.joinedAt) {
+        await recordSmartInviteSignup(event._id, tgUser.id, member.joinedAt, !participantPending(event, member))
+          .catch(error => console.warn('⚠️ Учёт записи из Умного подбора:', error?.message));
+      }
+    }
     res.json({ success: true, event: formatEvent(event, tgUser.id) });
   } catch (err) {
     res.status(500).json({ error: 'Ошибка присоединения' });
@@ -2007,7 +2014,13 @@ app.post('/api/events/:id/participant', telegramAuthMiddleware as any, async (re
     }
     await event.save();
 
-    if (analyticsNewApproval && (event.byRequest || target.approvalRequired)) captureAnalytics(target.telegramId,'gulyai_meetup_joined');
+    if (analyticsNewApproval && (event.byRequest || target.approvalRequired)) {
+      captureAnalytics(target.telegramId,'gulyai_meetup_joined');
+      if (target.approvedAt) {
+        await recordSmartInviteApproval(event._id, target.telegramId, target.approvedAt)
+          .catch(error => console.warn('⚠️ Учёт подтверждения из Умного подбора:', error?.message));
+      }
+    }
 
     if (notes.length && target.telegramId !== tgUser.id) {
       sendTelegramMessage(target.telegramId, `${notes.join('\n')}\n\n${eventSummaryHtml(event)}`, 'Открыть сходку', eventAppPath(event));
@@ -2484,7 +2497,7 @@ app.get('/api/users/seed', async (_req: Request, res: Response) => {
 
 // Проверка, что сервер жив (для «будильника», который не даёт серверу уснуть)
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, time: new Date().toISOString() });
+  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, time: new Date().toISOString() });
 });
 
 // Product analytics: authenticated, allowlisted, and opt-in through the current privacy notice.
