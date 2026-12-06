@@ -73,6 +73,7 @@ import { startWeeklySeriesLoop, weeklyLabelOf } from './weeklySeries';
 import { setupGameRoutes, startGameStatsLoop } from './games';
 import { setupGameScoreRoutes } from './gameScores';
 import { setupSeaRoutes, startSeaStatsLoop } from './sea';
+import { setupDrawRoutes } from './draw';
 import { startReminderLoop, notifyParticipants, eventSummaryHtml, eventAppPath, formatWhen, seatsTaken, companyNote, rsvpButtons } from './eventNotify';
 
 dotenv.config();
@@ -2547,6 +2548,7 @@ setupAfishaRoutes(app);
 setupGameScoreRoutes(app); // раньше /api/games/:id, иначе «summary» примут за номер партии
 setupGameRoutes(app);
 setupSeaRoutes(app); // «Морской бой»
+setupDrawRoutes(app); // «Нарисуй!» (сломанный телефон с рисунками)
 setupHelloRoutes(app); // «✍️ Что написать» после жребия «кто пишет первым»
 setupNearbyRoutes(app); // «Сходки рядом»: настройки из анкеты и отметка «открыл приглашение»
 

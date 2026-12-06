@@ -13,6 +13,7 @@ import { wishStatsLines } from './wishes';
 import { nudgeStatsLines } from './nudges';
 import { gameStatsLines } from './games';
 import { seaStatsLines } from './sea';
+import { drawStatsLines } from './draw';
 import { tractorStatsLines } from './gameScores';
 import { waveLimitStatsLines } from './waveLimit';
 import { buddyStatsLines } from './buddyInvites';
@@ -174,6 +175,7 @@ export async function buildStats(): Promise<string> {
   const gameLines = [
     ...(await gameStatsLines().catch(() => [] as string[])),
     ...(await seaStatsLines().catch(() => [] as string[])),
+    ...(await drawStatsLines().catch(() => [] as string[])),
     ...(await tractorStatsLines().catch(() => [] as string[]))
   ];
 

@@ -1,0 +1,661 @@
+import { Express, Request, Response } from 'express';
+import { Schema, model } from 'mongoose';
+import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
+import { User } from './models/User';
+import { avatarFor } from './avatars';
+import { checkStopWords } from './stopWords';
+import { sendWithButtons } from './wishes';
+import { escapeHtml } from './utils/telegramNotify';
+
+/**
+ * Игра «Нарисуй!» (сломанный телефон с рисунками).
+ *
+ * Как работает:
+ *   • 4 живых игрока по очереди: Рисунок → Догадка → Рисунок → Догадка.
+ *   • Каждый следующий видит только предыдущий шаг (не зная исходного задания).
+ *   • Пока человек рисует или пишет догадку, шаг бронируется на 90 секунд.
+ *   • Когда 4-й шаг готов — комикс закрывается, всем участникам приходит сообщение от бота.
+ *   • В финале можно ставить реакции, голосовать за самый смешной шаг и делиться открыткой в Threads.
+ */
+
+const MAX_STEPS = 4;
+const LOCK_MS = 90 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_IMAGE_LEN = 160_000; // ~120 KB base64
+const ALLOWED_REACTIONS = new Set(['😂', '🔥', '❤️']);
+
+const DRAW_PROMPTS: string[] = [
+  'Зубр пьёт кофе на Немиге',
+  'Кот опоздал на метро',
+  'Драник в солнечных очках',
+  'Собака едет на самокате',
+  'Забыл зонт под ливнем',
+  'Ёжик варит борщ на пикнике',
+  'Пингвин ждёт трамвай',
+  'Медведь уронил кастрюлю',
+  'Утка переходит проспект',
+  'Трактор на свидании',
+  'Кот украл последний круассан',
+  'Сова проспала будильник',
+  'Бобр строит кофейню',
+  'Лиса торгуется на Комаровке',
+  'Голубь важнее всех в парке',
+  'Панда учится кататься на лыжах',
+  'Черепаха спешит на работу',
+  'Краб держит чашку латте',
+  'Котик прячется в коробке',
+  'Снеговик загорает в июле',
+  'Ворона нашла блестящую монетку',
+  'Олень потерял шапку в парке',
+  'Собака поёт в караоке',
+  'Кот читает новости за завтраком',
+  'Лягушка на лодке в Свислочи',
+  'Белка прячет пиццу на зиму',
+  'Енот моет телефон в луже',
+  'Тигр боится пылесоса',
+  'Динозавр не помещается в лифт',
+  'Пришелец пробует драники',
+  'Робот поливает кактус',
+  'Пёс притворяется, что не ел торт',
+  'Улитка обогнала бегуна',
+  'Кот-бариста рисует лапкой на пенке',
+  'Медведь застрял в гамаке',
+  'Курица перебегает зебру'
+];
+
+interface DrawStepDoc {
+  idx: number;
+  kind: 'draw' | 'guess';
+  telegramId: number;
+  firstName: string;
+  age?: number;
+  areaName?: string;
+  avatar: string;
+  image?: string;
+  text?: string;
+  reactions: Map<string, number[]>;
+  createdAt: Date;
+}
+
+interface DrawChainDoc {
+  status: 'open' | 'finished';
+  maxSteps: number;
+  prompt: string;
+  steps: DrawStepDoc[];
+  participants: number[];
+  lock?: { telegramId: number; until: Date } | null;
+  votes: { from: number; stepIdx: number }[];
+  seenBy: number[];
+  reports: { from: number; stepIdx: number; at: Date }[];
+  hidden: boolean;
+  finishedAt?: Date;
+  expireAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const DrawStepSchema = new Schema(
+  {
+    idx: { type: Number, required: true },
+    kind: { type: String, enum: ['draw', 'guess'], required: true },
+    telegramId: { type: Number, required: true },
+    firstName: { type: String, default: '' },
+    age: { type: Number },
+    areaName: { type: String },
+    avatar: { type: String, default: '' },
+    image: { type: String },
+    text: { type: String },
+    reactions: { type: Map, of: [Number], default: () => new Map() },
+    createdAt: { type: Date, default: Date.now }
+  },
+  { _id: false }
+);
+
+const DrawChain = model<DrawChainDoc>(
+  'DrawChain',
+  new Schema<DrawChainDoc>(
+    {
+      status: { type: String, enum: ['open', 'finished'], default: 'open', index: true },
+      maxSteps: { type: Number, default: MAX_STEPS },
+      prompt: { type: String, required: true },
+      steps: { type: [DrawStepSchema], default: [] },
+      participants: { type: [Number], default: [], index: true },
+      lock: {
+        type: new Schema({ telegramId: Number, until: Date }, { _id: false }),
+        default: null
+      },
+      votes: {
+        type: [new Schema({ from: Number, stepIdx: Number }, { _id: false })],
+        default: []
+      },
+      seenBy: { type: [Number], default: [] },
+      reports: {
+        type: [new Schema({ from: Number, stepIdx: Number, at: Date }, { _id: false })],
+        default: []
+      },
+      hidden: { type: Boolean, default: false, index: true },
+      finishedAt: { type: Date, index: true },
+      expireAt: { type: Date, default: () => new Date(Date.now() + 7 * DAY_MS) }
+    },
+    { timestamps: true }
+  )
+    .index({ status: 1, hidden: 1, updatedAt: 1 })
+    .index({ expireAt: 1 }, { expireAfterSeconds: 0 })
+);
+
+function pickPrompt(exclude?: string): string {
+  const pool = exclude ? DRAW_PROMPTS.filter((p) => p !== exclude) : DRAW_PROMPTS;
+  return pool[Math.floor(Math.random() * pool.length)] || DRAW_PROMPTS[0];
+}
+
+function formatReactions(raw: any, myId: number): { emoji: string; count: number; picked: boolean }[] {
+  const result: { emoji: string; count: number; picked: boolean }[] = [];
+  for (const em of ['😂', '🔥', '❤️']) {
+    let arr: number[] = [];
+    if (raw instanceof Map) arr = raw.get(em) || [];
+    else if (raw && Array.isArray(raw[em])) arr = raw[em];
+    result.push({ emoji: em, count: arr.length, picked: arr.includes(myId) });
+  }
+  return result;
+}
+
+function serializeComic(chain: any, myId: number) {
+  const voteCounts: Record<number, number> = {};
+  let myVote: number | null = null;
+  for (const v of chain.votes || []) {
+    voteCounts[v.stepIdx] = (voteCounts[v.stepIdx] || 0) + 1;
+    if (v.from === myId) myVote = v.stepIdx;
+  }
+
+  let topStepIdx: number | null = null;
+  let topCount = 0;
+  for (const [idxStr, count] of Object.entries(voteCounts)) {
+    if (count > topCount) {
+      topCount = count;
+      topStepIdx = Number(idxStr);
+    }
+  }
+
+  return {
+    id: String(chain._id),
+    status: chain.status,
+    maxSteps: chain.maxSteps,
+    prompt: chain.prompt,
+    finishedAt: chain.finishedAt || null,
+    myVote,
+    topStepIdx,
+    steps: (chain.steps || []).map((s: any) => ({
+      idx: s.idx,
+      kind: s.kind,
+      telegramId: s.telegramId,
+      isMe: s.telegramId === myId,
+      firstName: s.firstName || 'Участник',
+      age: s.age || null,
+      areaName: s.areaName || '',
+      avatar: s.avatar || '',
+      image: s.image || null,
+      text: s.text || null,
+      reactions: formatReactions(s.reactions, myId),
+      votes: voteCounts[s.idx] || 0
+    }))
+  };
+}
+
+function startOfMinskDay(): Date {
+  const now = Date.now();
+  const offset = 3 * 60 * 60 * 1000;
+  return new Date(now - ((now + offset) % DAY_MS));
+}
+
+async function notifyComicReady(chain: any, finisherId: number) {
+  const lastGuess = chain.steps[chain.steps.length - 1]?.text || '';
+  const tail = lastGuess ? ` → «${escapeHtml(lastGuess)}»` : '';
+  const msg =
+    `🎉 <b>Ваш комикс в «Нарисуй!» готов!</b>\n\n` +
+    `Было: «${escapeHtml(chain.prompt)}»${tail}\n` +
+    `Загляни посмотреть все рисунки и выбрать самый смешной шаг 🏆`;
+  const url = `https://t.me/yesminsk_app_bot/start?startapp=draw_${chain._id}`;
+
+  for (const uid of chain.participants || []) {
+    if (uid === finisherId) continue;
+    try {
+      const u = await User.findOne({ telegramId: uid }, { canMessage: 1, isBanned: 1 }).lean();
+      if (!u || u.isBanned || u.canMessage === false) continue;
+      await sendWithButtons(uid, msg, [[{ text: '🎨 Смотреть комикс', url }]]);
+    } catch {
+      /* не мешаем завершению игры */
+    }
+  }
+}
+
+async function notifyVoteWinner(targetId: number, chainId: string, prompt: string) {
+  try {
+    const u = await User.findOne({ telegramId: targetId }, { canMessage: 1, isBanned: 1 }).lean();
+    if (!u || u.isBanned || u.canMessage === false) return;
+    const url = `https://t.me/yesminsk_app_bot/start?startapp=draw_${chainId}`;
+    await sendWithButtons(
+      targetId,
+      `🏆 <b>Твой шаг в «Нарисуй!» выбрали самым смешным!</b>\n\nКомикс «${escapeHtml(prompt)}» уже собирает реакции 😂`,
+      [[{ text: '🎨 Открыть комикс', url }]]
+    );
+  } catch {
+    /* тихо пропускаем */
+  }
+}
+
+export function setupDrawRoutes(app: Express) {
+  // Публичная страница-открытка для Threads (Open Graph превью)
+  app.get('/share/draw/:id', async (req: Request, res: Response) => {
+    try {
+      const chain = await DrawChain.findOne({ _id: req.params.id, status: 'finished', hidden: false }).lean();
+      if (!chain) return res.status(404).send('Комикс не найден');
+      const lastText = chain.steps[chain.steps.length - 1]?.text || 'Смешной финал';
+      const title = `Было: «${chain.prompt}» → Стало: «${lastText}» 😂`;
+      const desc = 'Сломанный телефон с рисунками в ГУЛЯЙ! · Минск';
+      const base = `${req.protocol}://${req.get('host')}`;
+      const ogImg = `${base}/share/draw/${chain._id}/og.svg`;
+      const appUrl = `https://t.me/yesminsk_app_bot/start?startapp=draw`;
+
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(`<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(title)} · ГУЛЯЙ!</title>
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="${escapeHtml(title)}" />
+  <meta property="og:description" content="${escapeHtml(desc)}" />
+  <meta property="og:image" content="${ogImg}" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeHtml(title)}" />
+  <meta name="twitter:description" content="${escapeHtml(desc)}" />
+  <meta name="twitter:image" content="${ogImg}" />
+  <style>
+    body{margin:0;background:#FAF7F2;color:#2B2623;font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}
+    .box{max-width:420px;width:100%;background:#FFFDF9;border:1px solid #E8DFD5;border-radius:24px;padding:24px;text-align:center}
+    h1{font-size:22px;line-height:1.3;margin:10px 0}
+    p{color:#6B635C;font-size:15px}
+    a{display:inline-block;margin-top:16px;padding:14px 22px;background:#D95C3C;color:#fff;text-decoration:none;border-radius:16px;font-weight:700}
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div style="font-size:12px;font-weight:700;color:#D95C3C">ГУЛЯЙ! · МИНСК РИСУЕТ</div>
+    <h1>${escapeHtml(title)}</h1>
+    <p>Нарисовали живые люди из Минска за 25 секунд. Попробуй и ты!</p>
+    <a href="${appUrl}">🎨 Сыграть в ГУЛЯЙ!</a>
+  </div>
+</body>
+</html>`);
+    } catch {
+      res.status(404).send('Комикс не найден');
+    }
+  });
+
+  // Простая SVG-открытка для превью
+  app.get('/share/draw/:id/og.svg', async (req: Request, res: Response) => {
+    try {
+      const chain = await DrawChain.findOne({ _id: req.params.id, status: 'finished', hidden: false }).lean();
+      if (!chain) return res.status(404).send('');
+      const lastText = chain.steps[chain.steps.length - 1]?.text || 'Смешной финал';
+      res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+      res.send(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+        <rect width="1200" height="630" fill="#FAF7F2"/>
+        <rect x="48" y="48" width="1104" height="534" rx="40" fill="#2B2623"/>
+        <text x="100" y="135" fill="#E2A03F" font-family="sans-serif" font-size="30" font-weight="700">ГУЛЯЙ! · СЛОМАННЫЙ ТЕЛЕФОН С РИСУНКАМИ</text>
+        <text x="100" y="255" fill="#FAF7F2" font-family="Georgia, serif" font-size="48" font-weight="700">Было: «${escapeHtml(chain.prompt).slice(0, 38)}»</text>
+        <text x="100" y="365" fill="#E8714F" font-family="Georgia, serif" font-size="52" font-weight="700">Стало: «${escapeHtml(lastText).slice(0, 36)}»</text>
+        <text x="100" y="510" fill="#B2A9A0" font-family="sans-serif" font-size="28">Нарисовано в Минске · t.me/yesminsk_app_bot</text>
+      </svg>`);
+    } catch {
+      res.status(404).send('');
+    }
+  });
+
+  // Лобби игры «Нарисуй!»
+  app.get('/api/draw/lobby', telegramAuthMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const today = startOfMinskDay();
+
+      const [activeChains, finishedToday, totalFinished, myDocs] = await Promise.all([
+        DrawChain.countDocuments({ status: 'open', hidden: false }),
+        DrawChain.countDocuments({ status: 'finished', hidden: false, finishedAt: { $gte: today } }),
+        DrawChain.countDocuments({ status: 'finished', hidden: false }),
+        DrawChain.find(
+          { participants: myId, hidden: false, 'reports.from': { $ne: myId } },
+          { status: 1, prompt: 1, maxSteps: 1, 'steps.idx': 1, 'steps.text': 1, 'steps.firstName': 1, seenBy: 1, finishedAt: 1, updatedAt: 1 }
+        )
+          .sort({ updatedAt: -1 })
+          .limit(12)
+          .lean()
+      ]);
+
+      const myComics = myDocs.map((c: any) => {
+        const lastStep = c.steps?.[c.steps.length - 1];
+        const unseen = c.status === 'finished' && !(c.seenBy || []).includes(myId);
+        return {
+          id: String(c._id),
+          status: c.status,
+          prompt: c.status === 'finished' ? c.prompt : null,
+          lastGuess: c.status === 'finished' ? lastStep?.text || '' : null,
+          stepsCount: c.steps?.length || 0,
+          maxSteps: c.maxSteps || MAX_STEPS,
+          authors: (c.steps || []).map((s: any) => s.firstName || 'Участник'),
+          unseen,
+          finishedAt: c.finishedAt || null
+        };
+      });
+
+      const unseenReady = myComics.filter((c) => c.unseen).length;
+      res.json({ activeChains, finishedToday, totalFinished, unseenReady, myComics });
+    } catch (err) {
+      console.error('draw lobby error:', err);
+      res.status(500).json({ error: 'Не получилось загрузить игру' });
+    }
+  });
+
+  // Взять один ход (нарисовать или угадать) — без ожидания очереди!
+  app.post('/api/draw/take', telegramAuthMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const user = await User.findOne({ telegramId: myId }, { isBanned: 1, blockedUsers: 1 }).lean();
+      if (user?.isBanned) return res.status(403).json({ error: 'Доступ ограничен' });
+
+      const now = new Date();
+      const lockUntil = new Date(now.getTime() + LOCK_MS);
+      const blocked = user?.blockedUsers || [];
+
+      // Освобождаем прошлую бронь этого же игрока, если она висела
+      await DrawChain.updateMany({ 'lock.telegramId': myId }, { $set: { lock: null } });
+
+      // Ищем открытый комикс, где игрок ещё не участвовал и нет заблокированных
+      const candidate = await DrawChain.findOneAndUpdate(
+        {
+          status: 'open',
+          hidden: false,
+          participants: { $nin: [myId, ...blocked] },
+          'reports.from': { $ne: myId },
+          $or: [{ lock: null }, { 'lock.until': { $lt: now } }]
+        },
+        { $set: { lock: { telegramId: myId, until: lockUntil } } },
+        { sort: { 'steps.length': -1, updatedAt: 1 }, new: true }
+      ).lean();
+
+      if (candidate) {
+        const stepIdx = candidate.steps.length;
+        const kind: 'draw' | 'guess' = stepIdx % 2 === 0 ? 'draw' : 'guess';
+        const prev = candidate.steps[stepIdx - 1];
+        return res.json({
+          chainId: String(candidate._id),
+          stepIdx,
+          maxSteps: candidate.maxSteps,
+          kind,
+          prompt: kind === 'draw' ? (prev?.text || candidate.prompt) : null,
+          prevImage: kind === 'guess' ? prev?.image || null : null,
+          prevAuthor: prev ? { firstName: prev.firstName, age: prev.age || null, areaName: prev.areaName || '' } : null
+        });
+      }
+
+      // Нет открытых — создаём новый комикс с весёлым заданием
+      const prompt = pickPrompt();
+      const created = await DrawChain.create({
+        status: 'open',
+        maxSteps: MAX_STEPS,
+        prompt,
+        steps: [],
+        participants: [],
+        lock: { telegramId: myId, until: lockUntil },
+        expireAt: new Date(Date.now() + 7 * DAY_MS)
+      });
+
+      res.json({
+        chainId: String(created._id),
+        stepIdx: 0,
+        maxSteps: MAX_STEPS,
+        kind: 'draw',
+        prompt,
+        prevImage: null,
+        prevAuthor: null
+      });
+    } catch (err) {
+      console.error('draw take error:', err);
+      res.status(500).json({ error: 'Не получилось подобрать ход' });
+    }
+  });
+
+  // Сменить задание на шаге 0 (пока ещё не нарисовали)
+  app.post('/api/draw/:id/reroll', telegramAuthMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const chain = await DrawChain.findById(req.params.id);
+      if (!chain || chain.status !== 'open' || chain.steps.length !== 0 || chain.lock?.telegramId !== myId) {
+        return res.status(400).json({ error: 'Задание уже нельзя поменять' });
+      }
+      chain.prompt = pickPrompt(chain.prompt);
+      chain.lock = { telegramId: myId, until: new Date(Date.now() + LOCK_MS) };
+      await chain.save();
+      res.json({ prompt: chain.prompt });
+    } catch {
+      res.status(500).json({ error: 'Не получилось сменить задание' });
+    }
+  });
+
+  // Снять бронь, если человек передумал
+  app.post('/api/draw/:id/release', telegramAuthMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const chain = await DrawChain.findById(req.params.id);
+      if (chain && chain.lock?.telegramId === myId) {
+        if (chain.steps.length === 0) {
+          await DrawChain.deleteOne({ _id: chain._id });
+        } else {
+          chain.lock = null;
+          await chain.save();
+        }
+      }
+      res.json({ ok: true });
+    } catch {
+      res.json({ ok: true });
+    }
+  });
+
+  // Отправить рисунок или догадку
+  app.post('/api/draw/:id/submit', telegramAuthMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const chain = await DrawChain.findById(req.params.id);
+      if (!chain || chain.status !== 'open' || chain.hidden) {
+        return res.status(410).json({ error: 'Этот ход уже успели забрать. Возьми новый!' });
+      }
+      if (chain.participants.includes(myId)) {
+        return res.status(400).json({ error: 'Ты уже участвовал(а) в этом комиксе' });
+      }
+
+      const stepIdx = chain.steps.length;
+      const kind: 'draw' | 'guess' = stepIdx % 2 === 0 ? 'draw' : 'guess';
+      const { image, text } = req.body || {};
+
+      let cleanImage: string | undefined;
+      let cleanText: string | undefined;
+
+      if (kind === 'draw') {
+        if (typeof image !== 'string' || !/^data:image\/(png|webp|jpeg);base64,/.test(image) || image.length > MAX_IMAGE_LEN) {
+          return res.status(400).json({ error: 'Рисунок получился слишком большим или пустым' });
+        }
+        cleanImage = image;
+      } else {
+        cleanText = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+        if (cleanText.length < 2) {
+          return res.status(400).json({ error: 'Напиши хотя бы пару букв' });
+        }
+        const hit = checkStopWords(cleanText);
+        if (hit) {
+          return res.status(400).json({ error: 'Пожалуйста, без запрещённых тем. Напиши что-нибудь весёлое!' });
+        }
+      }
+
+      const u = await User.findOne({ telegramId: myId }, { firstName: 1, age: 1, areaName: 1, avatarUrl: 1, photosHidden: 1 }).lean();
+      const avatar = u && !u.photosHidden ? avatarFor(myId, u.avatarUrl) : '';
+
+      chain.steps.push({
+        idx: stepIdx,
+        kind,
+        telegramId: myId,
+        firstName: u?.firstName || req.telegramUser?.first_name || 'Участник',
+        age: u?.age || undefined,
+        areaName: u?.areaName || '',
+        avatar,
+        image: cleanImage,
+        text: cleanText,
+        reactions: new Map(),
+        createdAt: new Date()
+      });
+      chain.participants.push(myId);
+      chain.lock = null;
+
+      let finished = false;
+      if (chain.steps.length >= chain.maxSteps) {
+        chain.status = 'finished';
+        chain.finishedAt = new Date();
+        chain.expireAt = new Date(Date.now() + 30 * DAY_MS);
+        chain.seenBy.push(myId);
+        finished = true;
+      }
+
+      await chain.save();
+
+      if (finished) {
+        notifyComicReady(chain, myId).catch(() => {});
+        return res.json({ finished: true, comic: serializeComic(chain, myId) });
+      }
+
+      res.json({ finished: false, stepsCount: chain.steps.length, maxSteps: chain.maxSteps });
+    } catch (err) {
+      console.error('draw submit error:', err);
+      res.status(500).json({ error: 'Не получилось сохранить ход' });
+    }
+  });
+
+  // Открыть готовый комикс
+  app.get('/api/draw/:id', telegramAuthMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const chain = await DrawChain.findById(req.params.id);
+      if (!chain || chain.hidden || chain.status !== 'finished') {
+        return res.status(404).json({ error: 'Комикс ещё собирается или уже скрыт' });
+      }
+      if (!chain.participants.includes(myId)) {
+        return res.status(403).json({ error: 'Этот комикс доступен только его участникам' });
+      }
+      if (!chain.seenBy.includes(myId)) {
+        chain.seenBy.push(myId);
+        await chain.save();
+      }
+      res.json(serializeComic(chain, myId));
+    } catch {
+      res.status(404).json({ error: 'Комикс не найден' });
+    }
+  });
+
+  // Реакция на шаг комикса (😂 / 🔥 / ❤️)
+  app.post('/api/draw/:id/react', telegramAuthMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const stepIdx = Number(req.body?.stepIdx);
+      const emoji = String(req.body?.emoji || '');
+      if (!ALLOWED_REACTIONS.has(emoji)) return res.status(400).json({ error: 'Неизвестная реакция' });
+
+      const chain = await DrawChain.findById(req.params.id);
+      if (!chain || chain.status !== 'finished' || !chain.participants.includes(myId)) {
+        return res.status(404).json({ error: 'Комикс не найден' });
+      }
+      const step = chain.steps.find((s) => s.idx === stepIdx);
+      if (!step) return res.status(404).json({ error: 'Шаг не найден' });
+
+      if (!step.reactions) step.reactions = new Map();
+      const had = (step.reactions.get(emoji) || []).includes(myId);
+      for (const em of ALLOWED_REACTIONS) {
+        const list = (step.reactions.get(em) || []).filter((id) => id !== myId);
+        step.reactions.set(em, list);
+      }
+      if (!had) {
+        const list = step.reactions.get(emoji) || [];
+        list.push(myId);
+        step.reactions.set(emoji, list);
+      }
+      chain.markModified('steps');
+      await chain.save();
+      res.json(serializeComic(chain, myId));
+    } catch {
+      res.status(500).json({ error: 'Не получилось поставить реакцию' });
+    }
+  });
+
+  // Голосование «🏆 Самый смешной шаг»
+  app.post('/api/draw/:id/vote', telegramAuthMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const stepIdx = Number(req.body?.stepIdx);
+
+      const chain = await DrawChain.findById(req.params.id);
+      if (!chain || chain.status !== 'finished' || !chain.participants.includes(myId)) {
+        return res.status(404).json({ error: 'Комикс не найден' });
+      }
+      const step = chain.steps.find((s) => s.idx === stepIdx);
+      if (!step) return res.status(404).json({ error: 'Шаг не найден' });
+      if (step.telegramId === myId) return res.status(400).json({ error: 'За свой шаг голосовать нельзя 😄' });
+
+      const hadVoted = chain.votes.some((v) => v.from === myId);
+      chain.votes = chain.votes.filter((v) => v.from !== myId);
+      chain.votes.push({ from: myId, stepIdx });
+      await chain.save();
+
+      if (!hadVoted) {
+        notifyVoteWinner(step.telegramId, String(chain._id), chain.prompt).catch(() => {});
+      }
+      res.json(serializeComic(chain, myId));
+    } catch {
+      res.status(500).json({ error: 'Не получилось проголосовать' });
+    }
+  });
+
+  // Жалоба на неуместный рисунок или подпись
+  app.post('/api/draw/:id/report', telegramAuthMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const stepIdx = Number(req.body?.stepIdx || 0);
+      const chain = await DrawChain.findById(req.params.id);
+      if (!chain) return res.json({ ok: true });
+
+      if (!chain.reports.some((r) => r.from === myId)) {
+        chain.reports.push({ from: myId, stepIdx, at: new Date() });
+        if (chain.reports.length >= 2) chain.hidden = true;
+        await chain.save();
+      }
+      res.json({ ok: true });
+    } catch {
+      res.json({ ok: true });
+    }
+  });
+}
+
+// Сводка для /stats
+export async function drawStatsLines(): Promise<string[]> {
+  const weekAgo = new Date(Date.now() - 7 * DAY_MS);
+  const [totalFinished, finished7, openNow, playersAgg] = await Promise.all([
+    DrawChain.countDocuments({ status: 'finished', hidden: false }),
+    DrawChain.countDocuments({ status: 'finished', hidden: false, finishedAt: { $gte: weekAgo } }),
+    DrawChain.countDocuments({ status: 'open', hidden: false }),
+    DrawChain.aggregate([
+      { $match: { hidden: false } },
+      { $unwind: '$participants' },
+      { $group: { _id: '$participants' } },
+      { $count: 'n' }
+    ])
+  ]);
+  const players = playersAgg[0]?.n || 0;
+  if (!totalFinished && !openNow && !players) return [];
+  return [`🎨 <b>Нарисуй!</b>: готовых комиксов ${totalFinished} (за 7 дн. +${finished7}), в пути ${openNow}, игроков ${players}`];
+}
