@@ -320,7 +320,7 @@ export function setupDrawRoutes(app: Express) {
       const today = startOfMinskDay();
 
       const [activeChains, finishedToday, totalFinished, myDocs] = await Promise.all([
-        DrawChain.countDocuments({ status: 'open', hidden: false }),
+        DrawChain.countDocuments({ status: 'open', hidden: false, 'steps.0': { $exists: true } }),
         DrawChain.countDocuments({ status: 'finished', hidden: false, finishedAt: { $gte: today } }),
         DrawChain.countDocuments({ status: 'finished', hidden: false }),
         DrawChain.find(
@@ -367,14 +367,18 @@ export function setupDrawRoutes(app: Express) {
       const lockUntil = new Date(now.getTime() + LOCK_MS);
       const blocked = user?.blockedUsers || [];
 
-      // Освобождаем прошлую бронь этого же игрока, если она висела
-      await DrawChain.updateMany({ 'lock.telegramId': myId }, { $set: { lock: null } });
+      // Освобождаем прошлую бронь этого же игрока и удаляем просроченные пустые черновики (0 шагов)
+      await Promise.all([
+        DrawChain.updateMany({ 'lock.telegramId': myId }, { $set: { lock: null } }),
+        DrawChain.deleteMany({ 'steps.0': { $exists: false }, $or: [{ lock: null }, { 'lock.until': { $lt: now } }] })
+      ]);
 
-      // Ищем открытый комикс, где игрок ещё не участвовал и нет заблокированных
+      // Ищем открытый комикс, где уже есть хотя бы 1 шаг, игрок ещё не участвовал и нет заблокированных
       const candidate = await DrawChain.findOneAndUpdate(
         {
           status: 'open',
           hidden: false,
+          'steps.0': { $exists: true },
           participants: { $nin: [myId, ...blocked] },
           'reports.from': { $ne: myId },
           $or: [{ lock: null }, { 'lock.until': { $lt: now } }]
