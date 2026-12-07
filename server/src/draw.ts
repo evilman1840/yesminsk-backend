@@ -1,5 +1,6 @@
 import { Express, Request, Response } from 'express';
 import { Schema, model } from 'mongoose';
+import sharp from 'sharp';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
 import { User } from './models/User';
 import { avatarFor } from './avatars';
@@ -244,18 +245,38 @@ async function notifyVoteWinner(targetId: number, chainId: string, prompt: strin
 }
 
 export function setupDrawRoutes(app: Express) {
-  // Публичная страница-открытка для Threads (Open Graph превью)
+  // Публичная страница-открытка для Threads (Open Graph превью + весь комикс в стиле «Тёплый зин»)
   app.get('/share/draw/:id', async (req: Request, res: Response) => {
     try {
       const chain = await DrawChain.findOne({ _id: req.params.id, status: 'finished', hidden: false }).lean();
       if (!chain) return res.status(404).send('Комикс не найден');
       const lastText = chain.steps[chain.steps.length - 1]?.text || 'Смешной финал';
       const title = `Было: «${chain.prompt}» → Стало: «${lastText}» 😂`;
-      const desc = 'Сломанный телефон с рисунками в ГУЛЯЙ! · Минск';
-      const base = `${req.protocol}://${req.get('host')}`;
-      const ogImg = `${base}/share/draw/${chain._id}/og.svg`;
+      const desc = 'Сломанный телефон с рисунками от живых людей из Минска · ГУЛЯЙ!';
+      const host = req.get('host') || 'yesminsk-api.onrender.com';
+      const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
+      const base = `${proto}://${host}`;
+      const ogImg = `${base}/share/draw/${chain._id}/og.png`;
       const appUrl = `https://t.me/yesminsk_app_bot/start?startapp=draw`;
 
+      const stepsHtml = (chain.steps || [])
+        .map((s: any, idx: number) => {
+          const role = s.kind === 'draw' ? 'нарисовал(а)' : 'угадал(а) так';
+          const body =
+            s.kind === 'draw' && s.image
+              ? `<div class="pic"><img src="${s.image}" alt="Рисунок ${idx + 1}" /></div>`
+              : `<div class="quote">«${escapeHtml(s.text || '')}»</div>`;
+          return `<div class="step">
+            <div class="who"><b>${escapeHtml(s.firstName || 'Участник')}</b> · ${role}</div>
+            ${body}
+          </div>`;
+        })
+        .join('');
+
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'"
+      );
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.send(`<!DOCTYPE html>
 <html lang="ru">
@@ -267,24 +288,42 @@ export function setupDrawRoutes(app: Express) {
   <meta property="og:title" content="${escapeHtml(title)}" />
   <meta property="og:description" content="${escapeHtml(desc)}" />
   <meta property="og:image" content="${ogImg}" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="${escapeHtml(title)}" />
   <meta name="twitter:description" content="${escapeHtml(desc)}" />
   <meta name="twitter:image" content="${ogImg}" />
   <style>
-    body{margin:0;background:#FAF7F2;color:#2B2623;font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:20px}
-    .box{max-width:420px;width:100%;background:#FFFDF9;border:1px solid #E8DFD5;border-radius:24px;padding:24px;text-align:center}
-    h1{font-size:22px;line-height:1.3;margin:10px 0}
-    p{color:#6B635C;font-size:15px}
-    a{display:inline-block;margin-top:16px;padding:14px 22px;background:#D95C3C;color:#fff;text-decoration:none;border-radius:16px;font-weight:700}
+    *{box-sizing:border-box}
+    body{margin:0;background:#FAF7F2;color:#2B2623;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;padding:18px 14px 40px}
+    .wrap{max-width:440px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+    .hero{background:#2B2623;color:#FAF7F2;border-radius:24px;padding:18px;text-align:center}
+    .tag{font-size:12px;font-weight:800;color:#E2A03F;letter-spacing:.04em}
+    h1{font-family:Georgia,serif;font-size:21px;line-height:1.28;margin:8px 0 6px}
+    .sub{margin:0;font-size:14px;color:rgba(250,247,242,.78)}
+    .step{background:#FFFDF9;border:1px solid #E8DFD5;border-radius:20px;padding:14px}
+    .who{font-size:13px;color:#6B635C;margin-bottom:8px}
+    .who b{color:#2B2623}
+    .pic{border-radius:14px;border:1px solid #E8DFD5;background:#FFFDF9;overflow:hidden;text-align:center}
+    .pic img{width:100%;height:auto;max-height:260px;object-fit:contain;display:block;margin:0 auto}
+    .quote{background:#F4EFEA;border-radius:14px;padding:12px;font-family:Georgia,serif;font-size:18px;font-weight:700;text-align:center}
+    .cta{display:block;text-align:center;margin-top:6px;padding:16px 20px;background:#D95C3C;color:#FFFDF9;text-decoration:none;border-radius:18px;font-weight:700;font-size:16px;box-shadow:0 8px 20px rgba(217,92,60,.28)}
   </style>
 </head>
 <body>
-  <div class="box">
-    <div style="font-size:12px;font-weight:700;color:#D95C3C">ГУЛЯЙ! · МИНСК РИСУЕТ</div>
-    <h1>${escapeHtml(title)}</h1>
-    <p>Нарисовали живые люди из Минска за 25 секунд. Попробуй и ты!</p>
-    <a href="${appUrl}">🎨 Сыграть в ГУЛЯЙ!</a>
+  <div class="wrap">
+    <div class="hero">
+      <div class="tag">ГУЛЯЙ! · МИНСК РИСУЕТ</div>
+      <h1>${escapeHtml(title)}</h1>
+      <p class="sub">Сломанный телефон с рисунками от живых людей из Минска</p>
+    </div>
+    <div class="step">
+      <div class="who">🎲 Исходное задание</div>
+      <div class="quote">«${escapeHtml(chain.prompt)}»</div>
+    </div>
+    ${stepsHtml}
+    <a class="cta" href="${appUrl}">🎨 Нарисовать свой ход в ГУЛЯЙ!</a>
   </div>
 </body>
 </html>`);
@@ -293,22 +332,50 @@ export function setupDrawRoutes(app: Express) {
     }
   });
 
-  // Простая SVG-открытка для превью
-  app.get('/share/draw/:id/og.svg', async (req: Request, res: Response) => {
+  // Настоящая PNG-открытка 1200×630 для превью в Threads / Telegram (через sharp + реальные рисунки!)
+  app.get('/share/draw/:id/og.png', async (req: Request, res: Response) => {
     try {
       const chain = await DrawChain.findOne({ _id: req.params.id, status: 'finished', hidden: false }).lean();
       if (!chain) return res.status(404).send('');
       const lastText = chain.steps[chain.steps.length - 1]?.text || 'Смешной финал';
-      res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
-      res.send(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+
+      const bgSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
         <rect width="1200" height="630" fill="#FAF7F2"/>
-        <rect x="48" y="48" width="1104" height="534" rx="40" fill="#2B2623"/>
-        <text x="100" y="135" fill="#E2A03F" font-family="sans-serif" font-size="30" font-weight="700">ГУЛЯЙ! · СЛОМАННЫЙ ТЕЛЕФОН С РИСУНКАМИ</text>
-        <text x="100" y="255" fill="#FAF7F2" font-family="Georgia, serif" font-size="48" font-weight="700">Было: «${escapeHtml(chain.prompt).slice(0, 38)}»</text>
-        <text x="100" y="365" fill="#E8714F" font-family="Georgia, serif" font-size="52" font-weight="700">Стало: «${escapeHtml(lastText).slice(0, 36)}»</text>
-        <text x="100" y="510" fill="#B2A9A0" font-family="sans-serif" font-size="28">Нарисовано в Минске · t.me/yesminsk_app_bot</text>
+        <rect x="28" y="24" width="1144" height="582" rx="34" fill="#2B2623"/>
+        <text x="68" y="76" fill="#E2A03F" font-family="DejaVu Sans, sans-serif" font-size="24" font-weight="700">ГУЛЯЙ! · МИНСК РИСУЕТ</text>
+        <text x="68" y="128" fill="#FAF7F2" font-family="DejaVu Serif, Georgia, serif" font-size="36" font-weight="700">Было: «${escapeHtml(chain.prompt).slice(0, 34)}»</text>
+        <text x="68" y="176" fill="#E8714F" font-family="DejaVu Serif, Georgia, serif" font-size="38" font-weight="700">Стало: «${escapeHtml(lastText).slice(0, 34)}»</text>
+        <rect x="68" y="208" width="510" height="340" rx="22" fill="#FFFDF9"/>
+        <rect x="622" y="208" width="510" height="340" rx="22" fill="#FFFDF9"/>
+        <text x="68" y="586" fill="#B2A9A0" font-family="DejaVu Sans, sans-serif" font-size="22">Попробуй сам в Telegram: t.me/yesminsk_app_bot</text>
       </svg>`);
-    } catch {
+
+      const drawings = (chain.steps || [])
+        .filter((s: any) => s.kind === 'draw' && typeof s.image === 'string' && s.image.includes(','))
+        .slice(0, 2);
+
+      const composites: sharp.OverlayOptions[] = [];
+      for (let i = 0; i < drawings.length; i++) {
+        try {
+          const b64 = (drawings[i].image || '').split(',')[1];
+          if (!b64) continue;
+          const buf = Buffer.from(b64, 'base64');
+          const resized = await sharp(buf)
+            .resize(486, 316, { fit: 'contain', background: { r: 255, g: 253, b: 249, alpha: 1 } })
+            .png()
+            .toBuffer();
+          composites.push({ input: resized, left: i === 0 ? 80 : 634, top: 220 });
+        } catch {
+          /* пропускаем битую картинку */
+        }
+      }
+
+      const png = await sharp(bgSvg).composite(composites).png({ compressionLevel: 8 }).toBuffer();
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.send(png);
+    } catch (err) {
+      console.error('draw og.png error:', err);
       res.status(404).send('');
     }
   });
