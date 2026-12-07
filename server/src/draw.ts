@@ -6,7 +6,7 @@ import { User } from './models/User';
 import { avatarFor } from './avatars';
 import { checkStopWords } from './stopWords';
 import { sendWithButtons } from './wishes';
-import { escapeHtml } from './utils/telegramNotify';
+import { escapeHtml, markCanMessage, markCannotMessage } from './utils/telegramNotify';
 
 /**
  * Игра «Нарисуй!» (сломанный телефон с рисунками).
@@ -81,6 +81,7 @@ interface DrawStepDoc {
 interface DrawChainDoc {
   status: 'open' | 'finished';
   maxSteps: number;
+  stepsCount: number;
   prompt: string;
   steps: DrawStepDoc[];
   participants: number[];
@@ -118,6 +119,7 @@ const DrawChain = model<DrawChainDoc>(
     {
       status: { type: String, enum: ['open', 'finished'], default: 'open', index: true },
       maxSteps: { type: Number, default: MAX_STEPS },
+      stepsCount: { type: Number, default: 0, index: true },
       prompt: { type: String, required: true },
       steps: { type: [DrawStepSchema], default: [] },
       participants: { type: [Number], default: [], index: true },
@@ -244,6 +246,42 @@ async function notifyVoteWinner(targetId: number, chainId: string, prompt: strin
   }
 }
 
+async function buildComicOgPng(chain: any): Promise<Buffer> {
+  const lastText = chain.steps?.[chain.steps.length - 1]?.text || 'Смешной финал';
+  const bgSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+    <rect width="1200" height="630" fill="#FAF7F2"/>
+    <rect x="28" y="24" width="1144" height="582" rx="34" fill="#2B2623"/>
+    <text x="68" y="76" fill="#E2A03F" font-family="DejaVu Sans, sans-serif" font-size="24" font-weight="700">ГУЛЯЙ! · МИНСК РИСУЕТ</text>
+    <text x="68" y="128" fill="#FAF7F2" font-family="DejaVu Serif, Georgia, serif" font-size="36" font-weight="700">Было: «${escapeHtml(chain.prompt).slice(0, 34)}»</text>
+    <text x="68" y="176" fill="#E8714F" font-family="DejaVu Serif, Georgia, serif" font-size="38" font-weight="700">Стало: «${escapeHtml(lastText).slice(0, 34)}»</text>
+    <rect x="68" y="208" width="510" height="340" rx="22" fill="#FFFDF9"/>
+    <rect x="622" y="208" width="510" height="340" rx="22" fill="#FFFDF9"/>
+    <text x="68" y="586" fill="#B2A9A0" font-family="DejaVu Sans, sans-serif" font-size="22">Попробуй сам в Telegram: t.me/yesminsk_app_bot</text>
+  </svg>`);
+
+  const drawings = (chain.steps || [])
+    .filter((s: any) => s.kind === 'draw' && typeof s.image === 'string' && s.image.includes(','))
+    .slice(0, 2);
+
+  const composites: sharp.OverlayOptions[] = [];
+  for (let i = 0; i < drawings.length; i++) {
+    try {
+      const b64 = (drawings[i].image || '').split(',')[1];
+      if (!b64) continue;
+      const buf = Buffer.from(b64, 'base64');
+      const resized = await sharp(buf)
+        .resize(486, 316, { fit: 'contain', background: { r: 255, g: 253, b: 249, alpha: 1 } })
+        .png()
+        .toBuffer();
+      composites.push({ input: resized, left: i === 0 ? 80 : 634, top: 220 });
+    } catch {
+      /* пропускаем битую картинку */
+    }
+  }
+
+  return sharp(bgSvg).composite(composites).png({ compressionLevel: 8 }).toBuffer();
+}
+
 export function setupDrawRoutes(app: Express) {
   // Публичная страница-открытка для Threads (Open Graph превью + весь комикс в стиле «Тёплый зин»)
   app.get('/share/draw/:id', async (req: Request, res: Response) => {
@@ -337,46 +375,58 @@ export function setupDrawRoutes(app: Express) {
     try {
       const chain = await DrawChain.findOne({ _id: req.params.id, status: 'finished', hidden: false }).lean();
       if (!chain) return res.status(404).send('');
-      const lastText = chain.steps[chain.steps.length - 1]?.text || 'Смешной финал';
-
-      const bgSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
-        <rect width="1200" height="630" fill="#FAF7F2"/>
-        <rect x="28" y="24" width="1144" height="582" rx="34" fill="#2B2623"/>
-        <text x="68" y="76" fill="#E2A03F" font-family="DejaVu Sans, sans-serif" font-size="24" font-weight="700">ГУЛЯЙ! · МИНСК РИСУЕТ</text>
-        <text x="68" y="128" fill="#FAF7F2" font-family="DejaVu Serif, Georgia, serif" font-size="36" font-weight="700">Было: «${escapeHtml(chain.prompt).slice(0, 34)}»</text>
-        <text x="68" y="176" fill="#E8714F" font-family="DejaVu Serif, Georgia, serif" font-size="38" font-weight="700">Стало: «${escapeHtml(lastText).slice(0, 34)}»</text>
-        <rect x="68" y="208" width="510" height="340" rx="22" fill="#FFFDF9"/>
-        <rect x="622" y="208" width="510" height="340" rx="22" fill="#FFFDF9"/>
-        <text x="68" y="586" fill="#B2A9A0" font-family="DejaVu Sans, sans-serif" font-size="22">Попробуй сам в Telegram: t.me/yesminsk_app_bot</text>
-      </svg>`);
-
-      const drawings = (chain.steps || [])
-        .filter((s: any) => s.kind === 'draw' && typeof s.image === 'string' && s.image.includes(','))
-        .slice(0, 2);
-
-      const composites: sharp.OverlayOptions[] = [];
-      for (let i = 0; i < drawings.length; i++) {
-        try {
-          const b64 = (drawings[i].image || '').split(',')[1];
-          if (!b64) continue;
-          const buf = Buffer.from(b64, 'base64');
-          const resized = await sharp(buf)
-            .resize(486, 316, { fit: 'contain', background: { r: 255, g: 253, b: 249, alpha: 1 } })
-            .png()
-            .toBuffer();
-          composites.push({ input: resized, left: i === 0 ? 80 : 634, top: 220 });
-        } catch {
-          /* пропускаем битую картинку */
-        }
-      }
-
-      const png = await sharp(bgSvg).composite(composites).png({ compressionLevel: 8 }).toBuffer();
+      const png = await buildComicOgPng(chain);
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.send(png);
     } catch (err) {
       console.error('draw og.png error:', err);
       res.status(404).send('');
+    }
+  });
+
+  // Прислать готовую PNG-открытку комикса прямо в чат с ботом (100% работает на iPhone и Android)
+  app.post('/api/draw/:id/send-card', telegramAuthMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      const botToken = process.env.TELEGRAM_BOT_TOKEN;
+      if (!botToken) return res.status(503).json({ error: 'Бот временно недоступен' });
+
+      const chain = await DrawChain.findOne({ _id: req.params.id, status: 'finished', hidden: false }).lean();
+      if (!chain) return res.status(404).json({ error: 'Комикс не найден' });
+      if (!(chain.participants || []).includes(myId)) {
+        return res.status(403).json({ error: 'Этот комикс доступен только его участникам' });
+      }
+
+      const png = await buildComicOgPng(chain);
+      const lastText = chain.steps?.[chain.steps.length - 1]?.text || 'Смешной финал';
+      const caption =
+        `🎨 <b>Открытка из «Нарисуй!» готова!</b>\n\n` +
+        `Было: «${escapeHtml(chain.prompt)}» → Стало: «${escapeHtml(lastText)}» 😂\n\n` +
+        `Сохрани фото и делись в Threads или с друзьями!`;
+
+      const form = new FormData();
+      form.append('chat_id', String(myId));
+      form.append('caption', caption);
+      form.append('parse_mode', 'HTML');
+      form.append('photo', new Blob([new Uint8Array(png)], { type: 'image/png' }), `gulyai-comic-${String(chain._id).slice(-5)}.png`);
+
+      const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+        method: 'POST',
+        body: form
+      });
+      const tgJson: any = await tgRes.json().catch(() => ({}));
+      if (!tgRes.ok || !tgJson?.ok) {
+        if (tgRes.status === 403) markCannotMessage(myId);
+        return res.status(400).json({
+          error: 'Открой чат с @yesminsk_app_bot и нажми «Старт», чтобы бот мог прислать тебе картинку'
+        });
+      }
+      markCanMessage(myId);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('draw send-card error:', err);
+      res.status(500).json({ error: 'Не получилось прислать открытку' });
     }
   });
 
@@ -465,7 +515,7 @@ export function setupDrawRoutes(app: Express) {
           $or: [{ lock: null }, { 'lock.until': { $lt: now } }]
         },
         { $set: { lock: { telegramId: myId, until: lockUntil } } },
-        { sort: { 'steps.length': -1, updatedAt: 1 }, new: true }
+        { sort: { stepsCount: -1, updatedAt: 1 }, new: true }
       ).lean();
 
       if (candidate) {
@@ -598,6 +648,7 @@ export function setupDrawRoutes(app: Express) {
         createdAt: new Date()
       });
       chain.participants.push(myId);
+      chain.stepsCount = chain.steps.length;
       chain.lock = null;
 
       let finished = false;
