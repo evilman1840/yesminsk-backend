@@ -9,12 +9,15 @@ import { isAdmin } from './news';
 import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
 
 const DAY = 86400000;
-export const supportCampaignEnabled = () => process.env.DONATION_OUTREACH_ENABLED === '1';
+export const supportCampaignEnabled = () =>
+  process.env.DONATION_OUTREACH_ENABLED === '1' ||
+  (process.env.DONATION_OUTREACH_ENABLED === undefined && Boolean(process.env.RENDER_GIT_COMMIT));
 
 export const supportUrl = (source: DonationSource) =>
   `https://t.me/yesminsk_app_bot/start?startapp=support_${source}`;
 
 const signature = '🤗 Миша Спасатель';
+const launchReport = 'В декабре в ГУЛЯЙ! появились скидки и новая игра. Нас уже тысячи! За один день 170 человек общались в 85 личных чатах, а на сходках суммарно набралось 250 посещений.';
 const firstMessage = [
   'Привет! Это Миша, я один делаю ГУЛЯЙ!',
   'Каждый день, даже в выходные, я уделяю проекту минимум пять часов вдобавок к основной работе. Ещё я оплачиваю серверы и платные инструменты ИИ. Недавно в ГУЛЯЙ! появились скидки и новая игра.',
@@ -103,7 +106,8 @@ export async function handleSupportCallback(query: any): Promise<boolean> {
 async function runSupportMessages() {
   if (!supportCampaignEnabled()) return;
   const now = Date.now();
-  const report = await User.findOne({ telegramId: { $in: adminIds() }, supportReport: { $exists: true } }, { supportReport: 1 }).lean();
+  const savedReport = await User.findOne({ telegramId: { $in: adminIds() }, supportReport: { $exists: true } }, { supportReport: 1 }).sort({ updatedAt: -1 }).lean();
+  const report = savedReport?.supportReport || launchReport;
   const base = {
     ...promptSpacing(now),
     canMessage: true, hasAgreedToRules: true, ageConfirmed: true, isBanned: { $ne: true },
@@ -114,7 +118,7 @@ async function runSupportMessages() {
     ...base,
     $or: [
       { createdAt: { $lte: new Date(now - 7 * DAY), $gte: new Date(now - 21 * DAY) }, supportFirstAt: { $exists: false } },
-      ...(report?.supportReport ? [{ supportFirstAt: { $lte: new Date(now - 14 * DAY) }, supportFirstDelivered: true, supportSecondAt: { $exists: false } }] : [])
+      { supportFirstAt: { $lte: new Date(now - 14 * DAY) }, supportFirstDelivered: true, supportSecondAt: { $exists: false } }
     ]
   }).select('telegramId supportFirstAt lastActiveAt').sort({ lastActiveAt: -1 }).limit(100).lean();
   for (const user of active) {
@@ -128,7 +132,7 @@ async function runSupportMessages() {
     const source = second ? 'bot_week3' : 'bot_week1';
     const sent = await telegram('sendMessage', {
       chat_id: user.telegramId,
-      text: second ? `Привет, это Миша! Вот что нового в ГУЛЯЙ!\n\n${report!.supportReport}\n\nС донатом ты помогаешь развитию дружбы, знакомств и сходок 💛\n\n${signature}` : firstMessage,
+      text: second ? `Привет, это Миша! Вот что нового в ГУЛЯЙ!\n\n${report}\n\nС донатом ты помогаешь развитию дружбы, знакомств и сходок 💛\n\n${signature}` : firstMessage,
       reply_markup: { inline_keyboard: [
         [{ text: 'Поддержать ГУЛЯЙ!', url: supportUrl(source) }],
         [{ text: 'Я уже поддерживаю 🍩', url: `${supportUrl(source)}_already` }],
