@@ -1,4 +1,4 @@
-import { AnalyticsProperties, CHAT_DONATE_KINDS, CHAT_DONATE_VARIANTS, ClientAnalyticsEvent, CLIENT_EVENTS, DONATION_METHODS, ELEMENTS, PARTNER_IDS, PARTNER_LINK_KINDS, SCREENS, UUID, NOTICE_KINDS } from './contract';
+import { AnalyticsProperties, CHAT_DONATE_KINDS, CHAT_DONATE_VARIANTS, ClientAnalyticsEvent, CLIENT_EVENTS, DONATION_METHODS, DONATION_SOURCES, ELEMENTS, PARTNER_IDS, PARTNER_LINK_KINDS, SCREENS, UUID, NOTICE_KINDS } from './contract';
 import { LEGAL_VERSION } from '../legalVersion';
 export function analyticsAllowed(configured: boolean, user: { hasAgreedToRules?: boolean; legalVersion?: string; isBanned?: boolean } | null, excluded: boolean): boolean {
   return Boolean(configured && !excluded && user?.hasAgreedToRules && !user.isBanned && user.legalVersion === LEGAL_VERSION);
@@ -22,6 +22,8 @@ export function cleanProperties(value: unknown, event?: string): AnalyticsProper
   if (NOTICE_KINDS.includes(raw.notice_kind as any)) output.notice_kind = raw.notice_kind as any;
   if (raw.notice_placement === 'bottom' || raw.notice_placement === 'help') output.notice_placement = raw.notice_placement;
   if (raw.entry_point === 'bottom_notice') output.entry_point = raw.entry_point;
+  const source = DONATION_SOURCES.find(source => source === raw.donation_source);
+  if (source) output.donation_source = source;
   const method = DONATION_METHODS.find(method => method === raw.donation_method);
   if (method) output.donation_method = method;
   const cdVariant = CHAT_DONATE_VARIANTS.find(v => v === raw.chat_donate_variant);

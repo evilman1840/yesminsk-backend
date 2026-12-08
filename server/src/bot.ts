@@ -1,3 +1,5 @@
+import { captureAnalytics } from './analytics';
+import { handleSupportCallback, handleSupportMessage } from './donationSupport';
 import crypto from 'crypto';
 import { handleGameCallback } from './games';
 import { handleTemplatesCommand, handleTemplatesCallback } from './eventTemplates';
@@ -73,7 +75,7 @@ export function setupTelegramBot(app: Express) {
     if (req.body?.callback_query) {
       const q = req.body.callback_query;
       if (q.from?.is_bot === true) return;
-      (async () => (await handleBuddyCallback(q)) || (await handleRecruitCallback(q)) || (await handleHostFollowCallback(q)) || (await handleSmartGatherCallback(q)) || (await handleWeeklySeriesCallback(q)) || (await handleFeedbackCallback(q)) || (await handleCsvCallback(q)) || (await handleTemplatesCallback(q)) || (await handleWishCallback(q)) || (await handleNudgeCallback(q)) || (await handleProposalCallback(q)) || (await handleSuggestionCallback(q)) || (await handleThreadsCallback(q)) || (await handleAfishaCallback(q)) || (await handlePhotoModerationCallback(q, banUser)) || (await handlePlaceCallback(q)) || (await handleHiddenCallback(q)) || (await handleModerationCallback(q)) || (await handleGameCallback(q)))().catch((err) =>
+      (async () => (await handleSupportCallback(q)) || (await handleBuddyCallback(q)) || (await handleRecruitCallback(q)) || (await handleHostFollowCallback(q)) || (await handleSmartGatherCallback(q)) || (await handleWeeklySeriesCallback(q)) || (await handleFeedbackCallback(q)) || (await handleCsvCallback(q)) || (await handleTemplatesCallback(q)) || (await handleWishCallback(q)) || (await handleNudgeCallback(q)) || (await handleProposalCallback(q)) || (await handleSuggestionCallback(q)) || (await handleThreadsCallback(q)) || (await handleAfishaCallback(q)) || (await handlePhotoModerationCallback(q, banUser)) || (await handlePlaceCallback(q)) || (await handleHiddenCallback(q)) || (await handleModerationCallback(q)) || (await handleGameCallback(q)))().catch((err) =>
         console.warn('⚠️ Ошибка обработки кнопки:', err?.message || err)
       );
       return;
@@ -105,6 +107,7 @@ export function setupTelegramBot(app: Express) {
 async function handleMessage(message: any, chatId: number) {
   // Человек написал боту (в том числе «Старт») — теперь бот может ему писать
   markCanMessage(chatId);
+  if (await handleSupportMessage(message)) return;
   // Ответ на «Предложить своё время» — раньше остальных текстов: человек только что нажал кнопку
   if (await handleOwnTimeReply(message)) return;
   // Пара слов организатору после «Как прошло?»
@@ -188,18 +191,19 @@ async function answerPreCheckout(queryId: string) {
 
 async function handleDonation(chatId: number, telegramId: number, payment: any) {
   try {
-    await Donation.updateOne(
+    const paymentRecord = await Donation.updateOne(
       { chargeId: payment.telegram_payment_charge_id },
       { $setOnInsert: { telegramId, stars: payment.total_amount, chargeId: payment.telegram_payment_charge_id } },
       { upsert: true }
     );
     console.log(`💛 Донат: ${payment.total_amount} ⭐ от ${telegramId}`);
-    // Звёзды — настоящий донат, поэтому отметку «🥧 Кормлю ГУЛЯЙ-Печку» ставим сами
-    if (telegramId) await User.updateOne({ telegramId }, { $set: { isSupporter: true } });
+    if (paymentRecord.upsertedCount && telegramId) captureAnalytics(telegramId, 'gulyai_donation_stars_paid', { donation_method: 'stars' });
+    // Факт поддержки сохраняем отдельно от добровольного значка.
+    if (telegramId) await User.updateOne({ telegramId }, { $set: { supportOptedOut: true } });
   } catch (err: any) {
     console.warn('⚠️ Не удалось сохранить донат:', err?.message || err);
   }
-  sendTelegramMessage(chatId, `💛 <b>Спасибо за поддержку!</b>\n\nТвои ${payment.total_amount} ⭐ помогают «ГУЛЯЙ!» оставаться бесплатным и становиться лучше.\n\nВ профиле теперь горит отметка «🍩 Кормлю ГУЛЯЙ-Печку».`);
+  sendTelegramMessage(chatId, `💛 <b>Спасибо за поддержку!</b>\n\nТвои ${payment.total_amount} ⭐ помогают «ГУЛЯЙ!» развивать дружбу, знакомства и сходки.`, 'Забрать пончик 🍩', '?support=bot_menu_already');
 }
 
 // Ответ на ссылку-приглашение: карточка сходки и кнопка, открывающая её в приложении
@@ -230,7 +234,7 @@ async function registerBotCommands(botToken: string) {
       body: JSON.stringify(body)
     }).catch(() => {});
 
-  await call({ commands: [{ command: 'start', description: 'Открыть «ГУЛЯЙ!»' }] });
+  await call({ commands: [{ command: 'start', description: 'Открыть «ГУЛЯЙ!»' }, { command: 'support', description: 'Поддержать ГУЛЯЙ! 🍩' }] });
 
   const adminCommands = [
     { command: 'stats', description: 'Статистика приложения' },
@@ -249,6 +253,7 @@ async function registerBotCommands(botToken: string) {
     { command: 'placelink', description: 'Ссылка на Яндекс Карты: /placelink номер ссылка' },
     { command: 'cancel', description: 'Отменить добавление места' },
     { command: 'news', description: 'Опубликовать новость: /news текст' },
+    { command: 'supportreport', description: 'Обновить текст второго письма о поддержке' },
     { command: 'fund', description: 'Донаты: /fund всего котёл люди' },
     { command: 'goal', description: 'Цель месяца: /goal 500' },
     { command: 'pechka', description: 'Отметка 🍩 вручную: /pechka @ник' },

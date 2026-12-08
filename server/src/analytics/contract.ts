@@ -3,6 +3,8 @@ export const SCREENS = ['map','people','meetups','places','news','games','profil
 export type AnalyticsScreen = typeof SCREENS[number];
 export const NOTICE_KINDS = ['bot','username','meetup','create','wish','poll','author','serial','buddy','profile','pin','nearby','safety'] as const;
 export type AnalyticsNotice = typeof NOTICE_KINDS[number];
+export const DONATION_SOURCES = ["map", "profile", "menu", "news", "badges", "poll", "direct_chat", "meetup_chat", "bot_menu", "bot_week1", "bot_week3", "meetup_feedback", "host_summary", "channel_report"] as const;
+export type DonationSource = typeof DONATION_SOURCES[number];
 export const DONATION_METHODS = ['card','erip','phone','stars'] as const;
 export type AnalyticsDonationMethod = typeof DONATION_METHODS[number];
 export const CHAT_DONATE_VARIANTS = ['inline_sheet','docked_sheet'] as const;
@@ -44,6 +46,7 @@ export const CLIENT_EVENTS = [
   'gulyai_screen_viewed','gulyai_screen_active','gulyai_element_seen','gulyai_element_clicked',
   'gulyai_person_opened','gulyai_meetup_opened','gulyai_place_opened','gulyai_filters_opened','gulyai_filters_applied',
   'gulyai_questionnaire_started','gulyai_profile_invite_shown','gulyai_profile_invite_later','gulyai_profile_invite_continue',
+  'gulyai_donation_feedback_opened','gulyai_donation_feedback_sent','gulyai_donation_badge_claimed',
   'gulyai_donation_opened','gulyai_donation_checkout','gulyai_chat_opened',
   'gulyai_donation_methods_opened','gulyai_donation_details_clicked','gulyai_donation_self_reported',
   'gulyai_map_live_status_clicked',
@@ -53,6 +56,7 @@ export const CLIENT_EVENTS = [
   'gulyai_partner_opened','gulyai_partner_coupon_opened','gulyai_partner_link_clicked'
 ] as const;
 export const SERVER_EVENTS = [
+  'gulyai_donation_message_sent','gulyai_donation_stars_paid','gulyai_donation_opted_out',
   'gulyai_profile_saved','gulyai_questionnaire_saved','gulyai_questionnaire_completed',
   'gulyai_meetup_created','gulyai_meetup_signup_saved','gulyai_meetup_joined','gulyai_meetup_join_requested','gulyai_wave_sent','gulyai_connection_created',
   'gulyai_place_saved','gulyai_meetup_form_opened','gulyai_meetup_form_template','gulyai_meetup_form_published','gulyai_meetup_form_closed','gulyai_meetup_form_error',
@@ -74,6 +78,7 @@ export interface AnalyticsProperties {
   notice_kind?: AnalyticsNotice;
   notice_placement?: 'bottom' | 'help';
   entry_point?: 'bottom_notice';
+  donation_source?: DonationSource;
   donation_method?: AnalyticsDonationMethod;
   chat_donate_variant?: AnalyticsChatDonateVariant;
   chat_donate_kind?: AnalyticsChatDonateKind;

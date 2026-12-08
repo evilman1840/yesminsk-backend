@@ -27,7 +27,8 @@ export async function sendTelegramMessage(
   chatId: number,
   html: string,
   buttonText = 'Открыть «ГУЛЯЙ!»',
-  appPath = ''
+  appPath = '',
+  extraButton?: { text: string; url: string }
 ): Promise<boolean> {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
   if (!botToken || !chatId) return false;
@@ -43,7 +44,7 @@ export async function sendTelegramMessage(
   // Кнопка, открывающая мини-приложение прямо из уведомления
   if (miniAppUrl) {
     body.reply_markup = {
-      inline_keyboard: [[{ text: buttonText, web_app: { url: `${miniAppUrl.replace(/\/+$/, '')}/${appPath}` } }]]
+      inline_keyboard: [[{ text: buttonText, web_app: { url: `${miniAppUrl.replace(/\/+$/, '')}/${appPath}` } }], ...(extraButton ? [[extraButton]] : [])]
     };
   }
 

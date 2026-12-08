@@ -60,6 +60,12 @@ export interface IUser extends Document {
   isSupporter?: boolean;   // «🥧 Кормлю ГУЛЯЙ-Печку» — сам отметил после доната (на честном слове)
   thanksOk?: boolean;      // разрешил сказать спасибо по имени (список /thanks)
   thanksAt?: Date;
+  supportLastPromptAt?: Date;
+  supportOptedOut?: boolean;
+  supportFirstAt?: Date;
+  supportFirstDelivered?: boolean;
+  supportSecondAt?: Date;
+  supportReport?: string;
   ventUntil?: Date;        // «🫂 Хочется поныть» — до этого времени (видят только эмпаты)
   lastDigestAt?: Date;
   locationExact?: {
@@ -166,6 +172,12 @@ const UserSchema = new Schema<IUser>(
     isSupporter: { type: Boolean },
     thanksOk: { type: Boolean },
     thanksAt: { type: Date },
+    supportLastPromptAt: Date,
+    supportOptedOut: Boolean,
+    supportFirstAt: Date,
+    supportFirstDelivered: Boolean,
+    supportSecondAt: Date,
+    supportReport: String,
     ventUntil: { type: Date },
     lastDigestAt: { type: Date },
     locationExact: {

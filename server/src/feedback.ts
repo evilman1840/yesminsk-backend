@@ -1,3 +1,4 @@
+import { reserveSupportPrompt, supportUrl } from './donationSupport';
 import mongoose from 'mongoose';
 import { Event, IEvent, participantPending } from './models/Event';
 import { User } from './models/User';
@@ -37,7 +38,7 @@ async function callBot(method: string, body: any) {
   return res.json().catch(() => ({}));
 }
 
-const say = (chatId: number, html: string, keyboard?: ({ text: string; callback_data: string } | { text: string; web_app: { url: string } })[][]) =>
+const say = (chatId: number, html: string, keyboard?: ({ text: string; callback_data: string } | { text: string; web_app: { url: string } } | { text: string; url: string })[][]) =>
   callBot('sendMessage', {
     chat_id: chatId,
     text: html,
@@ -123,7 +124,8 @@ async function sendSummary(event: IEvent) {
     );
   }
   lines.push('', 'Спасибо, что собираешь людей! Соберёшь ещё одну? 🙌');
-  await sendTelegramMessage(event.creator.telegramId, lines.join('\n'), 'Создать сходку', '?tab=events');
+  await sendTelegramMessage(event.creator.telegramId, lines.join('\n'), 'Создать сходку', '?tab=events',
+    await reserveSupportPrompt(event.creator.telegramId) ? { text: 'Поддержать ГУЛЯЙ! 🍩', url: supportUrl('host_summary') } : undefined);
 }
 
 async function runFeedback() {
@@ -208,12 +210,15 @@ export async function handleFeedbackCallback(query: any): Promise<boolean> {
     const lines = [isHost ? 'Спасибо! 🙌 Когда участники оценят сходку, пришлю тебе сводку.' : 'Спасибо! ✍️ Если хочешь, напиши пару слов о сходке, передам организатору.'];
     if (others > 0) lines.push('', `🤝 Хочешь общаться с участниками дальше? Бот передаст им 👋 от тебя. Кто ответит тем же, окажется у тебя «На связи».`);
 
-    const rows: ({ text: string; callback_data: string } | { text: string; web_app: { url: string } })[][] = [];
+    const rows: ({ text: string; callback_data: string } | { text: string; web_app: { url: string } } | { text: string; url: string })[][] = [];
     if (others > 0) {
       rows.push([
         { text: '👋 Да, передай привет', callback_data: `fbc:${eventId}:yes` },
         { text: 'Не сейчас', callback_data: `fbc:${eventId}:no` }
       ]);
+    }
+    if (!existing && !isHost && score === 3 && await reserveSupportPrompt(fromId)) {
+      rows.push([{ text: 'Поддержать ГУЛЯЙ! 🍩', url: supportUrl('meetup_feedback') }]);
     }
     // Если участнику понравилось («😍 Отлично») — сразу предлагаем подписаться на будущие встречи этого автора
     if (!isHost && score === 3 && event.creator?.telegramId > 0) {

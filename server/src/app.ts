@@ -1,3 +1,4 @@
+import { setupDonationSupportRoutes, startDonationSupportLoop } from './donationSupport';
 import { setupEventLikeRoutes } from './eventLikes';
 import { setupAnalyticsRoutes, analyticsConfigured, analyticsAvailableFor, invalidateAnalyticsUser, captureAnalytics } from './analytics';
 import { questionnaireCount } from './profile/questionnaire';
@@ -2507,6 +2508,7 @@ setupAnalyticsRoutes(app);
 // Новости проекта
 setupNewsRoutes(app);
 setupFundRoutes(app);
+setupDonationSupportRoutes(app);
 setupHostRoutes(app);
 setupPollRoutes(app);
 setupSerialRoutes(app);
@@ -2564,6 +2566,7 @@ app.listen(PORT, () => {
   startWaveDigestLoop();
   startQuietSortLoop();
   startFeedbackLoop();
+  startDonationSupportLoop();
   startWishLoop();
   ensureHostStats();
   startBuddyLoop();
