@@ -11,7 +11,7 @@ export const CHAT_DONATE_VARIANTS = ['inline_sheet','docked_sheet'] as const;
 export type AnalyticsChatDonateVariant = typeof CHAT_DONATE_VARIANTS[number];
 export const CHAT_DONATE_KINDS = ['direct','meetup'] as const;
 export type AnalyticsChatDonateKind = typeof CHAT_DONATE_KINDS[number];
-export const PARTNER_IDS = ['balkon','park067','remarka','tori'] as const;
+export const PARTNER_IDS = ['balkon','park067','remarka','tori','embassy','starball'] as const;
 export type AnalyticsPartnerId = typeof PARTNER_IDS[number];
 export const PARTNER_LINK_KINDS = ['map','instagram','threads'] as const;
 export type AnalyticsPartnerLinkKind = typeof PARTNER_LINK_KINDS[number];
@@ -90,7 +90,7 @@ export interface ClientAnalyticsEvent { id: string; event: ClientEventName; sess
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export const SCREEN_LABELS: Record<AnalyticsScreen,string> = {map:'Карта',people:'Люди',meetups:'Сходки',places:'Места',news:'Новости',games:'Игры',profile:'Я',registration:'Регистрация'};
-export const PARTNER_LABELS: Record<AnalyticsPartnerId,string> = {balkon:'Кофейня Балкон',park067:'Парк 0,67',remarka:'Кофейня Remarka',tori:'ТОРИ Фалафель бар'};
+export const PARTNER_LABELS: Record<AnalyticsPartnerId,string> = {balkon:'Кофейня Балкон',park067:'Парк 0,67',remarka:'Кофейня Remarka',tori:'ТОРИ Фалафель бар',embassy:'Coffee Embassy Захарова',starball:'Бильярд Star Ball'};
 export const ELEMENT_LABELS: Record<AnalyticsElement,string> = {
  ...NAVIGATION_LABELS,
  nav_map:'Вкладка Карта',nav_people:'Вкладка Люди',nav_meetups:'Вкладка Сходки',nav_places:'Вкладка Места',nav_news:'Вкладка Новости',nav_games:'Вкладка Игры',nav_profile:'Вкладка Я',
