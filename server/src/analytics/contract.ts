@@ -13,7 +13,7 @@ export const CHAT_DONATE_KINDS = ['direct','meetup'] as const;
 export type AnalyticsChatDonateKind = typeof CHAT_DONATE_KINDS[number];
 export const PARTNER_IDS = ['balkon','park067','remarka','tori','embassy','starball'] as const;
 export type AnalyticsPartnerId = typeof PARTNER_IDS[number];
-export const PARTNER_LINK_KINDS = ['map','instagram','threads'] as const;
+export const PARTNER_LINK_KINDS = ['map','instagram','threads','website'] as const;
 export type AnalyticsPartnerLinkKind = typeof PARTNER_LINK_KINDS[number];
 export const NAVIGATION_LABELS = {
   nav_menu: 'Меню и уведомления',
