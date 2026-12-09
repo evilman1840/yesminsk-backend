@@ -26,42 +26,109 @@ const MAX_IMAGE_LEN = 160_000; // ~120 KB base64
 const ALLOWED_REACTIONS = new Set(['😂', '🔥', '❤️']);
 
 const DRAW_PROMPTS: string[] = [
+  // Еда, кухня и Комаровка
   'Зубр пьёт кофе',
   'Драник со сметаной',
-  'Трактор на Немиге',
   'Бульба в короне',
-  'Аист несёт пиццу',
+  'Холодник в жару',
+  'Шкварка на вилке',
+  'Мешок бульбы в багажнике',
+  'Закатка огурцов на зиму',
+  'Бабушка кормит борщом',
+  'Шаурма на Комаровке',
+  'Берёзовый сок в банке',
+  'Клюква в сахаре',
+  'Сало с чесноком',
+  'Сырок в холодильнике',
+  'Пирожок с картошкой',
+  'Сырники на завтрак',
+  'Арбуз на Комаровке',
+  'Бабушка с пакетом',
+  'Пакет с пакетами',
+  'Кот украл колбасу',
+  'Пёс украл сосиску',
+  'Тёплый батон из магазина',
+  'Чай с лимоном и мёдом',
+  'Кофе на вынос',
+  'Очередь за кофе',
+
+  // Минск, транспорт и города Беларуси
+  'Трактор на Немиге',
+  'Библиотека-алмаз',
+  'Рыбак на Минском море',
+  'Утка на Свислочи',
+  'Троллейбус потерял рога',
+  'Бегу за синим автобусом',
+  'Сломался эскалатор в метро',
+  'Уснул в метро до конечной',
   'Опоздал на метро',
+  'Опаздываю на электричку',
+  'Пробка на МКАДе',
+  'Заблудился в Минск-Мире',
+  'Вечер на Зыбицкой',
   'Кот на Комаровке',
   'Собака ждёт трамвай',
-  'Забыл зонт под дождём',
-  'Белка украла булку',
-  'Утка на Свислочи',
-  'Голубь важнее всех',
-  'Кот греется на батарее',
-  'Шаурма на Комаровке',
-  'Снеговик в декабре',
-  'Бабушка с пакетом',
-  'Проспал будильник',
-  'Очередь за кофе',
-  'Рыбак на Минском море',
-  'Кот в коробке',
-  'Грибник в лесу',
+  'Чайка на Цнянке',
+  'Фонтан в парке Горького',
+  'Белка в парке Челюскинцев',
   'Велосипед в парке',
-  'Чай с лимоном',
-  'Уснул в метро',
-  'Ёжик с яблоком',
-  'Пёс украл сосиску',
-  'Василёк в поле',
+  'Палатка на Браславах',
+  'Нарочь и комары',
+  'Замок в Мире',
+  'Вокзал и чемодан',
+  'Маршрутка без мест',
+
+  // Природа, дача и родные зверюшки
+  'Аист несёт пиццу',
+  'Аист на крыше дома',
+  'Зубр переходит дорогу',
+  'Копаем картошку в сентябре',
+  'Дачник с рассадой в автобусе',
+  'Комары на шашлыках',
   'Костёр на шашлыках',
-  'Кот смотрит в окно',
-  'Сырники на завтрак',
-  'Библиотека-алмаз',
-  'Пингвин на санках',
-  'Очередь на кассе',
-  'Пёс в шарфике',
+  'Грибник нашёл боровик',
+  'Лисички в корзинке',
+  'Ёжик с яблоком',
+  'Ёжик в тумане',
+  'Бобёр строит плотину',
+  'Василёк в поле',
+  'Белка украла булку',
+  'Голубь важнее всех',
+  'Голубь идёт пешком',
   'Утка с утятами',
-  'Кофе на вынос'
+  'Сосед косит газон в 7 утра',
+  'Кот на заборе на даче',
+  'Лягушка на кувшинке',
+
+  // Житейский белорусский юмор
+  'Выключили горячую воду летом',
+  'Тазик с кипятком в ванной',
+  'Включили отопление в октябре',
+  'Кот греется на батарее',
+  'Помыл машину и пошёл дождь',
+  'Ветер сломал зонтик',
+  'Забыл зонт под дождём',
+  'Вышел в куртке, а на улице жара',
+  'Снеговик растаял в декабре',
+  'Гололёд у подъезда',
+  'Ищу парковку во дворе',
+  'Забыл пакет и купил новый',
+  'Очередь на кассе',
+  'Проспал будильник в понедельник',
+  'Сбежал с работы в пятницу',
+  'Жду зарплату',
+  'Кот сбросил чашку',
+  'Кот в коробке',
+  'Кот смотрит в окно',
+  'Пёс в зимней куртке',
+  'Пёс в шарфике',
+  'Пингвин на санках',
+  'Сосед сверлит в субботу',
+  'Несу ёлку домой',
+  'Сломался лифт на 9 этаже',
+  'Ищу второй носок',
+  'Забыл выключить утюг',
+  'Грею руки о чашку'
 ];
 
 interface DrawStepDoc {
@@ -146,9 +213,35 @@ const DrawChain = model<DrawChainDoc>(
     .index({ expireAt: 1 }, { expireAfterSeconds: 0 })
 );
 
-function pickPrompt(exclude?: string): string {
-  const pool = exclude ? DRAW_PROMPTS.filter((p) => p !== exclude) : DRAW_PROMPTS;
-  return pool[Math.floor(Math.random() * pool.length)] || DRAW_PROMPTS[0];
+async function pickFreshPrompt(myId: number, exclude?: string): Promise<string> {
+  try {
+    const [recentDocs, myDocs] = await Promise.all([
+      DrawChain.find({}, { prompt: 1 }).sort({ createdAt: -1 }).limit(60).lean(),
+      DrawChain.find({ participants: myId }, { prompt: 1 }).sort({ createdAt: -1 }).limit(60).lean()
+    ]);
+
+    const recentAll = new Set(recentDocs.map((d) => d.prompt));
+    const recentShort = new Set(recentDocs.slice(0, 20).map((d) => d.prompt));
+    const mySeen = new Set(myDocs.map((d) => d.prompt));
+    if (exclude) {
+      recentAll.add(exclude);
+      recentShort.add(exclude);
+      mySeen.add(exclude);
+    }
+
+    // 1. Идеально: не было ни в последних 60 комиксах, ни у этого игрока
+    let pool = DRAW_PROMPTS.filter((p) => !recentAll.has(p) && !mySeen.has(p));
+    // 2. Если почти всё прокрутили: не было у этого игрока и в последних 20 комиксах
+    if (!pool.length) pool = DRAW_PROMPTS.filter((p) => !recentShort.has(p) && !mySeen.has(p));
+    // 3. Запасной вариант: просто не из последних 20 и не текущее
+    if (!pool.length) pool = DRAW_PROMPTS.filter((p) => !recentShort.has(p));
+    if (!pool.length) pool = DRAW_PROMPTS.filter((p) => p !== exclude);
+
+    return pool[Math.floor(Math.random() * pool.length)] || DRAW_PROMPTS[0];
+  } catch {
+    const pool = exclude ? DRAW_PROMPTS.filter((p) => p !== exclude) : DRAW_PROMPTS;
+    return pool[Math.floor(Math.random() * pool.length)] || DRAW_PROMPTS[0];
+  }
 }
 
 function formatReactions(raw: any, myId: number): { emoji: string; count: number; picked: boolean }[] {
@@ -533,8 +626,8 @@ export function setupDrawRoutes(app: Express) {
         });
       }
 
-      // Нет открытых — создаём новый комикс с весёлым заданием
-      const prompt = pickPrompt();
+      // Нет открытых — создаём новый комикс с весёлым заданием без повторов
+      const prompt = await pickFreshPrompt(myId);
       const created = await DrawChain.create({
         status: 'open',
         maxSteps: MAX_STEPS,
@@ -568,7 +661,7 @@ export function setupDrawRoutes(app: Express) {
       if (!chain || chain.status !== 'open' || chain.steps.length !== 0 || chain.lock?.telegramId !== myId) {
         return res.status(400).json({ error: 'Задание уже нельзя поменять' });
       }
-      chain.prompt = pickPrompt(chain.prompt);
+      chain.prompt = await pickFreshPrompt(myId, chain.prompt);
       chain.lock = { telegramId: myId, until: new Date(Date.now() + LOCK_MS) };
       await chain.save();
       res.json({ prompt: chain.prompt });
