@@ -35,6 +35,7 @@ import { setupNewsRoutes, isAdmin, adminIds } from './news';
 import { setupFundRoutes } from './fund';
 import { setupHostRoutes, ensureHostStats, hostInfo, attendedCount } from './hostStats';
 import { setupPollRoutes } from './polls';
+import { setupMeetupSurveyRoutes } from './meetupSurvey';
 import { setupSerialRoutes } from './serial';
 import { banGuard, setupModerationRoutes, reportStopWords, BANNED_ERROR, notifyAdmins, notifyLiveStatusReview, pastAccountLine } from './moderation';
 import { liveStatusReviewReason } from './liveStatusModeration';
@@ -2511,6 +2512,7 @@ setupFundRoutes(app);
 setupDonationSupportRoutes(app);
 setupHostRoutes(app);
 setupPollRoutes(app);
+setupMeetupSurveyRoutes(app);
 setupSerialRoutes(app);
 
 // Жалобы и модерация

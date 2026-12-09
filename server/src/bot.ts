@@ -22,6 +22,7 @@ import { handleStatsCommand } from './stats';
 import { handleFundCommand } from './fund';
 import { handlePechkaCommand } from './hostStats';
 import { handlePollCommand } from './polls';
+import { handleMeetupSurveyCommand } from './meetupSurvey';
 import { handleReturnTest } from './returnTest';
 import { handleCoffeeCommand } from './coffee';
 import { handleIdeasCommand } from './ideas';
@@ -131,6 +132,7 @@ async function handleMessage(message: any, chatId: number) {
   if (await handlePechkaCommand(message)) return;
   if (await handleReturnTest(message)) return;
   if (await handlePollCommand(message)) return;
+  if (await handleMeetupSurveyCommand(message)) return;
   if (await handleCoffeeCommand(message)) return;
   if (await handleIdeasCommand(message)) return;
   if (await handleDigestCommand(message)) return;
