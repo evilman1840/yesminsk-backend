@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
 import { rateLimit } from './middleware/security';
 import { User } from './models/User';
+import { DeletedAccountBan } from './models/DeletedAccountBan';
 import { Event } from './models/Event';
 import { escapeHtml, sendTelegramMessage, userMentionHtml } from './utils/telegramNotify';
 import { isAdmin } from './news';
@@ -199,9 +200,12 @@ export async function reportStopWords(hit: StopHit, source: StopSource, telegram
 
 // «Ошибка, вернуть»: снимаем бан и возвращаем сходки, скрытые автобаном
 async function undoStopWordsBan(telegramId: number) {
-  await User.updateOne({ telegramId }, { $set: { isBanned: false, hiddenByReports: false } });
+  const hasAccount = await unbanUser(telegramId);
   await Event.updateMany({ 'creator.telegramId': telegramId, stopWordsHold: true }, { $set: { isActive: true }, $unset: { stopWordsHold: 1 } });
-  sendTelegramMessage(telegramId, '✅ Модератор проверил: всё в порядке, блокировка снята, сходки снова видны. Извини за неудобство!', 'Открыть «ГУЛЯЙ!»');
+  const text = hasAccount
+    ? '✅ Модератор проверил: всё в порядке, блокировка снята, сходки снова видны. Извини за неудобство!'
+    : '✅ Модератор снял блокировку. Можно снова открыть «ГУЛЯЙ!» и создать анкету.';
+  sendTelegramMessage(telegramId, text, 'Открыть «ГУЛЯЙ!»');
 }
 
 /**
@@ -241,6 +245,12 @@ export async function banUser(telegramId: number) {
   // Сходки забаненного скрываем
   await Event.updateMany({ 'creator.telegramId': telegramId, isActive: true }, { $set: { isActive: false } });
   await Report.updateMany({ targetType: 'user', targetId: String(telegramId), status: 'open' }, { $set: { status: 'actioned' } });
+}
+
+async function unbanUser(telegramId: number): Promise<boolean> {
+  const updated = await User.updateOne({ telegramId }, { $set: { isBanned: false, hiddenByReports: false } });
+  await DeletedAccountBan.deleteOne({ _id: telegramId });
+  return updated.matchedCount > 0;
 }
 
 async function clearUser(telegramId: number) {
@@ -338,7 +348,7 @@ export async function handleModerationCommand(message: any): Promise<boolean> {
   const m = text.match(/^\/unban\s+(\d+)/i);
   if (!m) return false;
   if (!isAdmin(message.from?.id)) return false;
-  await User.updateOne({ telegramId: Number(m[1]) }, { $set: { isBanned: false, hiddenByReports: false } });
+  await unbanUser(Number(m[1]));
   sendTelegramMessage(message.chat.id, `✅ Пользователь ${m[1]} разбанен.`);
   return true;
 }
@@ -393,14 +403,18 @@ export async function handleEventLookupCommand(message: any): Promise<boolean> {
 /* ---------- Адреса для приложения ---------- */
 
 /**
- * Забаненные не могут ничего менять (ставить 👋, создавать сходки и т.п.) — только смотреть экран блокировки
+ * Забаненные могут удалить свой аккаунт, а остальные изменения блокируются.
  */
 export function banGuard(req: Request, res: Response, next: NextFunction) {
-  if (req.method === 'GET' || req.path.startsWith('/telegram/')) return next();
-  telegramAuthMiddleware(req as AuthenticatedRequest, res, async () => {
+  if (req.method === 'GET' || req.path.startsWith('/telegram/') ||
+      (req.method === 'DELETE' && /^\/users\/me\/?$/i.test(req.path))) return next();
+  return telegramAuthMiddleware(req as AuthenticatedRequest, res, async () => {
     try {
-      const me = await User.findOne({ telegramId: (req as AuthenticatedRequest).telegramUser!.id }, { isBanned: 1 }).lean();
-      if (me?.isBanned) return res.status(403).json({ error: BANNED_ERROR });
+      const telegramId = (req as AuthenticatedRequest).telegramUser!.id;
+      const me = await User.findOne({ telegramId }, { isBanned: 1 }).lean();
+      if (me?.isBanned || (!me && await DeletedAccountBan.exists({ _id: telegramId }))) {
+        return res.status(403).json({ error: BANNED_ERROR });
+      }
       next();
     } catch {
       next();

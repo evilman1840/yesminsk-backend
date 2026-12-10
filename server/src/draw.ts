@@ -888,3 +888,45 @@ export async function drawStatsLines(): Promise<string[]> {
   if (!totalFinished && !openNow && !players) return [];
   return [`🎨 <b>Нарисуй!</b>: готовых комиксов ${totalFinished} (за 7 дн. +${finished7}), в пути ${openNow}, игроков ${players}`];
 }
+
+export async function purgeUserDrawData(telegramId: number) {
+  await Promise.all([
+    DrawChain.updateMany(
+      {
+        $or: [
+          { participants: telegramId },
+          { seenBy: telegramId },
+          { 'votes.from': telegramId },
+          { 'reports.from': telegramId }
+        ]
+      },
+      {
+        $pull: {
+          participants: telegramId,
+          seenBy: telegramId,
+          votes: { from: telegramId },
+          reports: { from: telegramId }
+        }
+      }
+    ),
+    DrawChain.updateMany({ 'lock.telegramId': telegramId }, { $set: { lock: null } }),
+    DrawChain.updateMany(
+      { 'steps.telegramId': telegramId },
+      {
+        $set: {
+          'steps.$[s].telegramId': 0,
+          'steps.$[s].firstName': '',
+          'steps.$[s].avatar': ''
+        },
+        $unset: {
+          'steps.$[s].age': 1,
+          'steps.$[s].cityId': 1,
+          'steps.$[s].cityName': 1,
+          'steps.$[s].areaName': 1
+        }
+      },
+      { arrayFilters: [{ 's.telegramId': telegramId }] }
+    )
+  ]);
+  await DrawChain.deleteMany({ participants: { $size: 0 }, 'steps.telegramId': 0 });
+}

@@ -160,3 +160,7 @@ export async function handleReturnTest(message: CommandMessage): Promise<boolean
   }
   return true;
 }
+
+export async function purgeUserReturnTest(telegramId: number) {
+  await Test.updateMany({ 'members.telegramId': telegramId }, { $pull: { members: { telegramId } } });
+}

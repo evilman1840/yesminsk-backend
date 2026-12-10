@@ -743,3 +743,7 @@ export function setupSeaRoutes(app: Express) {
     }
   });
 }
+
+export async function purgeUserSeaMatches(telegramId: number) {
+  await SeaMatch.deleteMany({ $or: [{ 'players.telegramId': telegramId }, { toTelegramId: telegramId }] });
+}

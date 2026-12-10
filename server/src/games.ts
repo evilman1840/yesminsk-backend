@@ -1027,3 +1027,13 @@ export function setupGameRoutes(app: Express) {
     }
   });
 }
+
+export async function purgeUserGameMatches(telegramId: number) {
+  await Promise.all([
+    GameMatch.deleteMany({ $or: [{ 'players.telegramId': telegramId }, { toTelegramId: telegramId }] }),
+    GameDay.updateMany(
+      { $or: [{ botPlayers: telegramId }, { humanPlayers: telegramId }, { seaPlayers: telegramId }, { seaBotPlayers: telegramId }] },
+      { $pull: { botPlayers: telegramId, humanPlayers: telegramId, seaPlayers: telegramId, seaBotPlayers: telegramId } }
+    )
+  ]);
+}

@@ -14,7 +14,7 @@ import cors from 'cors';
 import mongoose from 'mongoose';
 import dotenv from 'dotenv';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
-import { securityHeaders, stripMongoOperators, rateLimit } from './middleware/security';
+import { securityHeaders, stripMongoOperators, rateLimit, corsOptions } from './middleware/security';
 import { User, IUser, ActivityGoal, ACTIVITY_GOALS, GOES_WITH, DIGEST_FREQUENCIES, Gender, PreferredGender, CasualPace, CASUAL_PACES } from './models/User';
 import { startDigestLoop } from './digest';
 import { startWaveDigestLoop } from './waveNotify';
@@ -40,8 +40,9 @@ import { setupSerialRoutes } from './serial';
 import { banGuard, setupModerationRoutes, reportStopWords, BANNED_ERROR, notifyAdmins, notifyLiveStatusReview, pastAccountLine } from './moderation';
 import { liveStatusReviewReason } from './liveStatusModeration';
 import { pastAccount } from './deletedAccounts';
+import { DeletedAccountBan } from './models/DeletedAccountBan';
 import { checkStopWords, extrasText } from './stopWords';
-import { markInviteJoined } from './invites';
+import { markInviteJoined, recordDirectInvite } from './invites';
 import { joinEvent, isEventCreator, BY_REQUEST_LOCKED, joinAccountError } from './eventJoin';
 import { setupBuddyRoutes, startBuddyLoop, buddyPairIds, inviteBuddyToNewEvent } from './buddyInvites';
 import { setupEventLeaveRoutes, logEventExit } from './eventLeave';
@@ -83,7 +84,7 @@ dotenv.config();
 import compression from 'compression';
 import { trafficMeter, startTrafficReport } from './middleware/traffic';
 import { avatarFor, setupAvatarRoutes, storeAvatar, isOwnAvatarLink, moveAvatarsOut, syncEventAvatars, syncAllEventAvatars, replaceOldStubAvatar, NO_PHOTO } from './avatars';
-import { legalVisibleQuery, removeNonConsented } from './legal';
+import { LEGAL_VERSION, legalVisibleQuery, removeNonConsented } from './legal';
 import { registerAvatarUpload } from './photoModeration';
 import { needsRecruitHelp, startRecruitLoop } from './recruitHelp';
 import { startNearbyLoop, setupNearbyRoutes, nearbySettingsOf } from './nearbyInvite';
@@ -94,7 +95,7 @@ const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(securityHeaders);
-app.use(cors());
+app.use(cors(corsOptions));
 // Сколько трафика уходит по каждому адресу — раз в час в лог (стоит до сжатия, считает сжатые байты)
 app.use(trafficMeter);
 startTrafficReport();
@@ -324,6 +325,10 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
   try {
     const tgUser = req.telegramUser!;
     let user = await User.findOne({ telegramId: tgUser.id });
+    if (user?.isBanned) return res.json({ telegramId: tgUser.id, isBanned: true });
+    if (!user && await DeletedAccountBan.exists({ _id: tgUser.id })) {
+      return res.json({ telegramId: tgUser.id, isBanned: true, accountDeleted: true });
+    }
 
     // До согласия с Соглашением и Политикой ничего не сохраняем: отдаём черновик в памяти,
     // запись в базе появится после «Выходим гулять!» (agree-rules)
@@ -418,10 +423,16 @@ app.post('/api/users/bot-access', telegramAuthMiddleware as any, async (req: Aut
 // Принять новую редакцию Соглашения и Политики (зарегистрированные раньше)
 app.post('/api/users/accept-legal', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const version = String(req.body?.version || '').slice(0, 20);
-    if (!version) return res.status(400).json({ error: 'Нет версии' });
-    await User.updateOne({ telegramId: req.telegramUser!.id }, { $set: { legalVersion: version, legalAcceptedAt: new Date() } });
-    invalidateAnalyticsUser(req.telegramUser!.id);
+    if (req.body?.version !== LEGAL_VERSION) {
+      return res.status(400).json({ error: 'Открой приложение заново, чтобы увидеть актуальные условия' });
+    }
+    const telegramId = req.telegramUser!.id;
+    const result = await User.updateOne(
+      { telegramId, hasAgreedToRules: true },
+      { $set: { legalVersion: LEGAL_VERSION, legalAcceptedAt: new Date() } }
+    );
+    if (!result.matchedCount) return res.status(404).json({ error: 'Аккаунт не найден' });
+    invalidateAnalyticsUser(telegramId);
     res.sendStatus(204);
   } catch (err: any) {
     console.warn('⚠️ /api/users/accept-legal:', err?.message || err);
@@ -433,10 +444,22 @@ app.post('/api/users/accept-legal', telegramAuthMiddleware as any, async (req: A
 app.post('/api/users/agree-rules', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const tgUser = req.telegramUser!;
-    const legalVersion = String(req.body?.legalVersion || '').slice(0, 20);
+    if (req.body?.legalVersion !== LEGAL_VERSION) {
+      return res.status(400).json({ error: 'Открой приложение заново, чтобы увидеть актуальные условия' });
+    }
+    if (await DeletedAccountBan.exists({ _id: tgUser.id })) return res.status(403).json({ error: BANNED_ERROR });
+    const acceptance = { hasAgreedToRules: true, legalVersion: LEGAL_VERSION, legalAcceptedAt: new Date() };
+    // Заголовок уже проверен telegramAuthMiddleware. Поддерживаем ссылку и для старого клиента.
+    const initData = req.get('x-telegram-init-data');
+    const startParam = new URLSearchParams(initData).get('start_param');
+    const inviteFromLink = startParam?.match(/^inv_(\d+)(?:_[a-z0-9_]+)?$/i);
+    const inviterId = Number(inviteFromLink?.[1] ?? req.body?.inviterId);
+    if (Number.isSafeInteger(inviterId) && inviterId > 0) {
+      await recordDirectInvite(tgUser.id, inviterId);
+    }
     // Запись создаём только сейчас, после согласия
     if (!(await User.exists({ telegramId: tgUser.id }))) {
-      await User.create(newUserFields(tgUser));
+      await User.create({ ...newUserFields(tgUser), ...acceptance });
       // Вернулся после удаления аккаунта, а на прежнюю анкету жаловались — показываем модератору
       pastAccount(tgUser.id)
         .then((past) => {
@@ -449,7 +472,7 @@ app.post('/api/users/agree-rules', telegramAuthMiddleware as any, async (req: Au
     }
     const user = await User.findOneAndUpdate(
       { telegramId: tgUser.id },
-      { hasAgreedToRules: true, ...(legalVersion ? { legalVersion, legalAcceptedAt: new Date() } : {}) },
+      acceptance,
       { new: true }
     );
     // Пришёл по приглашению друга — благодарим того, кто позвал

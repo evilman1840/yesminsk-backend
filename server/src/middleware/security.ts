@@ -1,5 +1,48 @@
 import { Request, Response, NextFunction } from 'express';
+import { CorsOptions } from 'cors';
 import { verifyTelegramWebAppData } from './telegramAuth';
+
+const DEFAULT_CORS_ORIGINS = ['https://yesminsk-app.vercel.app'];
+const LOCAL_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i;
+
+function normalizeOrigin(raw: string): string | null {
+  try {
+    const url = new URL(raw.trim());
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    return url.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Белый список сайтов для CORS: наше приложение на Vercel, адрес из MINI_APP_URL
+ * и дополнительные адреса из CORS_ALLOWED_ORIGINS (через запятую).
+ * Локальные localhost-адреса разрешены только вне Render.
+ */
+export function isAllowedCorsOrigin(origin?: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!origin) return true; // webhook Telegram, серверные запросы и обычные <img> без Origin
+  const normalized = normalizeOrigin(origin);
+  if (!normalized) return false;
+
+  const allowed = new Set<string>(DEFAULT_CORS_ORIGINS);
+  const miniAppOrigin = env.MINI_APP_URL ? normalizeOrigin(env.MINI_APP_URL) : null;
+  if (miniAppOrigin) allowed.add(miniAppOrigin);
+  for (const item of (env.CORS_ALLOWED_ORIGINS || '').split(',')) {
+    const parsed = item.trim() ? normalizeOrigin(item) : null;
+    if (parsed) allowed.add(parsed);
+  }
+  if (allowed.has(normalized)) return true;
+  if (!env.RENDER && LOCAL_ORIGIN_RE.test(normalized)) return true;
+  return false;
+}
+
+export const corsOptions: CorsOptions = {
+  origin(origin, callback) {
+    callback(null, isAllowedCorsOrigin(origin));
+  },
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
+};
 
 /**
  * Защита API: заголовки безопасности, очистка входных данных от операторов MongoDB и ограничение частоты запросов

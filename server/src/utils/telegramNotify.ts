@@ -21,13 +21,13 @@ export const escapeHtml = (text: string): string =>
     .replace(/"/g, '&quot;');
 
 /**
- * appPath — что открыть в приложении, например `?event=<id>` (откроет сразу нужную сходку)
+ * appPath — путь в мини-приложении или прямая ссылка Telegram для запуска с параметром.
  */
 export async function sendTelegramMessage(
   chatId: number,
   html: string,
   buttonText = 'Открыть «ГУЛЯЙ!»',
-  appPath = '',
+  appPath: string | { url: string } = '',
   extraButton?: { text: string; url: string }
 ): Promise<boolean> {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -42,9 +42,14 @@ export async function sendTelegramMessage(
   };
 
   // Кнопка, открывающая мини-приложение прямо из уведомления
-  if (miniAppUrl) {
+  const openButton = typeof appPath !== 'string'
+    ? { text: buttonText, url: appPath.url }
+    : miniAppUrl
+      ? { text: buttonText, web_app: { url: `${miniAppUrl.replace(/\/+$/, '')}/${appPath}` } }
+      : null;
+  if (openButton) {
     body.reply_markup = {
-      inline_keyboard: [[{ text: buttonText, web_app: { url: `${miniAppUrl.replace(/\/+$/, '')}/${appPath}` } }], ...(extraButton ? [[extraButton]] : [])]
+      inline_keyboard: [[openButton], ...(extraButton ? [[extraButton]] : [])]
     };
   }
 

@@ -43,6 +43,26 @@ test('accepts map and donation telemetry and discards status text and payment de
 test('transport retries transient errors with the same UUID and private endpoint',async()=>{const calls=[];let n=0;const t=new AnalyticsTransport('test-token','https://eu.i.posthog.com',async(url,opts)=>{calls.push([url,JSON.parse(opts.body)]);return {ok:++n>1,status:n>1?200:503}});t.enqueue(ph);await t.flush();await t.flush();assert.equal(calls.length,2);assert.equal(calls[0][0],'https://eu.i.posthog.com/batch/');assert.equal(calls[0][1].batch[0].uuid,calls[1][1].batch[0].uuid);});
 test('transport drops permanent errors and forgets deleted identities',async()=>{let n=0;const t=new AnalyticsTransport('test','https://eu.i.posthog.com',async()=>{n++;return {ok:false,status:400}});t.enqueue(ph);await t.flush();await t.flush();assert.equal(n,1);t.enqueue(ph);t.forget(ph.distinct_id);await t.flush();assert.equal(n,1);});
 
+test('transport does not retry a forgotten identity from an in-flight batch', async () => {
+  let finishFirstRequest;
+  const firstRequest = new Promise(resolve => { finishFirstRequest = resolve; });
+  const batches = [];
+  const transport = new AnalyticsTransport('test', 'https://eu.i.posthog.com', async (_url, options) => {
+    batches.push(JSON.parse(options.body).batch);
+    return batches.length === 1 ? firstRequest : { ok: true, status: 200 };
+  });
+  const otherEvent = { ...ph, uuid: 'another-event', distinct_id: 'another-account' };
+  transport.enqueue(ph);
+  transport.enqueue(otherEvent);
+  const flushing = transport.flush();
+  transport.enqueue(ph);
+  transport.forget(ph.distinct_id);
+  finishFirstRequest({ ok: false, status: 503 });
+  await flushing;
+  await transport.flush();
+  assert.deepEqual(batches, [[ph, otherEvent], [otherEvent]]);
+});
+
 test('server boundary uses random identity, suppresses excluded/no-consent accounts, and deduplicates retries',async()=>{
  process.env.POSTHOG_ENABLED='1';process.env.POSTHOG_PROJECT_TOKEN='phc_test';process.env.POSTHOG_HOST='https://eu.i.posthog.com';process.env.ADMIN_TELEGRAM_IDS='999';
  // Exercise the capture boundary without loading the database driver.

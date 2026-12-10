@@ -2,25 +2,46 @@ import { forgetAnalyticsUser } from './analytics';
 import { Express, Response } from 'express';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
 import { User } from './models/User';
+import { DeletedAccountBan } from './models/DeletedAccountBan';
 import { Event } from './models/Event';
 import { MeetupMessage } from './models/MeetupMessage';
 import { DirectMessage } from './models/DirectMessage';
 import { Reaction } from './models/Reaction';
-import { Wish } from './models/Wish';
+import { Wish, WishGroup } from './models/Wish';
 import { PlaceTip } from './models/Place';
+import { PeopleSeen } from './models/PeopleSeen';
+import { Donation } from './models/Donation';
 import { Report } from './moderation';
 import { MeetupFormEvent } from './meetupMetrics';
 import { NudgeLog } from './nudges';
+import { HostFollow, HostFollowPing } from './hostFollow';
+import { SmartMatch, SmartUserPref, SmartFeedbackLog, SmartHostPushLog } from './smartGather';
+import { RecruitPing } from './recruitHelp';
+import { NearbyPing } from './nearbyInvite';
+import { BuddyInvite } from './buddyInvites';
+import { EventExit } from './eventLeave';
 import { sendTelegramMessage, escapeHtml } from './utils/telegramNotify';
+import { purgePhoto } from './utils/telegramFile';
 import { formatWhen } from './eventNotify';
 import { ACCOUNT_TEXTS as T } from './texts';
 import { deleteAvatar } from './avatars';
 import { PlaceSuggestion } from './placeSuggestions';
 import { rememberDeletedAccount } from './deletedAccounts';
+import { purgeUserInvites } from './invites';
+import { purgeUserPhotoUploads } from './photoModeration';
+import { purgeUserGameScores } from './gameScores';
+import { purgeUserGameMatches } from './games';
+import { purgeUserSeaMatches } from './sea';
+import { purgeUserDrawData } from './draw';
+import { purgeUserPolls } from './polls';
+import { purgeUserSerialViews } from './serial';
+import { purgeUserCoffeeWins } from './coffee';
+import { purgeUserReturnTest } from './returnTest';
 
 /**
- * Удалить себя из приложения: анкета, фото, желания, реакции, советы и жалобы удаляются
- * (остаётся короткая запись без анкеты — deletedAccounts.ts);
+ * Удалить себя из приложения: анкета, фото, желания, реакции, советы, донаты, игры, опросы,
+ * приглашения и жалобы удаляются (остаётся короткая запись без анкеты — deletedAccounts.ts,
+ * и минимальная запись о блокировке при её наличии — DeletedAccountBan);
  * свои сходки отменяются (участникам пишет бот), из чужих — выписываем.
  * Если открыть приложение снова — начнётся с чистого листа
  */
@@ -30,8 +51,6 @@ export function setupAccountRoutes(app: Express) {
       const myId = req.telegramUser!.id;
       const me = await User.findOne({ telegramId: myId });
       if (!me) return res.sendStatus(204);
-      // Заблокированный не должен обойти бан, удалив и создав аккаунт заново
-      if (me.isBanned) return res.status(403).json({ error: T.bannedCantDelete });
 
       // Свои сходки: предстоящим участникам — «Сходка отменена»
       const mine = await Event.find({ 'creator.telegramId': myId });
@@ -42,11 +61,39 @@ export function setupAccountRoutes(app: Express) {
           sendTelegramMessage(p.telegramId, T.eventCancelled(escapeHtml(ev.title), formatWhen(ev.dateTime)), T.findOther, '?tab=events');
         }
       }
+      const photoFileIds = [
+        ...new Set(
+          [...(me.photos || []), ...mine.flatMap((ev) => ev.photos || [])].filter(
+            (id): id is string => typeof id === 'string' && id.length > 0
+          )
+        )
+      ];
       await Event.deleteMany({ 'creator.telegramId': myId });
-      // Из чужих сходок — выписываем (и убираем мои отзывы «Как прошло?»)
-      await Event.updateMany({ 'participants.telegramId': myId }, { $pull: { participants: { telegramId: myId } } });
-      await Event.updateMany({ 'feedback.telegramId': myId }, { $pull: { feedback: { telegramId: myId } } });
-      await Event.updateMany({ likedBy: myId }, { $pull: { likedBy: myId } });
+      // Из чужих сходок — выписываем (и убираем мои отзывы, лайки и отмены)
+      await Promise.all([
+        Event.updateMany({ 'participants.telegramId': myId }, { $pull: { participants: { telegramId: myId } } }),
+        Event.updateMany({ 'feedback.telegramId': myId }, { $pull: { feedback: { telegramId: myId } } }),
+        Event.updateMany({ 'cancellations.telegramId': myId }, { $pull: { cancellations: { telegramId: myId } } }),
+        Event.updateMany({ likedBy: myId }, { $pull: { likedBy: myId } }),
+        WishGroup.updateMany(
+          {
+            $or: [
+              { 'proposal.no': myId },
+              { 'proposal.notify': myId },
+              { 'proposal.options.yes': myId },
+              { [`proposal.timeAsk.${myId}`]: { $exists: true } }
+            ]
+          },
+          {
+            $pull: {
+              'proposal.no': myId,
+              'proposal.notify': myId,
+              'proposal.options.$[].yes': myId
+            },
+            $unset: { [`proposal.timeAsk.${myId}`]: 1 }
+          }
+        )
+      ]);
 
       // Короткая запись о прежней анкете: чтобы удаление не обнуляло жалобы и счётчик 👋. Сбой здесь удалению не мешает
       try {
@@ -65,14 +112,49 @@ export function setupAccountRoutes(app: Express) {
         Reaction.deleteMany({ $or: [{ fromTelegramId: myId }, { toTelegramId: myId }] }),
         Wish.deleteMany({ telegramId: myId }),
         PlaceTip.deleteMany({ telegramId: myId }),
+        PeopleSeen.deleteMany({ $or: [{ viewerId: myId }, { userId: myId }] }),
+        Donation.deleteMany({ telegramId: myId }),
         Report.deleteMany({ $or: [{ fromTelegramId: myId }, { targetType: 'user', targetId: String(myId) }] }),
         MeetupFormEvent.deleteMany({ telegramId: myId }),
         NudgeLog.deleteMany({ telegramId: myId }),
+        HostFollow.deleteMany({ $or: [{ followerId: myId }, { hostId: myId }] }),
+        HostFollowPing.deleteMany({ $or: [{ hostId: myId }, { toId: myId }] }),
+        SmartMatch.deleteMany({ $or: [{ hostId: myId }, { toId: myId }] }),
+        SmartUserPref.deleteMany({ telegramId: myId }),
+        SmartFeedbackLog.deleteMany({ telegramId: myId }),
+        SmartHostPushLog.deleteMany({ telegramId: myId }),
+        RecruitPing.deleteMany({ toId: myId }),
+        NearbyPing.deleteMany({ toId: myId }),
+        BuddyInvite.deleteMany({ $or: [{ fromId: myId }, { toId: myId }] }),
+        EventExit.deleteMany({ $or: [{ creatorId: myId }, { byId: myId }] }),
+        PlaceSuggestion.deleteMany({ telegramId: myId }),
         deleteAvatar(myId),
-        PlaceSuggestion.deleteMany({ telegramId: myId, status: 'pending' })
+        ...photoFileIds.map((fileId) => purgePhoto(fileId)),
+        purgeUserInvites(myId),
+        purgeUserPhotoUploads(myId),
+        purgeUserGameScores(myId),
+        purgeUserGameMatches(myId),
+        purgeUserSeaMatches(myId),
+        purgeUserDrawData(myId),
+        purgeUserPolls(myId),
+        purgeUserSerialViews(myId),
+        purgeUserCoffeeWins(myId),
+        purgeUserReturnTest(myId)
       ]);
       await forgetAnalyticsUser(myId).catch(() => {});
-      await User.deleteOne({ telegramId: myId });
+      const removed = await User.deleteOne({ _id: me._id, isBanned: { $ne: true } });
+      if (!removed.deletedCount) {
+        // Блокировку фиксируем в той же транзакции, которая удаляет анкету.
+        // Перечитываем её статус на случай решения модератора во время удаления.
+        await User.db.transaction(async (session) => {
+          const current = await User.findById(me._id, { isBanned: 1 }).session(session).lean();
+          if (!current) return;
+          if (current.isBanned) {
+            await DeletedAccountBan.updateOne({ _id: myId }, { $setOnInsert: { _id: myId } }, { upsert: true, session });
+          }
+          await User.deleteOne({ _id: me._id }, { session });
+        });
+      }
       console.log(`🗑 Аккаунт удалён по просьбе пользователя: ${myId}`);
       res.sendStatus(204);
     } catch (err: any) {

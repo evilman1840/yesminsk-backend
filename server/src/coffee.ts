@@ -115,3 +115,17 @@ export async function handleCoffeeCommand(message: any): Promise<boolean> {
   sendWithButtons(chatId, T.drawn + report(start, end, hosts, [...winners, winner]) + T.usage, []);
   return true;
 }
+
+export async function purgeUserCoffeeWins(telegramId: number) {
+  await CoffeeDraw.updateMany(
+    { 'winners.telegramId': telegramId },
+    {
+      $unset: {
+        'winners.$[w].telegramId': 1,
+        'winners.$[w].name': 1,
+        'winners.$[w].username': 1
+      }
+    },
+    { arrayFilters: [{ 'w.telegramId': telegramId }] }
+  );
+}

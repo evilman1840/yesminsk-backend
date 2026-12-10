@@ -182,3 +182,7 @@ export async function serialStatsLines(): Promise<string[]> {
   }
   return lines;
 }
+
+export async function purgeUserSerialViews(telegramId: number) {
+  await SerialView.deleteMany({ telegramId });
+}

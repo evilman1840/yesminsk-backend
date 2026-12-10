@@ -180,3 +180,12 @@ export async function handlePhotosCommand(message: any): Promise<boolean> {
   if (!sent) sendTelegramMessage(chatId, T.noPhotos);
   return true;
 }
+
+export async function purgeUserPhotoUploads(telegramId: number) {
+  const uploads = await PhotoUpload.find({ telegramId }, { fileId: 1 }).lean();
+  const fileIds = [...new Set(uploads.map((u: any) => u.fileId).filter((id): id is string => typeof id === 'string' && id.length > 0))];
+  await Promise.all([
+    ...fileIds.map((fileId) => purgePhoto(fileId)),
+    PhotoUpload.deleteMany({ telegramId })
+  ]);
+}

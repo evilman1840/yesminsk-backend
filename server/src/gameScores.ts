@@ -192,3 +192,7 @@ export function setupGameScoreRoutes(app: Express) {
     }
   });
 }
+
+export async function purgeUserGameScores(telegramId: number) {
+  await GameScore.deleteMany({ telegramId });
+}

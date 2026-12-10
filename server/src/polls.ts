@@ -492,3 +492,11 @@ export async function handlePollCommand(message: any): Promise<boolean> {
   sendWithButtons(chatId, T.created + (await resultsText(poll)) + (extras ? `\n\n${extras}` : '') + (current ? T.replaced : ''), []);
   return true;
 }
+
+export async function purgeUserPolls(telegramId: number) {
+  await Promise.all([
+    PollVote.deleteMany({ telegramId }),
+    PollPushLog.deleteMany({ telegramId }),
+    CampaignPushLog.deleteMany({ telegramId })
+  ]);
+}
