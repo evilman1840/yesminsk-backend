@@ -1,4 +1,4 @@
-import { AnalyticsProperties, CHAT_DONATE_KINDS, CHAT_DONATE_VARIANTS, ClientAnalyticsEvent, CLIENT_EVENTS, DONATION_METHODS, DONATION_SOURCES, ELEMENTS, PARTNER_IDS, PARTNER_LINK_KINDS, SCREENS, UUID, NOTICE_KINDS } from './contract';
+import { AnalyticsProperties, CHAT_DONATE_KINDS, CHAT_DONATE_VARIANTS, ClientAnalyticsEvent, CLIENT_EVENTS, DONATION_METHODS, DONATION_SOURCES, ELEMENTS, ISKRA_ACTIONS, ISKRA_MODES, ISKRA_SOURCES, PARTNER_IDS, PARTNER_LINK_KINDS, SCREENS, UUID, NOTICE_KINDS } from './contract';
 import { LEGAL_VERSION } from '../legalVersion';
 export function analyticsAllowed(configured: boolean, user: { hasAgreedToRules?: boolean; legalVersion?: string; isBanned?: boolean } | null, excluded: boolean): boolean {
   return Boolean(configured && !excluded && user?.hasAgreedToRules && !user.isBanned && user.legalVersion === LEGAL_VERSION);
@@ -10,8 +10,18 @@ export function cleanProperties(value: unknown, event?: string): AnalyticsProper
   if (typeof raw.has_badge === 'boolean') output.has_badge = raw.has_badge;
   if (SCREENS.includes(raw.screen as any)) output.screen = raw.screen as any;
   if (ELEMENTS.includes(raw.element as any)) output.element = raw.element as any;
+  const iskraMode = ISKRA_MODES.find(m => m === raw.iskra_mode);
+  if (iskraMode) output.iskra_mode = iskraMode;
+  const iskraAction = ISKRA_ACTIONS.find(a => a === raw.iskra_action);
+  if (iskraAction) output.iskra_action = iskraAction;
+  const iskraSource = ISKRA_SOURCES.find(s => s === raw.iskra_source);
+  if (iskraSource) output.iskra_source = iskraSource;
+  if (typeof raw.iskra_step === 'number' && Number.isFinite(raw.iskra_step) && raw.iskra_step >= 0 && raw.iskra_step <= 3) {
+    output.iskra_step = Math.floor(raw.iskra_step);
+  }
   const allowsMeetupId = event === 'gulyai_meetup_opened' || event === 'gulyai_meetup_joined' ||
-    (event === 'gulyai_element_clicked' && output.element === 'meetup_join');
+    (event === 'gulyai_element_clicked' && output.element === 'meetup_join') ||
+    (event === 'gulyai_iskra_action_clicked' && output.iskra_action === 'open_events');
   if (allowsMeetupId && typeof raw.meetup_id === 'string' && raw.meetup_id.length === 24 && /^[a-f0-9]+$/i.test(raw.meetup_id)) {
     output.meetup_id = raw.meetup_id.toLowerCase();
   }
@@ -52,6 +62,9 @@ export function cleanClientBatch(input: unknown, now = Date.now()): ClientAnalyt
     if (['gulyai_element_seen','gulyai_element_clicked'].includes(raw.event) && !properties.element) throw new Error('Missing element');
     if (['gulyai_partner_opened','gulyai_partner_coupon_opened','gulyai_partner_link_clicked'].includes(raw.event) && !properties.partner_id) throw new Error('Missing partner');
     if (raw.event === 'gulyai_partner_link_clicked' && !properties.partner_link_kind) throw new Error('Missing partner link kind');
+    if (['gulyai_iskra_shown','gulyai_iskra_dismissed','gulyai_iskra_summoned'].includes(raw.event) && !properties.iskra_mode) throw new Error('Missing iskra mode');
+    if (raw.event === 'gulyai_iskra_step_next' && typeof properties.iskra_step !== 'number') throw new Error('Missing iskra step');
+    if (raw.event === 'gulyai_iskra_action_clicked' && (!properties.iskra_mode || !properties.iskra_action)) throw new Error('Missing iskra action');
     if (seen.has(raw.id)) return null; seen.add(raw.id);
     // The caller cannot add a distinct_id, IP, user profile properties, or server-only success events.
     return { id: raw.id, event: raw.event, session_id: raw.session_id, at: raw.at, properties };

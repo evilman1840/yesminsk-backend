@@ -127,3 +127,42 @@ test('accepts marked navigation and legacy batches, discarding arbitrary labels 
   assert.deepEqual(cleanProperties({ has_badge: 7, navigation_layout: 'private text' }), {});
   assert.deepEqual(cleanClientBatch([event], 100000)[0].properties, { screen: 'map' });
 });
+
+test('accepts Iskra funnel telemetry, strips tip text, and enforces required Iskra fields', () => {
+  const meetupId = '0123456789abcdef01234567';
+  const [introShown] = cleanClientBatch([{
+    ...event,
+    event: 'gulyai_iskra_shown',
+    properties: { screen: 'map', iskra_mode: 'intro', iskra_source: 'intro', iskra_step: 2, text: 'secret tip text' }
+  }], 100000);
+  assert.deepEqual(introShown.properties, { screen: 'map', iskra_mode: 'intro', iskra_source: 'intro', iskra_step: 2 });
+
+  const [eventClick] = cleanClientBatch([{
+    ...event,
+    event: 'gulyai_iskra_action_clicked',
+    properties: { screen: 'map', iskra_mode: 'tip', iskra_action: 'open_events', iskra_source: 'sonnet', meetup_id: meetupId.toUpperCase() }
+  }], 100000);
+  assert.deepEqual(eventClick.properties, {
+    screen: 'map',
+    iskra_mode: 'tip',
+    iskra_action: 'open_events',
+    iskra_source: 'sonnet',
+    meetup_id: meetupId
+  });
+
+  const [chatClick] = cleanClientBatch([{
+    ...event,
+    event: 'gulyai_iskra_action_clicked',
+    properties: { screen: 'map', iskra_mode: 'tip', iskra_action: 'open_chat', iskra_source: 'sonnet', meetup_id: meetupId, targetId: '123456789' }
+  }], 100000);
+  assert.deepEqual(chatClick.properties, {
+    screen: 'map',
+    iskra_mode: 'tip',
+    iskra_action: 'open_chat',
+    iskra_source: 'sonnet'
+  });
+
+  assert.throws(() => cleanClientBatch([{ ...event, event: 'gulyai_iskra_action_clicked', properties: { screen: 'map', iskra_mode: 'tip' } }], 100000));
+  assert.throws(() => cleanClientBatch([{ ...event, event: 'gulyai_iskra_shown', properties: { screen: 'map' } }], 100000));
+  assert.deepEqual(cleanProperties({ iskra_step: 9, iskra_mode: 'custom', iskra_action: 'arbitrary' }), {});
+});

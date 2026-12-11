@@ -15,6 +15,12 @@ export const PARTNER_IDS = ['balkon','park067','remarka','tori','embassy','starb
 export type AnalyticsPartnerId = typeof PARTNER_IDS[number];
 export const PARTNER_LINK_KINDS = ['map','instagram','threads','website'] as const;
 export type AnalyticsPartnerLinkKind = typeof PARTNER_LINK_KINDS[number];
+export const ISKRA_MODES = ['intro','tip'] as const;
+export type AnalyticsIskraMode = typeof ISKRA_MODES[number];
+export const ISKRA_ACTIONS = ['open_chat','open_waves','open_questionnaire','open_filters','open_events','open_people','open_games','open_profile'] as const;
+export type AnalyticsIskraAction = typeof ISKRA_ACTIONS[number];
+export const ISKRA_SOURCES = ['intro','sonnet','fallback'] as const;
+export type AnalyticsIskraSource = typeof ISKRA_SOURCES[number];
 export const NAVIGATION_LABELS = {
   nav_menu: 'Меню и уведомления',
   nav_avatar: 'Аватарка профиля',
@@ -53,7 +59,9 @@ export const CLIENT_EVENTS = [
   'gulyai_notice_seen','gulyai_notice_clicked','gulyai_notice_dismissed',
   'gulyai_chat_donate_shown','gulyai_chat_donate_opened','gulyai_chat_donate_later',
   'gulyai_chat_donate_checkout','gulyai_chat_donate_done',
-  'gulyai_partner_opened','gulyai_partner_coupon_opened','gulyai_partner_link_clicked'
+  'gulyai_partner_opened','gulyai_partner_coupon_opened','gulyai_partner_link_clicked',
+  'gulyai_iskra_shown','gulyai_iskra_step_next','gulyai_iskra_action_clicked',
+  'gulyai_iskra_dismissed','gulyai_iskra_summoned','gulyai_iskra_refreshed'
 ] as const;
 export const SERVER_EVENTS = [
   'gulyai_donation_message_sent','gulyai_donation_stars_paid','gulyai_donation_opted_out',
@@ -61,7 +69,8 @@ export const SERVER_EVENTS = [
   'gulyai_meetup_created','gulyai_meetup_signup_saved','gulyai_meetup_joined','gulyai_meetup_join_requested','gulyai_wave_sent','gulyai_connection_created',
   'gulyai_place_saved','gulyai_meetup_form_opened','gulyai_meetup_form_template','gulyai_meetup_form_published','gulyai_meetup_form_closed','gulyai_meetup_form_error',
   'gulyai_direct_chat_opened','gulyai_direct_chat_first_message','gulyai_direct_chat_dialog_started',
-  'gulyai_for_you_liked','gulyai_for_you_hidden','gulyai_for_you_undo','gulyai_for_you_more'
+  'gulyai_for_you_liked','gulyai_for_you_hidden','gulyai_for_you_undo','gulyai_for_you_more',
+  'gulyai_iskra_tip_generated'
 ] as const;
 export type ClientEventName = typeof CLIENT_EVENTS[number];
 export type ServerEventName = typeof SERVER_EVENTS[number];
@@ -85,12 +94,26 @@ export interface AnalyticsProperties {
   donation_rub?: number;
   partner_id?: AnalyticsPartnerId;
   partner_link_kind?: AnalyticsPartnerLinkKind;
+  iskra_mode?: AnalyticsIskraMode;
+  iskra_action?: AnalyticsIskraAction;
+  iskra_source?: AnalyticsIskraSource;
+  iskra_step?: number;
 }
 export interface ClientAnalyticsEvent { id: string; event: ClientEventName; session_id: string; at: number; properties: AnalyticsProperties; }
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export const SCREEN_LABELS: Record<AnalyticsScreen,string> = {map:'Карта',people:'Люди',meetups:'Сходки',places:'Места',news:'Новости',games:'Игры',profile:'Я',registration:'Регистрация'};
 export const PARTNER_LABELS: Record<AnalyticsPartnerId,string> = {balkon:'Кофейня Балкон',park067:'Парк 0,67',remarka:'Кофейня Remarka',tori:'ТОРИ Фалафель бар',embassy:'Coffee Embassy Захарова',starball:'Бильярд Star Ball',bucik:'Кафэ БУЦІК'};
+export const ISKRA_ACTION_LABELS: Record<AnalyticsIskraAction,string> = {
+  open_chat:'Открыть чат с мэтчем',
+  open_waves:'Посмотреть входящие приветы',
+  open_questionnaire:'Заполнить подробную анкету',
+  open_filters:'Настроить фильтры людей',
+  open_events:'Смотреть сходки',
+  open_people:'Открыть ленту людей',
+  open_games:'Открыть игры',
+  open_profile:'Открыть настройки анкеты'
+};
 export const ELEMENT_LABELS: Record<AnalyticsElement,string> = {
  ...NAVIGATION_LABELS,
  nav_map:'Вкладка Карта',nav_people:'Вкладка Люди',nav_meetups:'Вкладка Сходки',nav_places:'Вкладка Места',nav_news:'Вкладка Новости',nav_games:'Вкладка Игры',nav_profile:'Вкладка Я',

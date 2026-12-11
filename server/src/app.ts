@@ -37,6 +37,7 @@ import { setupHostRoutes, ensureHostStats, hostInfo, attendedCount } from './hos
 import { setupPollRoutes } from './polls';
 import { setupMeetupSurveyRoutes } from './meetupSurvey';
 import { setupSerialRoutes } from './serial';
+import { registerIskraRoutes } from './iskraTip';
 import { banGuard, setupModerationRoutes, reportStopWords, BANNED_ERROR, notifyAdmins, notifyLiveStatusReview, pastAccountLine } from './moderation';
 import { liveStatusReviewReason } from './liveStatusModeration';
 import { pastAccount } from './deletedAccounts';
@@ -2537,6 +2538,7 @@ setupHostRoutes(app);
 setupPollRoutes(app);
 setupMeetupSurveyRoutes(app);
 setupSerialRoutes(app);
+registerIskraRoutes(app, telegramAuthMiddleware as any, rateLimit({ name: 'советы Искры', windowMs: 60 * 1000, max: 20 }));
 
 // Жалобы и модерация
 setupModerationRoutes(app);
