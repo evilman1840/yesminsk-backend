@@ -9,7 +9,8 @@ import { Event } from './models/Event';
 import { IskraTip, type IskraAction, type IskraPose } from './models/IskraTip';
 import { captureAnalytics } from './analytics';
 
-const MODEL = process.env.ISKRA_MODEL || 'claude-sonnet-4-5';
+const MODEL = process.env.ISKRA_MODEL || 'claude-sonnet-5-5';
+const FALLBACK_MODEL = 'claude-haiku-5-5';
 const CACHE_TTL_MS = 18 * 60 * 60 * 1000; // 18 часов кэша на пользователя
 const MAX_DAILY_REFRESHES = 3;            // максимум 3 ручных «Ещё совет» в сутки
 
@@ -71,10 +72,11 @@ const SYSTEM_PROMPT = `Ты — Искра (НЕ)Сводник, живой 3D-�
 6. Если есть ближайшие сходки (upcomingEvents) — упомяни конкретную сходку по названию и дню, action="open_events", targetId=id сходки, pose="explain".
 7. Иначе — подскажи воспользоваться фильтрами на карте, чтобы найти самых подходящих по духу и возрасту людей (action="open_filters", pose="wink"), либо заглянуть в «Люди» (action="open_people").
 
-Подбери короткую понятную кнопку ctaLabel (2-3 слова, без стрелок — стрелку добавит интерфейс).`;
+Подбери короткую понятную кнопку ctaLabel (2-3 слова, без стрелок — стрелку добавит интерфейс).
+ВАЖНО: если во входных данных передан avoidPreviousAction — ОБЯЗАТЕЛЬНО выбери ДРУГОЕ действие (action не должен совпадать с avoidPreviousAction) и другую тему совета, не повторяй предыдущую мысль!`;
 
 let anthropicClient: Anthropic | null = null;
-const getClient = () => (anthropicClient ||= new Anthropic({ timeout: 6500, maxRetries: 0 }));
+const getClient = () => (anthropicClient ||= new Anthropic({ timeout: 10000, maxRetries: 0 }));
 
 const todayKey = () => new Date().toISOString().slice(0, 10);
 
@@ -222,119 +224,130 @@ async function buildSnapshot(myId: number): Promise<UserSnapshot | null> {
   };
 }
 
-function buildFallbackTip(snap: UserSnapshot, variantSeed = 0): Omit<IskraTipPayload, 'source' | 'canRefresh'> {
+function buildFallbackTip(
+  snap: UserSnapshot,
+  variantSeed = 0,
+  avoidAction?: IskraAction,
+  avoidText?: string
+): Omit<IskraTipPayload, 'source' | 'canRefresh'> {
+  const candidates: Omit<IskraTipPayload, 'source' | 'canRefresh'>[] = [];
+
   if (snap.silentMatch) {
     const hook = snap.silentMatch.sharedGoals[0]
       ? `общие интересы (${snap.silentMatch.sharedGoals[0]})`
       : 'анкета';
-    return {
+    candidates.push({
       pose: 'wink',
       text: `У вас с ${snap.silentMatch.firstName} взаимное 👋, но в чате пока тишина! Держи лёгкий пинок - начни разговор через ${hook}`,
       ctaLabel: 'Открыть чат',
       action: 'open_chat',
       targetId: String(snap.silentMatch.telegramId)
-    };
+    });
   }
   if (snap.incomingWaves > 0) {
-    return {
+    candidates.push({
       pose: 'wave',
       text: 'Тебе уже прилетело приветствие 👋 и там ждут ответа. Заглянем посмотреть, кто это?',
       ctaLabel: 'Посмотреть',
       action: 'open_waves'
-    };
+    });
   }
   if (!snap.isProfileActive) {
-    return {
+    candidates.push({
       pose: 'idle',
       text: 'Профиль сейчас в режиме невидимки - никто рядом тебя не видит. Включись, когда захочется компании!',
       ctaLabel: 'Включить анкету',
       action: 'open_profile'
-    };
+    });
   }
-  if (!snap.hasQuestionnaire && variantSeed % 3 === 0) {
-    return {
+  if (!snap.hasQuestionnaire) {
+    candidates.push({
       pose: 'explain',
       text: 'Заполни пару живых вопросов в анкете: вжух - и готово, а людям будет в разы проще начать с тобой разговор!',
       ctaLabel: 'Заполнить анкету',
       action: 'open_questionnaire'
-    };
-  }
-  if (snap.areaName && snap.areaUsersCount >= 3 && variantSeed % 3 === 1) {
-    return {
-      pose: 'wave',
-      text: `Прямо в твоём районе (${snap.areaName}) уже ${snap.areaUsersCount} человек открыты к знакомству. Попробуй заглянуть к ним!`,
-      ctaLabel: 'Кто рядом',
-      action: 'open_people'
-    };
-  }
-  if (variantSeed % 3 === 2) {
-    return {
-      pose: 'wink',
-      text: 'Подкрути фильтры по интересам и возрасту под себя: вжух - и готово, сразу увидишь самых близких по духу!',
-      ctaLabel: 'Настроить фильтры',
-      action: 'open_filters'
-    };
+    });
   }
   if (snap.upcomingEvents.length > 0) {
     const ev = snap.upcomingEvents[0];
-    return {
+    candidates.push({
       pose: 'explain',
       text: `Скоро сходка «${ev.title}»${ev.when ? ` (${ev.when})` : ''} - отличный способ познакомиться вживую без неловкости!`,
       ctaLabel: 'Смотреть сходку',
       action: 'open_events',
       targetId: ev.id
-    };
+    });
   }
-  if (snap.nearbyCityCount >= 5) {
-    return {
+  if (snap.areaName && snap.areaUsersCount >= 3) {
+    candidates.push({
       pose: 'wave',
-      text: `Рядом на карте уже ${snap.nearbyCityCount} человек - воспользуйся фильтрами, чтобы найти своих людей!`,
-      ctaLabel: 'Открыть фильтры',
-      action: 'open_filters'
-    };
+      text: `Прямо в твоём районе (${snap.areaName}) уже ${snap.areaUsersCount} человек открыты к знакомству. Попробуй заглянуть к ним!`,
+      ctaLabel: 'Кто рядом',
+      action: 'open_people'
+    });
   }
-  return {
+  candidates.push({
     pose: 'wink',
-    text: 'В «Людях» ждут анкеты с похожими интересами - заглянем посмотреть или настроим фильтры?',
+    text: 'Подкрути фильтры по интересам и возрасту под себя: вжух - и готово, сразу увидишь самых близких по духу!',
+    ctaLabel: 'Настроить фильтры',
+    action: 'open_filters'
+  });
+  candidates.push({
+    pose: 'wave',
+    text: 'В «Людях» ждут анкеты с похожими интересами - заглянем посмотреть, кто сейчас рядом?',
     ctaLabel: 'Открыть «Люди»',
     action: 'open_people'
-  };
+  });
+  candidates.push({
+    pose: 'idle',
+    text: 'Если не хочется начинать с «привет, как дела» - загляни в Игры, там проще всего разговориться без неловкости!',
+    ctaLabel: 'Открыть Игры',
+    action: 'open_games'
+  });
+
+  const fresh = candidates.filter((c) => c.action !== avoidAction && c.text !== avoidText);
+  const pool = fresh.length > 0 ? fresh : candidates;
+  return pool[variantSeed % pool.length];
 }
 
 async function generateWithSonnet(
   snap: UserSnapshot,
-  avoidPreviousText?: string
+  avoidPreviousText?: string,
+  avoidPreviousAction?: IskraAction
 ): Promise<Omit<IskraTipPayload, 'source' | 'canRefresh'> | null> {
   if (!process.env.ANTHROPIC_API_KEY) return null;
-  try {
-    const response = await getClient().messages.parse({
-      model: MODEL,
-      max_tokens: 240,
-      output_config: { format: zodOutputFormat(IskraSonnetOutput) },
-      system: SYSTEM_PROMPT,
-      messages: [
-        {
-          role: 'user',
-          content: JSON.stringify({
-            user: snap,
-            ...(avoidPreviousText ? { avoidRepeatingPreviousTip: avoidPreviousText } : {})
-          })
-        }
-      ]
-    });
-    const parsed = response.parsed_output;
-    if (!parsed) return null;
-    return {
-      pose: parsed.pose,
-      text: sanitizeText(parsed.text),
-      ctaLabel: sanitizeText(parsed.ctaLabel).replace(/[›>→]+$/g, '').trim() || 'Посмотреть',
-      action: parsed.action,
-      targetId: parsed.targetId
-    };
-  } catch (err) {
-    console.warn('⚠️ Iskra Sonnet fallback:', err instanceof Error ? err.message : err);
-    return null;
+  const userContent = JSON.stringify({
+    user: snap,
+    ...(avoidPreviousAction ? { avoidPreviousAction } : {}),
+    ...(avoidPreviousText ? { avoidRepeatingPreviousTip: avoidPreviousText } : {})
+  });
+  for (const model of [MODEL, FALLBACK_MODEL]) {
+    try {
+      const response = await getClient().messages.parse({
+        model,
+        max_tokens: 240,
+        output_config: { effort: 'low', format: zodOutputFormat(IskraSonnetOutput) },
+        system: SYSTEM_PROMPT,
+        messages: [{ role: 'user', content: userContent }]
+      });
+      const parsed = response.parsed_output;
+      if (!parsed) continue;
+      if (avoidPreviousAction && parsed.action === avoidPreviousAction) {
+        console.warn(`⚠️ Iskra ${model} repeated action ${avoidPreviousAction}, retrying fallback`);
+        continue;
+      }
+      return {
+        pose: parsed.pose,
+        text: sanitizeText(parsed.text),
+        ctaLabel: sanitizeText(parsed.ctaLabel).replace(/[›>→]+$/g, '').trim() || 'Посмотреть',
+        action: parsed.action,
+        targetId: parsed.targetId
+      };
+    } catch (err) {
+      console.warn(`⚠️ Iskra ${model} error:`, err instanceof Error ? err.message : err);
+    }
   }
+  return null;
 }
 
 export function registerIskraRoutes(
@@ -381,8 +394,10 @@ export function registerIskraRoutes(
       }
 
       const nextRefreshCount = wantRefresh ? usedToday + 1 : usedToday;
-      const sonnetTip = await generateWithSonnet(snap, wantRefresh ? cached?.text : undefined);
-      const chosen = sonnetTip || buildFallbackTip(snap, nextRefreshCount);
+      const avoidAction = wantRefresh ? cached?.action : undefined;
+      const avoidText = wantRefresh ? cached?.text : undefined;
+      const sonnetTip = await generateWithSonnet(snap, avoidText, avoidAction);
+      const chosen = sonnetTip || buildFallbackTip(snap, nextRefreshCount, avoidAction, avoidText);
       const source: 'sonnet' | 'fallback' = sonnetTip ? 'sonnet' : 'fallback';
       const expiresAt = new Date(now.getTime() + CACHE_TTL_MS);
 
