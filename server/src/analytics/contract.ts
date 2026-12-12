@@ -32,6 +32,7 @@ export const NAVIGATION_LABELS = {
   menu_authors: 'Меню · Мои авторы',
   menu_wishes: 'Меню · Мои желания',
   menu_hosts: 'Меню · Организаторы месяца',
+  menu_discounts: 'Меню · Скидки для своих',
   menu_places: 'Меню · Места',
   menu_donate: 'Меню · Поддержать проект',
   account_edit: 'Профиль · Анкета и фото',
