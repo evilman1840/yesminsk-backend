@@ -664,12 +664,13 @@ export function registerIskraRoutes(
       const usedToday = isSameDay && cached ? cached.refreshCount : 0;
       const canRefresh = usedToday < dailyLimit;
 
-      // Кэш действует только в рамках текущего дня и только для живого ответа Sonnet (старый fallback, вчерашний совет или упоминание старого имени «Искра» обновляются автоматически)
+      // Кэш действует только в рамках текущего дня и только для живого ответа Sonnet (старый fallback, вчерашний совет, старое имя «Искра» или устаревший open_people с кнопкой обновляются автоматически)
       if (
         cached &&
         isSameDay &&
         cached.source === 'sonnet' &&
         !/искр/i.test(cached.text || '') &&
+        !(cached.action === 'open_people' && cached.ctaLabel) &&
         new Date(cached.expiresAt) > now &&
         (!wantRefresh || !canRefresh)
       ) {
