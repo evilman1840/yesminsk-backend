@@ -187,10 +187,11 @@ interface UserSnapshot {
   }[];
 }
 
-async function buildSnapshot(myId: number): Promise<UserSnapshot | null> {
+async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Promise<UserSnapshot | null> {
   const me = await User.findOne({ telegramId: myId }).lean();
   if (!me) return null;
 
+  const recentTargetSet = new Set(recentTargetIds);
   const now = new Date();
   const myGoals: ActivityGoal[] = Array.isArray(me.goals) && me.goals.length ? me.goals : me.goal ? [me.goal] : [];
   const myEventCategories = new Set<string>(myGoals.flatMap((g) => GOAL_EVENT_CATEGORIES[g] || []));
@@ -304,12 +305,14 @@ async function buildSnapshot(myId: number): Promise<UserSnapshot | null> {
       }
     }
 
-    const silentId = recentMutualIds.find((id) => !statsByPeer.has(id));
+    const silentCandidates = recentMutualIds.filter((id) => !statsByPeer.has(id));
+    const silentId = silentCandidates.find((id) => !recentTargetSet.has(String(id))) ?? silentCandidates[0];
     const dayMs = 24 * 60 * 60 * 1000;
-    const warmId = recentMutualIds.find((id) => {
+    const warmCandidates = recentMutualIds.filter((id) => {
       const st = statsByPeer.get(id);
       return st && st.count >= 2 && st.count <= 20 && now.getTime() - st.lastAt >= dayMs;
     });
+    const warmId = warmCandidates.find((id) => !recentTargetSet.has(String(id))) ?? warmCandidates[0];
 
     const lookupIds = [silentId, warmId].filter((x): x is number => Boolean(x));
     const peers = lookupIds.length
@@ -372,7 +375,8 @@ async function buildSnapshot(myId: number): Promise<UserSnapshot | null> {
         }
       }
       const matchesMyGoals = myEventCategories.has(String(ev.category || ''));
-      const score = (friendGoingName ? 10 : 0) + (matchesMyGoals ? 5 : 0) + (ev.welcomesSolo ? 1 : 0);
+      const alreadyShownPenalty = recentTargetSet.has(String(ev._id)) ? -14 : 0;
+      const score = (friendGoingName ? 10 : 0) + (matchesMyGoals ? 5 : 0) + (ev.welcomesSolo ? 1 : 0) + alreadyShownPenalty;
       return {
         score,
         id: String(ev._id),
@@ -607,7 +611,7 @@ async function generateWithSonnet(
   avoidPreviousText?: string
 ): Promise<Omit<IskraTipPayload, 'source' | 'canRefresh'> | null> {
   if (!process.env.ANTHROPIC_API_KEY) return null;
-  const effectiveAvoid = avoidActions.length >= 6 ? avoidActions.slice(-2) : avoidActions;
+  const effectiveAvoid = avoidActions;
   const userContent = JSON.stringify({
     user: snap,
     ...(effectiveAvoid.length > 0 ? { avoidActions: effectiveAvoid } : {}),
@@ -686,7 +690,8 @@ export function registerIskraRoutes(
         return res.json(payload);
       }
 
-      const snap = await buildSnapshot(myId);
+      const prevRecentTargets: string[] = Array.isArray(cached?.recentTargetIds) ? cached.recentTargetIds : [];
+      const snap = await buildSnapshot(myId, prevRecentTargets);
       if (!snap) {
         return res.json({
           pose: 'wink',
@@ -700,18 +705,31 @@ export function registerIskraRoutes(
 
       const nextRefreshCount = wantRefresh ? usedToday + 1 : usedToday;
       const prevShownToday: IskraAction[] = isSameDay && Array.isArray(cached?.shownActionsToday) ? cached.shownActionsToday : [];
-      const avoidActions: IskraAction[] =
-        wantRefresh && cached?.action
-          ? Array.from(new Set([...prevShownToday, cached.action]))
-          : cached?.action
-          ? [cached.action]
-          : [];
+      // Держим строгий LRU-порядок (самые свежие показанные темы всегда в конце массива)
+      const orderedHistory: IskraAction[] = [
+        ...prevShownToday.filter((a) => a !== cached?.action),
+        ...(cached?.action ? [cached.action] : [])
+      ];
+      // При нажатии «Ещё» запрещаем все показанные сегодня темы; когда перебрали 5+ тем — всегда запрещаем 3 последних (никакого пинг-понга!)
+      const avoidActions: IskraAction[] = wantRefresh
+        ? orderedHistory.length >= 5
+          ? orderedHistory.slice(-3)
+          : orderedHistory
+        : cached?.action
+        ? [cached.action]
+        : [];
       const avoidText = cached?.text;
       const sonnetTip = await generateWithSonnet(snap, avoidActions, avoidText);
       const chosen = sonnetTip || buildFallbackTip(snap, nextRefreshCount, avoidActions, avoidText);
       const source: 'sonnet' | 'fallback' = sonnetTip ? 'sonnet' : 'fallback';
       const expiresAt = new Date(now.getTime() + CACHE_TTL_MS);
-      const nextShownActions = Array.from(new Set([...(isSameDay ? prevShownToday : []), chosen.action])).slice(-8);
+      const nextShownActions = [
+        ...(isSameDay ? orderedHistory : []).filter((a) => a !== chosen.action),
+        chosen.action
+      ].slice(-6);
+      const nextRecentTargets = chosen.targetId
+        ? [...prevRecentTargets.filter((t) => t !== chosen.targetId), chosen.targetId].slice(-8)
+        : prevRecentTargets;
 
       await IskraTip.findOneAndUpdate(
         { telegramId: myId },
@@ -726,6 +744,7 @@ export function registerIskraRoutes(
             refreshDay: day,
             refreshCount: nextRefreshCount,
             shownActionsToday: nextShownActions,
+            recentTargetIds: nextRecentTargets,
             generatedAt: now,
             expiresAt
           }
