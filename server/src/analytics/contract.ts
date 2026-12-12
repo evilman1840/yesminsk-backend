@@ -17,7 +17,7 @@ export const PARTNER_LINK_KINDS = ['map','instagram','threads','website'] as con
 export type AnalyticsPartnerLinkKind = typeof PARTNER_LINK_KINDS[number];
 export const ISKRA_MODES = ['intro','tip'] as const;
 export type AnalyticsIskraMode = typeof ISKRA_MODES[number];
-export const ISKRA_ACTIONS = ['open_chat','open_waves','open_questionnaire','open_filters','open_events','open_people','open_games','open_profile'] as const;
+export const ISKRA_ACTIONS = ['open_chat','open_waves','open_questionnaire','open_filters','open_events','open_people','open_games','open_profile','open_wishes','open_places'] as const;
 export type AnalyticsIskraAction = typeof ISKRA_ACTIONS[number];
 export const ISKRA_SOURCES = ['intro','sonnet','fallback'] as const;
 export type AnalyticsIskraSource = typeof ISKRA_SOURCES[number];
@@ -112,7 +112,9 @@ export const ISKRA_ACTION_LABELS: Record<AnalyticsIskraAction,string> = {
   open_events:'Смотреть сходки',
   open_people:'Открыть ленту людей',
   open_games:'Открыть игры',
-  open_profile:'Открыть настройки анкеты'
+  open_profile:'Открыть настройки анкеты',
+  open_wishes:'Открыть желания «Хочу»',
+  open_places:'Посмотреть места со скидками'
 };
 export const ELEMENT_LABELS: Record<AnalyticsElement,string> = {
  ...NAVIGATION_LABELS,
