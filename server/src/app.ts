@@ -2540,6 +2540,34 @@ setupMeetupSurveyRoutes(app);
 setupSerialRoutes(app);
 registerIskraRoutes(app, telegramAuthMiddleware as any, rateLimit({ name: 'советы Искры', windowMs: 60 * 1000, max: 20 }));
 
+// Предложение нового места в раздел «Скидки для своих» — уходит админам в Telegram-бот
+app.post(
+  '/api/partners/suggest',
+  telegramAuthMiddleware as any,
+  rateLimit({ name: 'предложение места со скидкой', windowMs: 10 * 60 * 1000, max: 5 }),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const tgUser = req.telegramUser!;
+      const text = String(req.body?.text || '').replace(/\s+/g, ' ').trim();
+      if (text.length < 3) return res.status(400).json({ error: 'Напиши хотя бы название места' });
+      if (text.length > 500) return res.status(400).json({ error: 'Слишком длинное сообщение (до 500 символов)' });
+
+      const user = await User.findOne({ telegramId: tgUser.id }).select('firstName username').lean();
+      const sender = userMentionHtml({
+        telegramId: tgUser.id,
+        firstName: user?.firstName || tgUser.first_name || 'Пользователь',
+        username: user?.username || tgUser.username
+      });
+      const html = `🎁 <b>Предложение места в «Скидки для своих»</b>\nОт: ${sender}\n\n${escapeHtml(text)}`;
+      await Promise.all(adminIds().map((id) => sendTelegramMessage(id, html).catch(() => {})));
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Ошибка /api/partners/suggest:', err);
+      res.status(500).json({ error: 'Не получилось отправить предложение' });
+    }
+  }
+);
+
 // Жалобы и модерация
 setupModerationRoutes(app);
 
