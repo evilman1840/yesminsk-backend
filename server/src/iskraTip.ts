@@ -365,10 +365,18 @@ export function registerIskraRoutes(
       const day = todayKey();
 
       const cached = await IskraTip.findOne({ telegramId: myId }).lean();
-      const usedToday = cached && cached.refreshDay === day ? cached.refreshCount : 0;
+      const isSameDay = Boolean(cached && cached.refreshDay === day);
+      const usedToday = isSameDay && cached ? cached.refreshCount : 0;
       const canRefresh = usedToday < MAX_DAILY_REFRESHES;
 
-      if (cached && new Date(cached.expiresAt) > now && (!wantRefresh || !canRefresh)) {
+      // Кэш действует только в рамках текущего дня и только для живого ответа Sonnet (старый fallback или вчерашний совет обновляются автоматически)
+      if (
+        cached &&
+        isSameDay &&
+        cached.source === 'sonnet' &&
+        new Date(cached.expiresAt) > now &&
+        (!wantRefresh || !canRefresh)
+      ) {
         const payload: IskraTipPayload = {
           pose: cached.pose,
           text: cached.text,
@@ -394,8 +402,8 @@ export function registerIskraRoutes(
       }
 
       const nextRefreshCount = wantRefresh ? usedToday + 1 : usedToday;
-      const avoidAction = wantRefresh ? cached?.action : undefined;
-      const avoidText = wantRefresh ? cached?.text : undefined;
+      const avoidAction = cached?.action;
+      const avoidText = cached?.text;
       const sonnetTip = await generateWithSonnet(snap, avoidText, avoidAction);
       const chosen = sonnetTip || buildFallbackTip(snap, nextRefreshCount, avoidAction, avoidText);
       const source: 'sonnet' | 'fallback' = sonnetTip ? 'sonnet' : 'fallback';
