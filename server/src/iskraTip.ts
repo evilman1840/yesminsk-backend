@@ -118,16 +118,13 @@ async function buildSnapshot(myId: number): Promise<UserSnapshot | null> {
   const blocked = new Set<number>(Array.isArray(me.blockedUsers) ? me.blockedUsers : []);
   const areaName = (me.areaName || '').trim().slice(0, 48);
 
-  const [myLikes, likesToMe, areaUsersCount, nearbyCityCount, upcomingRaw] = await Promise.all([
-    Reaction.find({ fromTelegramId: myId, type: 'like' })
-      .sort({ updatedAt: -1 })
-      .limit(40)
-      .select('toTelegramId updatedAt')
+  const [myReactions, likesToMe, areaUsersCount, nearbyCityCount, upcomingRaw] = await Promise.all([
+    Reaction.find({ fromTelegramId: myId })
+      .select('toTelegramId type')
       .lean(),
     Reaction.find({ toTelegramId: myId, type: 'like' })
       .sort({ updatedAt: -1 })
-      .limit(40)
-      .select('fromTelegramId updatedAt')
+      .select('fromTelegramId')
       .lean(),
     areaName
       ? User.countDocuments({
@@ -153,14 +150,34 @@ async function buildSnapshot(myId: number): Promise<UserSnapshot | null> {
       .lean()
   ]);
 
-  const myLikedIds = new Set(myLikes.map((r) => r.toTelegramId));
-  const incomingIds = likesToMe
+  // Точно повторяем логику /api/reactions/inbox («Хотят» и «На связи»):
+  // исключаем всех, кому уже ответили (dislike/decline/unmatch), а также удалённых, забаненных и заблокировавших нас
+  const myReactionById = new Map(myReactions.map((r) => [r.toTelegramId, r.type]));
+  const rawLikerIds = likesToMe
     .map((r) => r.fromTelegramId)
-    .filter((id) => !blocked.has(id) && !myLikedIds.has(id));
-  const mutualIds = likesToMe
-    .map((r) => r.fromTelegramId)
-    .filter((id) => !blocked.has(id) && myLikedIds.has(id))
-    .slice(0, 12);
+    .filter((id) => !blocked.has(id));
+  const validLikers = rawLikerIds.length
+    ? await User.find({
+        telegramId: { $in: rawLikerIds },
+        blockedUsers: { $ne: myId },
+        isBanned: { $ne: true }
+      })
+        .select('telegramId')
+        .lean()
+    : [];
+  const validLikerSet = new Set(validLikers.map((u) => u.telegramId));
+
+  const incomingIds: number[] = [];
+  const mutualIds: number[] = [];
+  for (const id of rawLikerIds) {
+    if (!validLikerSet.has(id)) continue;
+    const mine = myReactionById.get(id);
+    if (mine === 'like') {
+      if (mutualIds.length < 12) mutualIds.push(id);
+    } else if (!mine) {
+      incomingIds.push(id);
+    }
+  }
 
   let silentMatch: UserSnapshot['silentMatch'] = null;
   if (mutualIds.length > 0) {
