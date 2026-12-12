@@ -12,7 +12,19 @@ import { captureAnalytics } from './analytics';
 const MODEL = process.env.ISKRA_MODEL || 'claude-sonnet-5-5';
 const FALLBACK_MODEL = 'claude-haiku-5-5';
 const CACHE_TTL_MS = 18 * 60 * 60 * 1000; // 18 часов кэша на пользователя
-const MAX_DAILY_REFRESHES = 3;            // максимум 3 ручных «Ещё совет» в сутки
+const MAX_DAILY_REFRESHES = 3;            // максимум 3 ручных «Ещё совет» в сутки для пользователей
+const MAX_ADMIN_DAILY_REFRESHES = 30;     // расширенный лимит для автора/админов на тестирование
+
+function isIskraAdmin(tgUser?: { id?: number; username?: string }): boolean {
+  if (!tgUser) return false;
+  const id = Number(tgUser.id);
+  const adminIds = (process.env.ADMIN_TELEGRAM_IDS || '')
+    .split(',')
+    .map((s) => Number(s.trim()))
+    .filter((n) => n > 0);
+  if (id > 0 && adminIds.includes(id)) return true;
+  return (tgUser.username || '').trim().toLowerCase() === 'evilman1840';
+}
 
 export interface IskraTipPayload {
   pose: IskraPose;
@@ -378,13 +390,15 @@ export function registerIskraRoutes(
       if (!myId) return res.status(401).json({ error: 'Unauthorized' });
 
       const wantRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const isAdmin = isIskraAdmin(req.telegramUser);
+      const dailyLimit = isAdmin ? MAX_ADMIN_DAILY_REFRESHES : MAX_DAILY_REFRESHES;
       const now = new Date();
       const day = todayKey();
 
       const cached = await IskraTip.findOne({ telegramId: myId }).lean();
       const isSameDay = Boolean(cached && cached.refreshDay === day);
       const usedToday = isSameDay && cached ? cached.refreshCount : 0;
-      const canRefresh = usedToday < MAX_DAILY_REFRESHES;
+      const canRefresh = usedToday < dailyLimit;
 
       // Кэш действует только в рамках текущего дня и только для живого ответа Sonnet (старый fallback или вчерашний совет обновляются автоматически)
       if (
@@ -448,7 +462,7 @@ export function registerIskraRoutes(
       const payload: IskraTipPayload = {
         ...chosen,
         source,
-        canRefresh: nextRefreshCount < MAX_DAILY_REFRESHES
+        canRefresh: nextRefreshCount < dailyLimit
       };
       captureAnalytics(myId, 'gulyai_iskra_tip_generated', {
         screen: 'map',
