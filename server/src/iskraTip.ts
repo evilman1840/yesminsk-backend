@@ -40,7 +40,7 @@ export interface IskraTipPayload {
 const IskraSonnetOutput = z.object({
   pose: z.enum(['wave', 'explain', 'wink', 'idle']),
   text: z.string().min(12).max(200),
-  ctaLabel: z.string().min(3).max(36),
+  ctaLabel: z.string().max(36),
   action: z.enum([
     'open_chat',
     'open_waves',
@@ -105,7 +105,7 @@ const SYSTEM_PROMPT = `Ты - Аня (НЕ)Сводник, живой 3D-пер�
   • подстрой фильтры под возраст, интересы и цель (дружба, компания или отношения) -> action="open_filters", pose="wink";
   • приди на готовую сходку из upcomingEvents (подчеркни, что туда спокойно приходят без компании) -> action="open_events", targetId=id сходки, pose="explain";
   • отметь в «Хочу», куда хочется сходить (кофе, прогулка, настолки), чтобы найти людей с тем же планом -> action="open_wishes", pose="explain";
-  • посмотри людей в своём районе areaName (если areaUsersCount >= 3) -> action="open_people", pose="wave".
+  • люди в твоём районе areaName (если areaUsersCount >= 3): скажи, что рядом в районе {areaName} уже {areaUsersCount} чел. - можно посмотреть прямо здесь на карте, открыть любой кружочек и махнуть 👋 в анкете -> action="open_people", ctaLabel="" (пустая строка, БЕЗ кнопки перехода!), pose="wave".
   (Новичка НЕ грузи длинной анкетой!)
 
 - stage === "waving_no_matches" (уже машет 👋, но пока 0-1 мэтч):
@@ -130,9 +130,9 @@ const SYSTEM_PROMPT = `Ты - Аня (НЕ)Сводник, живой 3D-пер�
   • свежая сходка под интересы (upcomingEvents) или идея собрать свою небольшую встречу на кофе/настолки -> action="open_events", targetId=id сходки (если конкретная), pose="explain";
   • если !hasActiveWish -> отметить желание в «Хочу» на ближайшие дни -> action="open_wishes", pose="explain";
   • места со скидками 10-50% для встречи со знакомыми -> action="open_places", pose="wink";
-  • новые люди рядом в районе areaName -> action="open_people", pose="wave".
+  • люди рядом в районе areaName: скажи, что в районе {areaName} есть {areaUsersCount} чел. - можно посмотреть прямо здесь на карте, нажать на кружочек и махнуть 👋 в анкете -> action="open_people", ctaLabel="" (пустая строка, БЕЗ кнопки перехода!), pose="wave".
 
-Подбери короткую простую кнопку ctaLabel (2-3 слова, без стрелок - стрелку добавит интерфейс).
+Подбери короткую простую кнопку ctaLabel (2-3 слова, без стрелок - стрелку добавит интерфейс). ИСКЛЮЧЕНИЕ: для совета про людей в районе на карте (action="open_people") ВСЕГДА оставляй ctaLabel="" (пустую строку), потому что карта уже открыта перед человеком!
 ВАЖНО: если во входных данных передан список avoidActions - ОБЯЗАТЕЛЬНО выбери действие, которого НЕТ в avoidActions! Не возвращайся к темам, которые уже показывали сегодня (например, если в avoidActions уже есть open_events и open_chat - выбери open_wishes, open_places, open_people, open_games, open_filters или open_questionnaire).`;
 
 let anthropicClient: Anthropic | null = null;
@@ -563,15 +563,15 @@ function buildFallbackTip(
     });
   }
 
-  // Люди рядом (по-разному для новичка и опытного!)
+  // Люди рядом на карте (без кнопки перехода - человек уже смотрит на карту!)
   if (snap.areaName && snap.areaUsersCount >= 3) {
     candidates.push({
       pose: 'wave',
       text:
         snap.stage === 'newcomer'
-          ? `В твоём районе (${snap.areaName}) сейчас ${snap.areaUsersCount} чел. Загляни в «Люди» и махни 👋 тем, с кем приятно выпить кофе!`
-          : `В твоём районе (${snap.areaName}) появились свежие анкеты (всего ${snap.areaUsersCount} чел.) - загляни, вдруг есть компания на эти дни!`,
-      ctaLabel: 'Смотреть людей',
+          ? `В твоём районе (${snap.areaName}) сейчас ${snap.areaUsersCount} чел. Можешь посмотреть прямо здесь на карте, зайти в анкету и махнуть 👋!`
+          : `В твоём районе (${snap.areaName}) сейчас ${snap.areaUsersCount} чел. - посмотри прямо здесь на карте, нажми на кружочек и махни 👋 в анкете!`,
+      ctaLabel: '',
       action: 'open_people'
     });
   }
@@ -623,14 +623,15 @@ async function generateWithSonnet(
         messages: [{ role: 'user', content: userContent }]
       });
       const parsed = response.parsed_output;
-      if (parsed && parsed.text && parsed.ctaLabel) {
+      if (parsed && parsed.text) {
         if (effectiveAvoid.includes(parsed.action)) {
           continue;
         }
+        const cleanedCta = sanitizeText(parsed.ctaLabel || '').replace(/[›→>]+$/g, '').trim().slice(0, 36);
         return {
           pose: parsed.pose,
           text: sanitizeText(parsed.text).slice(0, 200),
-          ctaLabel: sanitizeText(parsed.ctaLabel).replace(/[›→>]+$/g, '').trim().slice(0, 36) || 'Открыть',
+          ctaLabel: parsed.action === 'open_people' ? '' : cleanedCta || 'Открыть',
           action: parsed.action,
           ...(parsed.targetId ? { targetId: parsed.targetId.slice(0, 64) } : {})
         };

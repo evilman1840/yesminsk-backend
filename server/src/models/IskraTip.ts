@@ -33,7 +33,7 @@ const IskraTipSchema = new Schema<IIskraTip>(
     telegramId: { type: Number, required: true, unique: true, index: true },
     pose: { type: String, enum: ['wave', 'explain', 'wink', 'idle'], required: true },
     text: { type: String, required: true, maxlength: 260 },
-    ctaLabel: { type: String, required: true, maxlength: 48 },
+    ctaLabel: { type: String, default: '', maxlength: 48 },
     action: {
       type: String,
       enum: [
