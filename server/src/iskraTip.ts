@@ -131,7 +131,7 @@ const SYSTEM_PROMPT = `Ты - Искра (НЕ)Сводник, живой 3D-п�
   • новые люди рядом в районе areaName -> action="open_people", pose="wave".
 
 Подбери короткую простую кнопку ctaLabel (2-3 слова, без стрелок - стрелку добавит интерфейс).
-ВАЖНО: если во входных данных передан avoidPreviousAction - ОБЯЗАТЕЛЬНО выбери ДРУГОЕ действие (action не должен совпадать с avoidPreviousAction) и другую тему совета, не повторяй предыдущую мысль!`;
+ВАЖНО: если во входных данных передан список avoidActions - ОБЯЗАТЕЛЬНО выбери действие, которого НЕТ в avoidActions! Не возвращайся к темам, которые уже показывали сегодня (например, если в avoidActions уже есть open_events и open_chat - выбери open_wishes, open_places, open_people, open_games, open_filters или open_questionnaire).`;
 
 let anthropicClient: Anthropic | null = null;
 const getClient = () => (anthropicClient ||= new Anthropic({ timeout: 10000, maxRetries: 0 }));
@@ -437,7 +437,7 @@ async function buildSnapshot(myId: number): Promise<UserSnapshot | null> {
 function buildFallbackTip(
   snap: UserSnapshot,
   variantSeed = 0,
-  avoidAction?: IskraAction,
+  avoidActions: IskraAction[] = [],
   avoidText?: string
 ): Omit<IskraTipPayload, 'source' | 'canRefresh'> {
   const candidates: Omit<IskraTipPayload, 'source' | 'canRefresh'>[] = [];
@@ -592,20 +592,23 @@ function buildFallbackTip(
     });
   }
 
-  const fresh = candidates.filter((c) => c.action !== avoidAction && c.text !== avoidText);
-  const pool = fresh.length > 0 ? fresh : candidates;
+  const avoidSet = new Set(avoidActions);
+  const fresh = candidates.filter((c) => !avoidSet.has(c.action) && c.text !== avoidText);
+  const notLast = avoidActions.length > 0 ? candidates.filter((c) => c.action !== avoidActions[avoidActions.length - 1] && c.text !== avoidText) : candidates;
+  const pool = fresh.length > 0 ? fresh : notLast.length > 0 ? notLast : candidates;
   return pool[variantSeed % pool.length];
 }
 
 async function generateWithSonnet(
   snap: UserSnapshot,
-  avoidPreviousText?: string,
-  avoidPreviousAction?: IskraAction
+  avoidActions: IskraAction[] = [],
+  avoidPreviousText?: string
 ): Promise<Omit<IskraTipPayload, 'source' | 'canRefresh'> | null> {
   if (!process.env.ANTHROPIC_API_KEY) return null;
+  const effectiveAvoid = avoidActions.length >= 6 ? avoidActions.slice(-2) : avoidActions;
   const userContent = JSON.stringify({
     user: snap,
-    ...(avoidPreviousAction ? { avoidPreviousAction } : {}),
+    ...(effectiveAvoid.length > 0 ? { avoidActions: effectiveAvoid } : {}),
     ...(avoidPreviousText ? { avoidRepeatingPreviousTip: avoidPreviousText } : {})
   });
   for (const model of [MODEL, FALLBACK_MODEL]) {
@@ -619,7 +622,7 @@ async function generateWithSonnet(
       });
       const parsed = response.parsed_output;
       if (parsed && parsed.text && parsed.ctaLabel) {
-        if (avoidPreviousAction && parsed.action === avoidPreviousAction && model === MODEL) {
+        if (effectiveAvoid.includes(parsed.action)) {
           continue;
         }
         return {
@@ -691,12 +694,19 @@ export function registerIskraRoutes(
       }
 
       const nextRefreshCount = wantRefresh ? usedToday + 1 : usedToday;
-      const avoidAction = cached?.action;
+      const prevShownToday: IskraAction[] = isSameDay && Array.isArray(cached?.shownActionsToday) ? cached.shownActionsToday : [];
+      const avoidActions: IskraAction[] =
+        wantRefresh && cached?.action
+          ? Array.from(new Set([...prevShownToday, cached.action]))
+          : cached?.action
+          ? [cached.action]
+          : [];
       const avoidText = cached?.text;
-      const sonnetTip = await generateWithSonnet(snap, avoidText, avoidAction);
-      const chosen = sonnetTip || buildFallbackTip(snap, nextRefreshCount, avoidAction, avoidText);
+      const sonnetTip = await generateWithSonnet(snap, avoidActions, avoidText);
+      const chosen = sonnetTip || buildFallbackTip(snap, nextRefreshCount, avoidActions, avoidText);
       const source: 'sonnet' | 'fallback' = sonnetTip ? 'sonnet' : 'fallback';
       const expiresAt = new Date(now.getTime() + CACHE_TTL_MS);
+      const nextShownActions = Array.from(new Set([...(isSameDay ? prevShownToday : []), chosen.action])).slice(-8);
 
       await IskraTip.findOneAndUpdate(
         { telegramId: myId },
@@ -710,6 +720,7 @@ export function registerIskraRoutes(
             source,
             refreshDay: day,
             refreshCount: nextRefreshCount,
+            shownActionsToday: nextShownActions,
             generatedAt: now,
             expiresAt
           }
