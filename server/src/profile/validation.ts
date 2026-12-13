@@ -3,6 +3,10 @@ import { AREA_GROUPS } from './areas';
 const areas = AREA_GROUPS.flatMap(g => Object.keys(g.areas));
 const suburbs = Object.keys(AREA_GROUPS.find(g => g.title === 'Рядом с Минском')!.areas);
 const text = (v: unknown) => typeof v === 'string' ? v.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 150) : '';
+const LEGACY_OPTION_MAP: Record<string, string> = {
+  'Открыть интересные места Минска': 'Открыть интересные места города',
+  'Показать любимые места Минска': 'Показать любимые места города'
+};
 /** Reject malformed payloads; retain only catalogued answers. Never accept visibility through truthy strings. */
 export function cleanQuestionnaire(input: unknown): Questionnaire {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Не получилось прочитать ответы анкеты');
@@ -11,9 +15,11 @@ export function cleanQuestionnaire(input: unknown): Questionnaire {
   for (const field of [...CORE_QUESTIONS, ...EXTRA_QUESTIONS]) {
     const raw = data[field.key];
     if (raw === undefined) continue;
-    const allowed = field.key === 'meetingAreas' ? ['Весь Минск', ...areas] : field.options;
-    if (!Array.isArray(raw) || raw.some(x => typeof x !== 'string' || !allowed.includes(x))) throw new Error('Выбери ответы из предложенных вариантов');
-    let selected = [...new Set(raw as string[])];
+    const allowed = field.key === 'meetingAreas' ? ['Весь Минск', 'Весь город', ...areas] : field.options;
+    if (!Array.isArray(raw)) throw new Error('Выбери ответы из предложенных вариантов');
+    const normalized = raw.map(x => typeof x === 'string' ? (LEGACY_OPTION_MAP[x] || x) : x);
+    if (normalized.some(x => typeof x !== 'string' || !allowed.includes(x))) throw new Error('Выбери ответы из предложенных вариантов');
+    let selected = [...new Set(normalized as string[])];
     if (selected.length > field.max) throw new Error(`Можно выбрать не больше ${field.max} вариантов`);
     if (field.exclusive && selected.includes(field.exclusive)) selected = [field.exclusive];
     if (field.key === 'meetingAreas' && selected.includes('Весь Минск')) selected = selected.filter(x => x === 'Весь Минск' || suburbs.includes(x));

@@ -1,4 +1,5 @@
 import { calculateDistanceMeters } from './geoUtils';
+import { findCityBySlug, findCityByName } from '../data/belarusCities';
 
 /**
  * Где человек на самом деле, для расстояния, фильтра «до N км», очков близости и метки на карте.
@@ -79,9 +80,29 @@ const areaPoint = (u: any): [number, number] | null => {
   return p ? [p[1], p[0]] : null; // [lng, lat]
 };
 
-// Своя точка (не та, что по умолчанию) или центр района. [lng, lat]
+// Город или село пользователя: у старых анкет без cityId — Минск
+export function userCityCenter(u: any): [number, number] {
+  if (Array.isArray(u?.cityCenter) && u.cityCenter.length === 2 && Number.isFinite(u.cityCenter[0]) && Number.isFinite(u.cityCenter[1])) {
+    return [Number(u.cityCenter[0]), Number(u.cityCenter[1])]; // [lng, lat]
+  }
+  const known = findCityBySlug(u?.cityId) || findCityByName(u?.cityName);
+  if (known) return [known.coords[1], known.coords[0]];
+  return [DEFAULT_LNG, DEFAULT_LAT];
+}
+
+export function isMinskUser(u: any): boolean {
+  const id = (u?.cityId || '').trim().toLowerCase();
+  if (!id || id === 'minsk') return true;
+  return false;
+}
+
+// Своя точка (не та, что по умолчанию) или центр района / выбранного города или села. [lng, lat]
 export function realPoint(u: any): [number, number] | null {
   const exact = u?.locationExact?.coordinates;
+  if (!isMinskUser(u)) {
+    if (exact?.length === 2 && !isDefaultPoint(exact)) return [exact[0], exact[1]];
+    return userCityCenter(u);
+  }
   if (exact?.length === 2 && !isDefaultPoint(exact)) return [exact[0], exact[1]];
   return areaPoint(u) || (exact?.length === 2 ? [exact[0], exact[1]] : null);
 }
@@ -90,10 +111,10 @@ export function realPoint(u: any): [number, number] | null {
 export const isKnownArea = (name?: string | null) => Boolean(name && AREA_POINTS[name]);
 
 /**
- * Точка для «Сходок рядом»: своя метка или центр района. Кто в Минске проездом и метку не ставил — центр города.
- * Район не выбран и метки нет — null: что для человека «рядом», мы не знаем. [lng, lat]
+ * Точка для «Сходок рядом»: своя метка, центр района или центр своего города/села. [lng, lat]
  */
 export function invitePoint(u: any): [number, number] | null {
+  if (!isMinskUser(u)) return realPoint(u);
   const p = realPoint(u);
   if (!p) return null;
   if (isDefaultPoint(p) && !isKnownArea(u?.areaName) && !u?.isTourist) return null;
@@ -115,6 +136,12 @@ function stableOffset(lng: number, lat: number, seed: number): [number, number] 
 export function shownPoint(u: any): [number, number] | null {
   const exact = u?.locationExact?.coordinates;
   const fuzzy = u?.locationFuzzy?.coordinates;
+  if (!isMinskUser(u)) {
+    if (u?.locationManual && fuzzy?.length === 2 && !isDefaultPoint(fuzzy)) return [fuzzy[0], fuzzy[1]];
+    if (fuzzy?.length === 2 && !isDefaultPoint(fuzzy)) return [fuzzy[0], fuzzy[1]];
+    const base = realPoint(u) || userCityCenter(u);
+    return stableOffset(base[0], base[1], Number(u?.telegramId) || 1);
+  }
   if (exact?.length === 2 && isDefaultPoint(exact)) {
     const area = areaPoint(u);
     if (area && !isDefaultPoint(area)) return stableOffset(area[0], area[1], Number(u.telegramId) || 1);

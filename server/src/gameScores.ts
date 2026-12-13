@@ -90,8 +90,13 @@ async function tractorDay(telegramId: number) {
   const myIndex = all.findIndex((d) => d.telegramId === telegramId);
   const show = all.slice(0, 3);
   if (myIndex >= 3) show.push(all[myIndex]);
-  const users: any[] = await User.find({ telegramId: { $in: show.map((d) => d.telegramId) } }, { telegramId: 1, firstName: 1 }).lean();
-  const nameOf = (id: number) => users.find((u) => u.telegramId === id)?.firstName || 'Игрок';
+  const users: any[] = await User.find({ telegramId: { $in: show.map((d) => d.telegramId) } }, { telegramId: 1, firstName: 1, cityName: 1 }).lean();
+  const nameOf = (id: number) => {
+    const u = users.find((x) => x.telegramId === id);
+    if (!u) return 'Игрок';
+    const city = (u.cityName || 'Минск').trim();
+    return `${u.firstName || 'Игрок'}${city ? ` · ${city}` : ''}`;
+  };
   return {
     players: all.length,
     myPlace: myIndex >= 0 ? myIndex + 1 : null,

@@ -8,7 +8,8 @@ import { eventSummaryHtml, eventAppPath, formatWhen } from './eventNotify';
 import { audienceUsersQuery } from './eventAudience';
 import { theirPreferencesAllow } from './preferences';
 import { RecruitPing } from './recruitHelp';
-import { invitePoint, isDefaultPoint, isKnownArea, nearestArea } from './utils/userLocation';
+import { invitePoint, isDefaultPoint, isKnownArea, isMinskUser, nearestArea } from './utils/userLocation';
+import { inCityPhrase } from './data/belarusCities';
 import { calculateDistanceMeters } from './utils/geoUtils';
 import { escapeHtml, markCannotMessage } from './utils/telegramNotify';
 import { minskDayStart } from './waveLimit';
@@ -62,10 +63,12 @@ const radiusOf = (u: any) => (NEARBY_RADIUS_KM.includes(u?.nearbyRadiusKm) ? (u.
 const userAreaOf = (u: any, point: [number, number] | null): string | null =>
   u?.locationManual || u?.isTourist ? nearestArea(point || undefined) : isKnownArea(u?.areaName) ? u.areaName : null;
 
+const WHOLE_CITY_RADIUS_M = 25_000; // «весь мой город» (r === 0) не должен выходить за пределы города на 300 км
+
 const fits = (u: any, meters: number | null, area: string | null, evArea: string | null) => {
   const r = radiusOf(u);
-  if (r === 0) return true;
   if (meters === null) return false;
+  if (r === 0) return meters <= WHOLE_CITY_RADIUS_M;
   if (r === MY_AREA) return Boolean(evArea && area === evArea) || meters <= MY_AREA_EXTRA_M;
   return meters <= r * 1000;
 };
@@ -185,7 +188,7 @@ async function inviteNearby(ev: IEvent, now: number) {
       ...audienceUsersQuery(ev), // пол и возраст
       $and: theirPreferencesAllow(host) // не пишем тем, кто не хочет общаться с полом или возрастом организатора
     },
-    { telegramId: 1, gender: 1, age: 1, isEmpath: 1, areaName: 1, isTourist: 1, locationExact: 1, locationManual: 1, nearbyPerDay: 1, nearbyRadiusKm: 1,
+    { telegramId: 1, gender: 1, age: 1, isEmpath: 1, cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, isTourist: 1, locationExact: 1, locationManual: 1, nearbyPerDay: 1, nearbyRadiusKm: 1,
       goal: 1, goals: 1, 'questionnaire.activities': 1, 'questionnaire.favouriteActivity': 1,
       'questionnaire.availability': 1, 'questionnaire.meetingAreas': 1, 'questionnaire.budget': 1 }
   ).lean();
@@ -245,10 +248,11 @@ async function inviteNearby(ev: IEvent, now: number) {
     const head = T.head({
       meters,
       sameArea: Boolean(evArea && area === evArea && !(u.isTourist && point && isDefaultPoint(point))),
-      touristCenter: Boolean(u.isTourist && point && isDefaultPoint(point))
+      touristCenter: Boolean(u.isTourist && point && isDefaultPoint(point)),
+      inCity: inCityPhrase(u.cityId, u.cityName)
     });
-    // Район «Немига / Центр» стоит у половины людей сам собой: просим поставить настоящий
-    const areaHint = !u.locationManual && !u.isTourist && u.areaName === DEFAULT_AREA ? `\n\n${T.centerHint}` : '';
+    // Район «Немига / Центр» стоит у половины людей в Минске сам собой: просим поставить настоящий
+    const areaHint = isMinskUser(u) && !u.locationManual && !u.isTourist && u.areaName === DEFAULT_AREA ? `\n\n${T.centerHint}` : '';
     const res = await tg('sendMessage', {
       chat_id: u.telegramId,
       text: `${head}\n\n${body}${areaHint}`,

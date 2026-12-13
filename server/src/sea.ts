@@ -117,6 +117,7 @@ const SeaMatch = model(
         photosHidden: Boolean,
         goals: [String],
         areaName: String,
+        cityId: String,
         blockedUsers: [Number]
       }
     },
@@ -318,7 +319,15 @@ async function tryPair(mine: any): Promise<any | null> {
   const mySeek = { ...mine.seek, telegramId: me.telegramId };
   const fits = others
     .filter((o: any) => compatible(mySeek, me.incognito, { ...o.seek, telegramId: o.players[0].telegramId }, o.players[0].incognito))
-    .map((o: any) => ({ o, score: me.incognito || o.players[0].incognito ? 0 : closeness(mySeek, o.seek) }))
+    .map((o: any) => ({
+      o,
+      score:
+        me.incognito || o.players[0].incognito
+          ? (mySeek.cityId || 'minsk') === (o.seek?.cityId || 'minsk')
+            ? 10
+            : 0
+          : closeness(mySeek, o.seek)
+    }))
     .sort((a, b) => b.score - a.score);
   if (!fits.length) return null;
 
@@ -440,12 +449,12 @@ export function setupSeaRoutes(app: Express) {
         if (s.status === 'active') return res.json(view(s, myId));
         if (s.status === 'searching') await update({ _id: s._id, status: 'searching' }, { status: 'cancelled' });
       }
-      const u: any = await User.findOne({ telegramId: myId }, { gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, hasFacePhoto: 1, photosHidden: 1, goals: 1, goal: 1, areaName: 1, blockedUsers: 1, hasAgreedToRules: 1 }).lean();
+      const u: any = await User.findOne({ telegramId: myId }, { gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, hasFacePhoto: 1, photosHidden: 1, goals: 1, goal: 1, areaName: 1, cityId: 1, cityName: 1, blockedUsers: 1, hasAgreedToRules: 1 }).lean();
       if (!u?.hasAgreedToRules) return res.status(403).json({ error: 'Сначала прими правила «ГУЛЯЙ!»' });
       const me = await makePlayer(myId, incognito);
       const mine: any = (await SeaMatch.create({ mode: 'random', status: 'searching', players: [me], seek: seekProfile(u), expireAt: expireAt('searching') })).toObject();
       const paired = await tryPair(mine);
-      if (!paired) callForSeeker({ telegramId: myId, blockedUsers: u.blockedUsers }, 'sea'); // никого нет — зовём подписавшихся
+      if (!paired) callForSeeker({ telegramId: myId, blockedUsers: u.blockedUsers, cityId: u.cityId || 'minsk' }, 'sea'); // никого нет — зовём подписавшихся
       res.json(view(paired || mine, myId));
     } catch (err: any) {
       console.warn('⚠️ Морской бой, поиск:', err?.message || err);

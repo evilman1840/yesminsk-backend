@@ -24,7 +24,7 @@ import { Event, EventCategory, IEvent, EVENT_TAGS, EVENT_CATEGORIES, SPLIT_CATEG
 import { Place } from './models/Place';
 import { EventTemplate } from './models/EventTemplate';
 import { obfuscateCoordinates, calculateDistanceMeters } from './utils/geoUtils';
-import { metersBetween, realPoint, shownPoint } from './utils/userLocation';
+import { metersBetween, realPoint, shownPoint, userCityCenter } from './utils/userLocation';
 import { Reaction, ReactionType } from './models/Reaction';
 import { sendLike, WaveBurstError, WaveReportPauseError } from './social';
 import { matchedUsername, meetupHostUsername } from './contactPrivacy';
@@ -43,7 +43,19 @@ import { liveStatusReviewReason } from './liveStatusModeration';
 import { pastAccount } from './deletedAccounts';
 import { DeletedAccountBan } from './models/DeletedAccountBan';
 import { checkStopWords, extrasText } from './stopWords';
-import { markInviteJoined, recordDirectInvite } from './invites';
+import { markInviteJoined, recordDirectInvite, ensureInvitedCounts, invitedCountOf } from './invites';
+import { inBelarusBounds } from './data/belarusCities';
+import {
+  arePointsWithinMeters,
+  cityStatusForUser,
+  getBelarusMapOverview,
+  invalidateCityCountsCache,
+  isEventInUserReach,
+  maybeCelebrateCityIgnition,
+  resolveCitySelection,
+  searchBelarusSettlementsWithVillages,
+  userAnchorLngLat
+} from './utils/cityScope';
 import { joinEvent, isEventCreator, BY_REQUEST_LOCKED, joinAccountError } from './eventJoin';
 import { setupBuddyRoutes, startBuddyLoop, buddyPairIds, inviteBuddyToNewEvent } from './buddyInvites';
 import { setupEventLeaveRoutes, logEventExit } from './eventLeave';
@@ -322,6 +334,27 @@ function newUserFields(tgUser: any) {
   };
 }
 
+// Поиск любого города, посёлка или маленькой деревни Беларуси (включая живой добор мелких сёл)
+app.get('/api/cities/search', rateLimit({ name: 'поиск городов', windowMs: 60 * 1000, max: 60 }), async (req: Request, res: Response) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const items = await searchBelarusSettlementsWithVillages(q, 24);
+    res.json({ items });
+  } catch {
+    res.status(500).json({ error: 'Ошибка поиска города' });
+  }
+});
+
+// Живая сводка реальных счётчиков людей по всем городам и сёлам для карты «🇧🇾 Вся Беларусь»
+app.get('/api/cities/overview', rateLimit({ name: 'обзор городов', windowMs: 60 * 1000, max: 60 }), async (_req: Request, res: Response) => {
+  try {
+    const overview = await getBelarusMapOverview();
+    res.json(overview);
+  } catch {
+    res.status(500).json({ error: 'Ошибка загрузки сводки городов' });
+  }
+});
+
 app.get('/api/users/me', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const tgUser = req.telegramUser!;
@@ -385,11 +418,33 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
     if (!isDraft) userObj.waves = await waveQuota(user).catch(() => undefined); // дневной лимит 👋: сколько осталось
     userObj.liveStatus = activeLiveStatus(user);
     userObj.nearby = nearbySettingsOf(user); // блок «Сходки рядом» в анкете
-    await ensureHostStats();
+    await Promise.all([ensureHostStats(), ensureInvitedCounts()]);
     const myHost = hostInfo(user.telegramId);
     userObj.hostedCount = myHost?.held || undefined;
     userObj.hostActive = myHost?.active || undefined;
     userObj.attendedCount = attendedCount(user.telegramId);
+    userObj.invitedCount = invitedCountOf(user.telegramId) || undefined;
+    userObj.cityId = user.cityId || 'minsk';
+    userObj.cityName = user.cityName || 'Минск';
+    userObj.cityStatus = await cityStatusForUser(user);
+
+    // Если открыли по ссылке друга (?startapp=inv_<id>), передаём город/село пригласившего (включая деревни geo:...)
+    const initDataRaw = req.get('x-telegram-init-data') || '';
+    const startParam = new URLSearchParams(initDataRaw).get('start_param') || '';
+    const invMatch = startParam.match(/^inv_(\d+)/i);
+    const invId = invMatch ? Number(invMatch[1]) : 0;
+    if (Number.isSafeInteger(invId) && invId > 0 && invId !== tgUser.id) {
+      const inviter = await User.findOne({ telegramId: invId }, { firstName: 1, cityId: 1, cityName: 1, cityCenter: 1 }).lean();
+      if (inviter?.cityId && inviter.cityName) {
+        const [iLng, iLat] = userCityCenter(inviter);
+        userObj.inviterCity = {
+          cityId: inviter.cityId,
+          cityName: inviter.cityName,
+          cityCoords: [iLat, iLng],
+          inviterName: inviter.firstName
+        };
+      }
+    }
 
     res.json(userObj);
   } catch (err: any) {
@@ -441,7 +496,7 @@ app.post('/api/users/accept-legal', telegramAuthMiddleware as any, async (req: A
   }
 });
 
-// Онбординг: согласие с правилами
+// Онбординг: согласие с правилами + выбор города/села + прямой инвайт
 app.post('/api/users/agree-rules', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const tgUser = req.telegramUser!;
@@ -458,9 +513,27 @@ app.post('/api/users/agree-rules', telegramAuthMiddleware as any, async (req: Au
     if (Number.isSafeInteger(inviterId) && inviterId > 0) {
       await recordDirectInvite(tgUser.id, inviterId);
     }
+    const chosenCity = resolveCitySelection({
+      cityId: req.body?.cityId,
+      cityName: req.body?.cityName,
+      cityCoords: req.body?.cityCoords
+    });
+    const customCoords = cleanLatLng(req.body?.coordinates);
     // Запись создаём только сейчас, после согласия
     if (!(await User.exists({ telegramId: tgUser.id }))) {
-      await User.create({ ...newUserFields(tgUser), ...acceptance });
+      const base = newUserFields(tgUser) as any;
+      if (chosenCity) {
+        base.cityId = chosenCity.cityId;
+        base.cityName = chosenCity.cityName;
+        base.cityCenter = chosenCity.cityCenter;
+        const [cLng, cLat] = customCoords && inBelarusBounds(customCoords[0], customCoords[1])
+          ? [customCoords[1], customCoords[0]]
+          : chosenCity.cityCenter;
+        base.locationExact = { type: 'Point', coordinates: [cLng, cLat] };
+        base.locationFuzzy = { type: 'Point', coordinates: obfuscateCoordinates(cLng, cLat) };
+        if (chosenCity.cityId !== 'minsk') base.areaName = chosenCity.cityName;
+      }
+      await User.create({ ...base, ...acceptance });
       // Вернулся после удаления аккаунта, а на прежнюю анкету жаловались — показываем модератору
       pastAccount(tgUser.id)
         .then((past) => {
@@ -471,15 +544,32 @@ app.post('/api/users/agree-rules', telegramAuthMiddleware as any, async (req: Au
         })
         .catch(() => {});
     }
+    const cityPatch: Record<string, any> = {};
+    if (chosenCity) {
+      cityPatch.cityId = chosenCity.cityId;
+      cityPatch.cityName = chosenCity.cityName;
+      cityPatch.cityCenter = chosenCity.cityCenter;
+      if (chosenCity.cityId !== 'minsk') {
+        const [cLng, cLat] = customCoords && inBelarusBounds(customCoords[0], customCoords[1])
+          ? [customCoords[1], customCoords[0]]
+          : chosenCity.cityCenter;
+        cityPatch.areaName = chosenCity.cityName;
+        cityPatch.locationExact = { type: 'Point', coordinates: [cLng, cLat] };
+        cityPatch.locationFuzzy = { type: 'Point', coordinates: obfuscateCoordinates(cLng, cLat) };
+      }
+    }
     const user = await User.findOneAndUpdate(
       { telegramId: tgUser.id },
-      acceptance,
+      { ...acceptance, ...cityPatch },
       { new: true }
     );
+    invalidateCityCountsCache();
     // Пришёл по приглашению друга — благодарим того, кто позвал
     markInviteJoined(tgUser.id, user?.firstName || tgUser.first_name).catch(() => {});
     invalidateAnalyticsUser(tgUser.id);
-    res.json({ success: true, user });
+    const cityStatus = await cityStatusForUser(user);
+    maybeCelebrateCityIgnition(cityStatus, adminIds()).catch((err) => console.warn('⚠️ Поздравление города:', err?.message || err));
+    res.json({ success: true, user, cityStatus });
   } catch (err) {
     res.status(500).json({ error: 'Ошибка обновления правил' });
   }
@@ -591,7 +681,28 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
     if (isGuide !== undefined) updateData.isGuide = Boolean(isGuide);
     if (guideAbout !== undefined) updateData.guideAbout = String(guideAbout).slice(0, 140);
 
-    const latLng = cleanLatLng(coordinates);
+    const chosenCity =
+      req.body?.cityId !== undefined || req.body?.cityName !== undefined
+        ? resolveCitySelection({ cityId: req.body?.cityId, cityName: req.body?.cityName, cityCoords: req.body?.cityCoords })
+        : null;
+    if (chosenCity) {
+      updateData.cityId = chosenCity.cityId;
+      updateData.cityName = chosenCity.cityName;
+      updateData.cityCenter = chosenCity.cityCenter;
+      if (chosenCity.cityId !== 'minsk' && (!cleanArea || cleanArea === 'Немига / Центр' || cleanArea === 'Минск')) {
+        updateData.areaName = chosenCity.cityName;
+      }
+      invalidateCityCountsCache();
+    }
+
+    let latLng = cleanLatLng(coordinates);
+    // Если человек переключил город, а старые координаты остались в прежнем городе (> 40 км от нового центра) — переносим в выбранный город
+    if (chosenCity) {
+      const [cLng, cLat] = chosenCity.cityCenter;
+      if (!latLng || calculateDistanceMeters(latLng[0], latLng[1], cLat, cLng) > 40_000) {
+        latLng = [cLat, cLng];
+      }
+    }
     if (latLng) {
       const [lat, lng] = latLng;
       const prev = await User.findOne({ telegramId: tgUser.id }, { locationExact: 1, locationManual: 1, locationFuzzy: 1 }).lean();
@@ -634,7 +745,17 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
       if(answered_count===8 && questionnaireCount(prevTexts?.questionnaire)<8) captureAnalytics(tgUser.id,'gulyai_questionnaire_completed',{answered_count:8,completed:true});
     }
     const f = updatedUser?.locationFuzzy?.coordinates;
-    res.json({ success: true, user: updatedUser, shownCoordinates: f?.length === 2 ? [f[1], f[0]] : null, locationManual: Boolean(updatedUser?.locationManual) });
+    const cityStatus = await cityStatusForUser(updatedUser);
+    if (chosenCity) {
+      maybeCelebrateCityIgnition(cityStatus, adminIds()).catch((err) => console.warn('⚠️ Поздравление города:', err?.message || err));
+    }
+    res.json({
+      success: true,
+      user: updatedUser,
+      shownCoordinates: f?.length === 2 ? [f[1], f[0]] : null,
+      locationManual: Boolean(updatedUser?.locationManual),
+      cityStatus
+    });
   } catch (err: any) {
     console.warn('⚠️ Сохранение анкеты:', err?.message || err);
     res.status(500).json({ error: 'Ошибка сохранения профиля' });
@@ -688,14 +809,13 @@ app.post('/api/users/shown-location', telegramAuthMiddleware as any, async (req:
     const user = await User.findOne({ telegramId: req.telegramUser!.id });
     if (!user) return res.status(404).json({ error: 'Анкета не найдена' });
     if (req.body?.reset) {
-      const exact = user.locationExact?.coordinates;
-      const [lng, lat] = exact?.length === 2 ? exact : [27.5615, 53.9045];
+      const base = realPoint(user);
+      const [lng, lat] = base?.length === 2 ? base : [27.5615, 53.9045];
       user.locationFuzzy = { type: 'Point', coordinates: obfuscateCoordinates(lng, lat) };
       user.locationManual = false;
     } else {
       const [lat, lng] = (Array.isArray(req.body?.coordinates) ? req.body.coordinates : []).map(Number);
-      // Только Минск и пригороды
-      if (!(lat >= 53.7 && lat <= 54.1 && lng >= 27.2 && lng <= 27.95)) return res.status(400).json({ error: 'Поставь метку в Минске или рядом с ним' });
+      if (!inBelarusBounds(lat, lng)) return res.status(400).json({ error: 'Поставь метку в пределах Беларуси' });
       user.locationFuzzy = { type: 'Point', coordinates: [Number(lng.toFixed(6)), Number(lat.toFixed(6))] };
       user.locationManual = true;
     }
@@ -889,8 +1009,8 @@ const PEOPLE_PAGE = 300;
 // у активных там сотни записей, и 3000 полных анкет на запрос переполняли память сервера (OOM 01.11)
 const FEED_USER_FIELDS = {
   telegramId: 1, firstName: 1, username: 1, hasAgreedToRules: 1, avatarUrl: 1, photos: 1, photosHidden: 1, age: 1, gender: 1, goal: 1, goals: 1,
-  customGoal: 1, goesWith: 1, isEmpath: 1, isSupporter: 1, ventUntil: 1, bio: 1, isProfileActive: 1, areaName: 1, isTourist: 1, isGuide: 1, guideAbout: 1,
-  questionnaire: 1, availableUntil: 1, liveStatus: 1, lastActiveAt: 1, createdAt: 1, locationExact: 1, locationFuzzy: 1, openToSerious: 1
+  customGoal: 1, goesWith: 1, isEmpath: 1, isSupporter: 1, ventUntil: 1, bio: 1, isProfileActive: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1,
+  isTourist: 1, isGuide: 1, guideAbout: 1, questionnaire: 1, availableUntil: 1, liveStatus: 1, lastActiveAt: 1, createdAt: 1, locationExact: 1, locationFuzzy: 1, locationManual: 1, openToSerious: 1
 };
 
 // Сколько всего людей в приложении (прошли приветствие, не забанены). Считаем раз в 5 минут
@@ -904,10 +1024,12 @@ async function appUsersCount() {
 app.get('/api/users/nearby-count', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const tgUser = req.telegramUser!;
+    const scopeAll = req.query.scope === 'all';
     const currentUser = await User.findOne(
       { telegramId: tgUser.id },
-      { blockedUsers: 1, skipped: 1, gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, hasFacePhoto: 1, photosHidden: 1, locationExact: 1, areaName: 1, openToSerious: 1 }
+      { blockedUsers: 1, skipped: 1, gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, hasFacePhoto: 1, photosHidden: 1, locationExact: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1, hasAgreedToRules: 1, openToSerious: 1 }
     ).lean();
+    const cityStatus = await cityStatusForUser(currentUser);
     const query = nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined);
     if (req.query.surface === 'people') {
       const liked = await Reaction.find({ fromTelegramId: tgUser.id, type: 'like' }, { toTelegramId: 1 }).lean();
@@ -918,11 +1040,18 @@ app.get('/api/users/nearby-count', telegramAuthMiddleware as any, async (req: Au
     }
     const { and, maxKm } = peopleFilters(req.query, currentUser);
     if (and.length) query.$and = [...(query.$and || []), ...and];
-    // «До N км» — по настоящей точке (или району), её в запросе не выразить: считаем по лёгким записям
-    const total = maxKm
-      ? (await User.find(query, { telegramId: 1, locationExact: 1, locationFuzzy: 1, areaName: 1 }).lean()).filter((u) => (metersBetween(currentUser, u) ?? Infinity) <= maxKm * 1000).length
-      : await User.countDocuments(query);
-    res.json({ total, all: await appUsersCount() });
+    const myAnchor = userAnchorLngLat(currentUser);
+    const cityMaxM = cityStatus.radiusKm * 1000;
+    const total = scopeAll && !maxKm
+      ? await User.countDocuments(query)
+      : (
+          await User.find(query, { telegramId: 1, locationExact: 1, locationFuzzy: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1 }).lean()
+        ).filter((u) => {
+          if (!scopeAll && !arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM)) return false;
+          if (maxKm && (metersBetween(currentUser, u) ?? Infinity) > maxKm * 1000) return false;
+          return true;
+        }).length;
+    res.json({ total, all: await appUsersCount(), cityStatus });
   } catch (err: any) {
     console.warn('⚠️ /api/users/nearby-count:', err?.message || err);
     res.status(500).json({ error: 'Ошибка подсчёта' });
@@ -933,9 +1062,11 @@ const peopleReadLimit = rateLimit({ name: 'анкеты людей', windowMs: 6
 
 app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    await ensureHostStats();
+    await Promise.all([ensureHostStats(), ensureInvitedCounts()]);
     const tgUser = req.telegramUser!;
+    const scopeAll = req.query.scope === 'all';
     const currentUser = await User.findOne({ telegramId: tgUser.id });
+    const cityStatus = await cityStatusForUser(currentUser);
     const query = nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined);
     const { and, maxKm } = peopleFilters(req.query, currentUser);
     if (and.length) query.$and = [...(query.$and || []), ...and];
@@ -951,10 +1082,22 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
       }
     }
 
-    // Берём широко (все, кто подходит под фильтры, по свежести), считаем очки и отдаём страницу из 300 лучших.
-    // Внутри страницы — сначала новые для меня лица, виденные за 3 дня в конце
     const fields = peopleFeed ? { ...FEED_USER_FIELDS, openToCasual: 1 } : FEED_USER_FIELDS;
-    let candidates = await User.find(query, fields).sort({ lastActiveAt: -1 }).limit(3000).lean();
+    let candidates: any[];
+    if (scopeAll) {
+      // Для карты «🇧🇾 Вся Беларусь» обязательно берём жителей всех регионов + активных минчан, чтобы ни одно село не потерялось
+      const [regions, capital] = await Promise.all([
+        User.find({ ...query, cityId: { $exists: true, $nin: ['', 'minsk'] } }, fields).sort({ lastActiveAt: -1 }).limit(250).lean(),
+        User.find(query, fields).sort({ lastActiveAt: -1 }).limit(200).lean()
+      ]);
+      const seenIds = new Set<number>();
+      candidates = [...regions, ...capital].filter((u) => !seenIds.has(u.telegramId) && (seenIds.add(u.telegramId), true));
+    } else {
+      const myAnchor = userAnchorLngLat(currentUser);
+      const cityMaxM = cityStatus.radiusKm * 1000;
+      const raw = await User.find(query, fields).sort({ lastActiveAt: -1 }).limit(3500).lean();
+      candidates = raw.filter((u) => arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM));
+    }
     if (maxKm) candidates = candidates.filter((u) => (metersBetween(currentUser, u) ?? Infinity) <= maxKm * 1000);
     const ids = candidates.map((u) => u.telegramId);
     const [flags, ctx] = await Promise.all([getReactionFlags(tgUser.id, ids), currentUser ? buildRankContext(currentUser, ids, peopleFeed) : null]);
@@ -1046,9 +1189,11 @@ app.get('/api/wishes/kind/:kind/people', telegramAuthMiddleware as any, async (r
     const wishes = await Wish.find({ ...sameWish, ...exact, telegramId: { $ne: myId } }, { telegramId: 1 }).lean();
     const ids = [...new Set(wishes.map((w) => w.telegramId))];
     // Только те, чьи настройки «с кем хочу общаться» (пол, возраст) допускают меня
-    const people = await User.find({ ...visibleUserQuery(me, 0), telegramId: { $in: ids, $nin: me?.blockedUsers || [] }, $and: theirPreferencesAllow(me) })
+    const rawPeople = await User.find({ ...visibleUserQuery(me, 0), telegramId: { $in: ids, $nin: me?.blockedUsers || [] }, $and: theirPreferencesAllow(me) })
       .sort({ lastActiveAt: -1 })
-      .limit(100);
+      .limit(150);
+    const myAnchor = userAnchorLngLat(me);
+    const people = rawPeople.filter((u) => arePointsWithinMeters(myAnchor, userAnchorLngLat(u))).slice(0, 100);
     const mine = await Wish.findOne({ ...sameWish, telegramId: myId }).lean();
     const group = mine?.groupId ? await WishGroup.findById(mine.groupId, { status: 1, meetupId: 1 }).lean() : null;
     const flags = await getReactionFlags(myId, people.map((u) => u.telegramId));
@@ -1152,17 +1297,21 @@ function formatPublicUser(u: any, currentUser: any, flags?: ReactionFlags) {
     goesWith: u.goesWith,
     isEmpath: Boolean(u.isEmpath),
     isSupporter: Boolean(u.isSupporter) || undefined,
+    isBuddy: Boolean(u.isBuddy) || undefined,
     // «Свои видят своих»: пометка «Серьёзные отношения» видна СТРОГО когда отмечено у обоих
     mutualSerious: Boolean(currentUser?.openToSerious && u.openToSerious) || undefined,
     // Сколько сходок провёл и «🔥 Активный организатор» (hostStats.ts)
     hostedCount: hostInfo(u.telegramId)?.held || undefined,
     hostActive: hostInfo(u.telegramId)?.active || undefined,
+    invitedCount: invitedCountOf(u.telegramId) || undefined,
     attendedCount: attendedCount(u.telegramId),
     // «Хочется поныть» — только для эмпатов (и не прошедший)
     ventUntil: currentUser?.isEmpath && u.ventUntil && new Date(u.ventUntil).getTime() > Date.now() ? u.ventUntil : undefined,
     bio: u.bio,
     questionnaire: publicQuestionnaire(u.questionnaire),
     areaName: u.areaName,
+    cityId: u.cityId || 'minsk',
+    cityName: u.cityName || 'Минск',
     isTourist: u.isTourist,
     coordinates: [fuzzyCoords[1], fuzzyCoords[0]], // [lat, lng]
     distanceMeters,
@@ -1570,7 +1719,12 @@ app.get('/api/events', telegramAuthMiddleware as any, async (req: AuthenticatedR
     const category = typeof req.query.category === 'string' ? req.query.category : undefined;
 
     const now = Date.now();
-    const me = await User.findOne({ telegramId: tgUser.id }, { hiddenEvents: 1, isEmpath: 1, goals: 1, goal: 1, locationExact: 1, gender: 1, age: 1, areaName: 1 }).lean();
+    const scopeAll = req.query.scope === 'all';
+    const me = await User.findOne(
+      { telegramId: tgUser.id },
+      { hiddenEvents: 1, isEmpath: 1, goals: 1, goal: 1, locationExact: 1, gender: 1, age: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1, hasAgreedToRules: 1 }
+    ).lean();
+    const cityStatus = await cityStatusForUser(me);
     const mineQuery = { $or: [{ 'creator.telegramId': tgUser.id }, { 'participants.telegramId': tgUser.id }] };
     // Старое приложение просит прежний общий тип («Кафе и бар», «Арт, кино») — отдаём и новые, на которые его разделили
     const split = category ? SPLIT_CATEGORIES[category as EventCategory] : undefined;
@@ -1596,8 +1750,8 @@ app.get('/api/events', telegramAuthMiddleware as any, async (req: AuthenticatedR
     };
     // Свои и куда записан — даже дальше месяца; после сходки оставляем доступ к чату.
     // Свои прошедшие организатор видит ещё NO_SHOW_DAYS — чтобы отметить, кто не пришёл
-    const [feed, mine] = await Promise.all([
-      Event.find(feedQuery).sort({ dateTime: 1 }).limit(200),
+    const [rawFeed, mine] = await Promise.all([
+      Event.find(feedQuery).sort({ dateTime: 1 }).limit(300),
       Event.find({
         isActive: true,
         ...categoryQuery,
@@ -1609,6 +1763,9 @@ app.get('/api/events', telegramAuthMiddleware as any, async (req: AuthenticatedR
         .sort({ dateTime: 1 })
         .limit(100)
     ]);
+    const feed = scopeAll
+      ? rawFeed
+      : rawFeed.filter((ev) => isEventInUserReach(me, ev.location?.coordinates, ev.category, cityStatus.radiusKm));
 
     // Кто у меня «На связи»: я нажал 👋 и мне нажали
     const [myLikes, likesToMe] = await Promise.all([
@@ -1646,8 +1803,9 @@ app.get('/api/events', telegramAuthMiddleware as any, async (req: AuthenticatedR
         : audienceError(ev, me) || ((ev.tags || []).includes('empaths') && !me?.isEmpath ? 'Эта сходка только для эмпатов' : null);
     // «Стесняешься идти?» — тем, кто ещё не был на сходках (eventComfort.ts). Не получилось посчитать — лента важнее
     const comfort = await comfortFor(feed, me, tgUser.id, { now, force: admin }).catch(() => new Map());
-    const [, followedHosts, smartReasons] = await Promise.all([
+    const [, , followedHosts, smartReasons] = await Promise.all([
       ensureHostStats(),
+      ensureInvitedCounts(),
       followedHostIdsOf(tgUser.id).catch(() => new Set<number>()),
       smartReasonsForViewer(tgUser.id).catch(() => new Map<string, string>())
     ]);
@@ -1782,7 +1940,23 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
     }
 
     captureAnalytics(tgUser.id,'gulyai_meetup_created');
-    res.status(201).json(formatEvent(newEvent, tgUser.id));
+    // Вторая и следующие сходки — повод поблагодарить организатора и предложить донат.
+    // Старым организаторам учитываем сохранённые сходки; дальше счётчик переживает удаление и передачу.
+    let donateBannerEligible = false;
+    try {
+      const previousCount = user?.donateMeetupsCreated == null
+        ? await Event.countDocuments({ 'creator.telegramId': tgUser.id, _id: { $ne: newEvent._id } })
+        : 0;
+      const counted = await User.findOneAndUpdate(
+        { telegramId: tgUser.id },
+        [{ $set: { donateMeetupsCreated: { $add: [{ $ifNull: ['$donateMeetupsCreated', previousCount] }, 1] } } }],
+        { new: true, projection: { donateMeetupsCreated: 1 } }
+      );
+      donateBannerEligible = (counted?.donateMeetupsCreated || 0) >= 2;
+    } catch {
+      // Ошибка счётчика доната не должна мешать публикации уже созданной сходки.
+    }
+    res.status(201).json({ ...formatEvent(newEvent, tgUser.id), donateBannerEligible });
 
     // Организатору: по желанию свой чат для участников и приветствие через «Написать участникам»
     sendTelegramMessage(tgUser.id, EVENT_MESSAGE_TEXTS.createdTip(eventSummaryHtml(newEvent)), 'Открыть сходку', eventAppPath(newEvent));
@@ -2524,7 +2698,7 @@ app.get('/api/users/seed', async (_req: Request, res: Response) => {
 
 // Проверка, что сервер жив (для «будильника», который не даёт серверу уснуть)
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, meetupAnalyticsVersion: 1, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, time: new Date().toISOString() });
+  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, time: new Date().toISOString() });
 });
 
 // Product analytics: authenticated, allowlisted, and opt-in through the current privacy notice.

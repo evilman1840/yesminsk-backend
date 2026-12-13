@@ -17,6 +17,8 @@ import { PROPOSAL_FALLBACK_PLACES } from './data/wishProposals';
 import { PROPOSAL_TEXTS as T, WISH_TEXTS as W, SUGGEST_TEXTS as SG } from './texts';
 import { parsePlaceText, suggestPlace } from './placeSuggestions';
 import { parseRuTime } from './utils/parseRuTime';
+import { userAnchorLngLat } from './utils/cityScope';
+import { isMinskUser, userCityCenter } from './utils/userLocation';
 
 /**
  * «Хочу сходить» без организатора: когда в группе набирается PROPOSE_AT человек, бот сам предлагает
@@ -41,22 +43,34 @@ const isDaytime = (now = new Date()) => {
   return h >= 10 && h < 22;
 };
 
-// Место, до которого всем участникам группы в сумме ближе всего (точки людей — точные, наружу не уходят).
-// Одного человека с окраины это не перетянет. Нет точек — место с лучшим рейтингом
-async function closestToGroup<T extends { location: { coordinates: number[] }; rating?: number | null }>(group: IWishGroup, places: T[]): Promise<T | null> {
-  if (!places.length) return null;
+const MAX_PROPOSAL_PLACE_DISTANCE_M = 20_000;
+
+async function loadGroupUsers(group: IWishGroup) {
   const ids = (await Wish.find({ groupId: group._id, status: { $in: ['matched', 'fulfilled'] } }, { telegramId: 1 }).lean()).map((w) => w.telegramId);
-  const users = await User.find({ telegramId: { $in: ids } }, { locationExact: 1, locationFuzzy: 1 }).lean();
-  const points = users
-    .map((u) => u.locationExact?.coordinates || u.locationFuzzy?.coordinates)
-    .filter((c): c is [number, number] => Array.isArray(c) && c.length === 2);
-  if (!points.length) return [...places].sort((x, y) => (y.rating || 0) - (x.rating || 0))[0];
-  const total = (pl: T) => points.reduce((sum, [lng, lat]) => sum + calculateDistanceMeters(lat, lng, pl.location.coordinates[1], pl.location.coordinates[0]), 0);
-  return places.reduce((best, pl) => (total(pl) < total(best) ? pl : best));
+  return ids.length
+    ? User.find({ telegramId: { $in: ids } }, { telegramId: 1, cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1, locationFuzzy: 1 }).lean()
+    : [];
 }
 
-// Где встречаться: место группы → место из «Мест» подходящего типа → точка встречи для этого вида
+// Место в пределах города группы (до 20 км), до которого всем участникам группы в сумме ближе всего
+async function closestToGroup<T extends { location: { coordinates: number[] }; rating?: number | null }>(
+  users: any[],
+  places: T[]
+): Promise<T | null> {
+  if (!places.length) return null;
+  const points = users.map((u) => userAnchorLngLat(u)).filter((c): c is [number, number] => Array.isArray(c) && c.length === 2);
+  if (!points.length) return null;
+  const avgDistance = (pl: T) =>
+    points.reduce((sum, [lng, lat]) => sum + calculateDistanceMeters(lat, lng, pl.location.coordinates[1], pl.location.coordinates[0]), 0) /
+    points.length;
+  const localPlaces = places.filter((pl) => avgDistance(pl) <= MAX_PROPOSAL_PLACE_DISTANCE_M);
+  if (!localPlaces.length) return null;
+  return localPlaces.reduce((best, pl) => (avgDistance(pl) < avgDistance(best) ? pl : best));
+}
+
+// Где встречаться: место группы → место из «Мест» подходящего типа в этом же городе → точка встречи для прогулки (а для кафе вне Минска спросим самих жителей!)
 async function placeFor(group: IWishGroup) {
+  const users = await loadGroupUsers(group);
   if (group.placeId && mongoose.Types.ObjectId.isValid(group.placeId)) {
     const p = await Place.findById(group.placeId).lean();
     if (p) return { placeId: String(p._id), placeName: p.name, coords: [p.location.coordinates[1], p.location.coordinates[0]] as [number, number] };
@@ -65,11 +79,25 @@ async function placeFor(group: IWishGroup) {
   // Типы мест по порядку — это приоритет: для кофе сначала кофейни, кафе — только если кофеен нет
   for (const type of tpl?.placeTypes || []) {
     const places = await Place.find({ category: type }).lean();
-    const p = await closestToGroup(group, places);
+    const p = await closestToGroup(users, places);
     if (p) return { placeId: String(p._id), placeName: p.name, coords: [p.location.coordinates[1], p.location.coordinates[0]] as [number, number] };
   }
-  const fb = PROPOSAL_FALLBACK_PLACES[group.kind];
-  return fb ? { placeName: fb.name, coords: fb.coords, note: fb.note } : null;
+  const sample = users[0];
+  const minskGroup = !sample || isMinskUser(sample);
+  if (minskGroup) {
+    const fb = PROPOSAL_FALLBACK_PLACES[group.kind];
+    return fb ? { placeName: fb.name, coords: fb.coords, note: fb.note } : null;
+  }
+  if (group.kind === 'walk' && sample) {
+    const cityName = (sample.cityName || 'В центре города').trim();
+    const [cLng, cLat] = userCityCenter(sample);
+    return {
+      placeName: `${cityName}, в центре`,
+      coords: [cLat, cLng] as [number, number],
+      note: 'Встречаемся в центре, а точный ориентир выберем вместе в чате встречи 🚶'
+    };
+  }
+  return null;
 }
 
 // Создать предложение для группы (force — по кнопке автора, даже если людей меньше порога)
@@ -532,7 +560,8 @@ export async function handleWishesCommand(message: any): Promise<boolean> {
 // Предложить место группе (ответом боту или из приложения). Возвращает текст ответа человеку
 export async function suggestGroupPlace(group: IWishGroup, fromId: number, text: string): Promise<{ ok: boolean; message: string }> {
   if (group.proposal) return { ok: false, message: SG.groupAlready(group.proposal.placeName) };
-  const parsed = await parsePlaceText(text);
+  const sender = await User.findOne({ telegramId: fromId }, { cityName: 1 }).lean();
+  const parsed = await parsePlaceText(text, sender?.cityName || 'Минск');
   if (!parsed) return { ok: false, message: SG.notFound };
   const ok = await proposeForGroup(group, true, { placeName: parsed.name, coords: parsed.coords });
   const tpl = await EventTemplate.findOne({ key: group.kind }, { placeTypes: 1 }).lean();

@@ -11,6 +11,8 @@ import { theirPreferencesAllow } from './preferences';
 import { freeSeats, joinBlockReason } from './eventJoin';
 import { eventSummaryHtml, eventAppPath } from './eventNotify';
 import { invitePoint, isKnownArea, nearestArea } from './utils/userLocation';
+import { isEventInUserReach } from './utils/cityScope';
+import { inCityPhrase } from './data/belarusCities';
 import { calculateDistanceMeters } from './utils/geoUtils';
 import { escapeHtml, markCannotMessage, sendTelegramMessage, userMentionHtml } from './utils/telegramNotify';
 import { isAdmin, adminIds } from './news';
@@ -814,6 +816,9 @@ async function buildMatchesForEvent(ev: IEvent, now: number) {
       age: 1,
       isEmpath: 1,
       areaName: 1,
+      cityId: 1,
+      cityName: 1,
+      cityCenter: 1,
       isTourist: 1,
       locationExact: 1,
       locationManual: 1,
@@ -850,6 +855,7 @@ async function buildMatchesForEvent(ev: IEvent, now: number) {
 
     const pt = invitePoint(u);
     const meters = pt ? calculateDistanceMeters(pt[1], pt[0], evLat, evLng) : null;
+    if (!isEventInUserReach(u, ev.location?.coordinates, ev.category)) continue;
     if (areaScopeOnly) {
       const sameArea = Boolean(evArea && u.areaName === evArea);
       if (!sameArea && (meters === null || meters > AREA_RADIUS_M)) continue;
@@ -916,10 +922,11 @@ async function buildMatchesForEvent(ev: IEvent, now: number) {
 
   if (chosen.length > 0) {
     const trialNote = ev.smartGather?.freeTrial ? ' <i>(пробный Умный сбор - бесплатно)</i>' : '';
+    const hostCity = inCityPhrase((host as any)?.cityId, (host as any)?.cityName);
     sendTelegramMessage(
       hostId,
       `🎯 <b>Умный сбор запущен для «${escapeHtml(ev.title)}»!</b>${trialNote}\n\n` +
-        `Подобрали <b>${chosen.length}</b> активных ребят по Минску под твою тему и бюджет.\n` +
+        `Подобрали <b>${chosen.length}</b> активных ребят ${escapeHtml(hostCity)} под твою тему и бюджет.\n` +
         `Доставим приглашение бережно: в персональных подборках бота и в разделе «Для тебя» внутри приложения 🤗`,
       'Открыть мою встречу',
       eventAppPath(ev)
@@ -1119,9 +1126,10 @@ async function deliverSmartBundles(now: number) {
         await markCannotMessage(u.telegramId);
       }
     } else {
+      const userInCity = inCityPhrase((u as any)?.cityId, (u as any)?.cityName);
       const lines = [
         `🎯 <b>Подобрали под твои интересы (${valid.length})</b>`,
-        `<i>Только живые встречи в Минске под твою анкету и бюджет:</i>`,
+        `<i>Только живые встречи ${escapeHtml(userInCity)} под твою анкету и бюджет:</i>`,
         ''
       ];
       for (const { match, ev } of valid) {
@@ -1828,6 +1836,9 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
             age: 1,
             isEmpath: 1,
             areaName: 1,
+            cityId: 1,
+            cityName: 1,
+            cityCenter: 1,
             isTourist: 1,
             locationExact: 1,
             locationManual: 1,
@@ -1926,6 +1937,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
           const hiddenCatCount = Number(myPref?.hiddenCategories?.[ev.category] || 0);
 
           const [evLng, evLat] = ev.location.coordinates;
+          if (!isEventInUserReach(me, ev.location?.coordinates, ev.category)) continue;
           const evArea = nearestArea(ev.location.coordinates);
           const meters = pt ? calculateDistanceMeters(pt[1], pt[0], evLat, evLng) : null;
           const sched = scheduleBonus(me, ev.dateTime);

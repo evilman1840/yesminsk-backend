@@ -9,6 +9,8 @@ import { User } from './models/User';
 import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
 import { sendTelegramPhoto, isCachedPhoto } from './utils/telegramFile';
 import { isAdmin, adminIds } from './news';
+import { arePointsWithinMeters, userAnchorLngLat } from './utils/cityScope';
+import { inBelarusBounds } from './data/belarusCities';
 
 /* ======================================================================
  * Адреса для приложения
@@ -63,13 +65,18 @@ async function savedCountsCached() {
 export function setupPlacesRoutes(app: Express) {
   app.get('/api/places', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
     try {
+      const scopeAll = req.query.scope === 'all';
       const [places, counts, me, savedCounts] = await Promise.all([
-        Place.find({}).sort({ createdAt: -1 }).limit(300),
+        Place.find({}).sort({ createdAt: -1 }).limit(400),
         PlaceTip.aggregate([{ $group: { _id: '$placeId', n: { $sum: 1 } } }]),
-        User.findOne({ telegramId: req.telegramUser!.id }, { savedPlaces: 1, hiddenPlaces: 1 }).lean(),
+        User.findOne(
+          { telegramId: req.telegramUser!.id },
+          { savedPlaces: 1, hiddenPlaces: 1, cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1 }
+        ).lean(),
         // Сколько людей сохранили каждое место (считаем раз в 5 минут, а не на каждый запрос)
         savedCountsCached()
       ]);
+      const myAnchor = userAnchorLngLat(me);
       const countById = new Map(counts.map((c) => [String(c._id), c.n]));
       // Авторы мест: у старых мест без автора — автор проекта
       const fallbackAuthor = adminIds()[0];
@@ -82,7 +89,13 @@ export function setupPlacesRoutes(app: Express) {
       const hidden = new Set(me?.hiddenPlaces || []);
       res.json(
         places
-          .filter((p) => !hidden.has(p._id.toString()) || saved.has(p._id.toString()))
+          .filter((p) => {
+            const id = p._id.toString();
+            if (saved.has(id)) return true;
+            if (hidden.has(id)) return false;
+            if (scopeAll) return true;
+            return arePointsWithinMeters(myAnchor, p.location?.coordinates);
+          })
           .map((p) => {
             const id = p._id.toString();
             const total = savedById.get(id) || 0;
@@ -366,14 +379,16 @@ const previewHtml = (d: Draft) =>
 /* ---------- Поиск адреса (OpenStreetMap) ---------- */
 
 const FILLER_RE = /(?:^|[\s,]+)(у|возле|около|напротив|рядом\s+с|за|перед|во\s+дворе|вход|подъезд|этаж)(?=[\s,.]|$).*$/i;
-const inMinskArea = (lat: number, lng: number) => lat > 53.3 && lat < 54.6 && lng > 26.8 && lng < 28.6;
+const inMinskArea = (lat: number, lng: number) => inBelarusBounds(lat, lng);
 
-export async function geocode(address: string): Promise<{ coords: [number, number]; label: string } | null> {
+export async function geocode(address: string, cityName = 'Минск'): Promise<{ coords: [number, number]; label: string } | null> {
+  const cleanCity = (cityName || 'Минск').trim();
   const variants = [address, address.replace(FILLER_RE, '').trim(), address.split(',')[0].trim()].filter(
     (v, i, a) => v && a.indexOf(v) === i
   );
   for (const v of variants) {
-    const q = v.toLowerCase().includes('минск') || v.toLowerCase().includes('беларусь') ? v : `Беларусь, Минск, ${v}`;
+    const low = v.toLowerCase();
+    const q = low.includes(cleanCity.toLowerCase()) || low.includes('беларусь') ? v : `Беларусь, ${cleanCity}, ${v}`;
     try {
       const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`, {
         headers: { 'User-Agent': 'YesMinskApp/1.0 (https://yesminsk.com)', 'Accept-Language': 'ru' }

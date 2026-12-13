@@ -9,6 +9,7 @@ import { PEOPLE_TEXTS as T } from './texts';
 import { CUSTOM_WISH } from './wishes';
 import { isOwnPhotoUrl } from './avatars';
 import { CORE_QUESTIONS, Questionnaire } from './profile/questionnaire';
+import { invitedCountOf } from './invites';
 
 /**
  * Порядок во вкладке «Люди» и на карте: по тому, что сближает (общие интересы и планы, близость, как человек ходит),
@@ -98,6 +99,9 @@ export function scoreUser(u: any, ctx: RankContext, flags?: { iLiked: boolean; l
   if (hasOwnPhoto(u)) s += 2;
   if (u.bio && String(u.bio).trim().length >= 10) s += 1;
   if (u.availableUntil && new Date(u.availableUntil).getTime() > now) s += 8;
+  // «👑 Зорка ГУЛЯЙ!» (привёл 3+ друзей) и «🌟 Бадди ГУЛЯЙ!» (волонтёр-помощник) — бонус в ленте города
+  if (invitedCountOf(u.telegramId) >= 3) s += 2;
+  if (u.isBuddy) s += 3;
 
   // Равные шансы: кого и так много зовут — чуть ниже, новичкам первых дней — чуть выше
   s -= Math.min(3, (ctx.likesIn.get(u.telegramId) || 0) / 10);

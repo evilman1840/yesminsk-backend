@@ -11,6 +11,7 @@ import { isAdmin, adminIds } from './news';
 import { NO_PHOTO } from './avatars';
 import { escapeHtml, sendTelegramMessage, userMentionHtml } from './utils/telegramNotify';
 import { AREA_COORDINATES } from './profile/areas';
+import { findCityByName } from './data/belarusCities';
 
 /**
  * Находки из Threads для ГУЛЯЙ!:
@@ -47,6 +48,7 @@ interface IThreadsDraft {
   category: EventCategory;
   customCategory?: string;
   dateTime?: Date;
+  cityName?: string;
   locationName: string;
   searchAddress: string;
   coords: [number, number]; // [lat, lng]
@@ -76,6 +78,7 @@ const ThreadsDraftSchema = new Schema<IThreadsDraft>(
     category: { type: String, enum: EVENT_CATEGORIES, default: 'other' },
     customCategory: { type: String, default: '' },
     dateTime: { type: Date },
+    cityName: { type: String, default: 'Минск' },
     locationName: { type: String, default: 'Минск' },
     searchAddress: { type: String, default: '' },
     coords: { type: [Number], default: () => [...MINSK_CENTER] },
@@ -223,19 +226,20 @@ const ParsedThreads = z.object({
   kind: z
     .enum(['meetup', 'host', 'seeker', 'skip'])
     .describe(
-      'meetup - конкретная будущая встреча/сходка/мероприятие в Минске; host - регулярный клуб/ведущий/расписание в Минске без одной точной даты; seeker - человек ищет компанию («не с кем пойти»); skip - прошедшая дата, другой город (не Минск), чистая реклама товара/услуги без групповой встречи'
+      'meetup - конкретная будущая встреча/сходка/мероприятие в любом городе или селе Беларуси; host - регулярный клуб/ведущий/расписание в Беларуси без одной точной даты; seeker - человек из Беларуси ищет компанию («не с кем пойти»); skip - прошедшая дата, другая страна (не Беларусь: Москва, Варшава, Вильнюс и т.д.), чистая реклама товара/услуги без групповой встречи'
     ),
-  skipReason: z.string().describe('Если kind = skip, коротко почему (например: «Уже прошло 25 октября» или «Гродно, не Минск»). Иначе пусто'),
+  skipReason: z.string().describe('Если kind = skip, коротко почему (например: «Уже прошло 25 октября» или «Варшава, не Беларусь»). Иначе пусто'),
+  cityName: z.string().describe('Город или населённый пункт Беларуси из поста в именительном падеже: «Минск», «Гродно», «Брест», «Гомель», «Витебск», «Могилёв», «Лида», «Полоцк» и т.д. Если не указан явно, но контекст белорусский - «Минск»'),
   title: z.string().describe('Короткое тёплое название встречи или клуба до 85 символов, без капслока и без длинных тире'),
   summary: z
     .string()
     .describe('2-3 живые понятные фразы своими словами на «ты», что за встреча, для кого и что в программе. Не копируй чужой текст дословно, без длинных тире'),
   category: z.enum(PARSE_CATEGORIES),
   customCategory: z.string().describe('Если category = other, короткое название вида: «Книжный клуб», «Театр», «Керамика», «Баня». Иначе пусто'),
-  startDate: z.string().describe('Ближайшая будущая дата встречи в Минске YYYY-MM-DD. Если точной даты нет, пусто'),
+  startDate: z.string().describe('Ближайшая будущая дата встречи YYYY-MM-DD. Если точной даты нет, пусто'),
   startTime: z.string().describe('Время начала HH:MM по 24ч формату (например 19:00). Если в посте только день без часа, поставь 19:00'),
-  locationName: z.string().describe('Где проходит в Минске: название места и улица/метро/район, например «Хостел Урбан, ул. Заборского 3» или «м. Кунцевщина»'),
-  searchAddress: z.string().describe('Чистый адрес или ориентир в Минске для поиска на карте: улица и дом, название станции метро или район Минска'),
+  locationName: z.string().describe('Где проходит: город (если не Минск), название места и улица/ориентир, например «Гродно, ул. Советская 14» или «Хостел Урбан, ул. Заборского 3»'),
+  searchAddress: z.string().describe('Чистый адрес или ориентир внутри города для поиска на карте: улица и дом, парк или район'),
   payment: z.enum(['free', 'donation', 'paid', 'unknown']).describe('free - точно бесплатно/вход свободный; donation - донат/свободная оплата; paid - платно; unknown - в тексте не сказано'),
   priceByn: z.number().nullable().describe('Сумма в BYN числом, если явно указана в посте, иначе null'),
   priceNote: z.string().describe('Короткое пояснение по оплате до 50 символов, если суммы нет или есть нюанс: «Уточняется у автора», «Донат по желанию», «Вход свободный»'),
@@ -249,24 +253,24 @@ const ParsedThreads = z.object({
     )
 });
 
-const SYSTEM_PROMPT = `Ты помогаешь Мише (создателю минского Telegram-приложения для дружеских встреч и компаний «ГУЛЯЙ!») разбирать посты из Threads.
+const SYSTEM_PROMPT = `Ты помогаешь Мише (создателю белорусского Telegram-приложения для дружеских встреч и компаний «ГУЛЯЙ!») разбирать посты из Threads по всей Беларуси (Минск, Гродно, Брест, Гомель, Витебск, Могилёв, райцентры и сёла).
 Правила:
-1. Пиши по-русски, живо, тепло, БЕЗ длинных тире (используй обычный дефис «-», никогда не ставь «—» или «–»).
-2. Если в посте несколько городов (например, Минск 5 декабря, Гродно 6 декабря) - бери ТОЛЬКО Минск и минскую дату!
+1. Пиши по-русски (даже если пост на белорусском), живо, тепло, БЕЗ длинных тире (используй обычный дефис «-», никогда не ставь «—» или «–»).
+2. Подходят встречи, клубы и поиск компании в ЛЮБОМ городе или селе Беларуси. Укажи этот город в поле cityName (например, «Гродно», «Брест», «Лида», «Минск»). Если пост про город за пределами Беларуси (Москва, Питер, Варшава, Вильнюс и т.д.) - ставь kind: "skip".
 3. Если в посте нет года - ориентируйся на сегодняшнюю дату, выбирай ближайшую дату. Если все даты в посте уже прошли относительно сегодняшнего дня - ставь kind: "skip" (кроме случая, когда это явный регулярный клуб каждую неделю/месяц - тогда kind: "host").
 4. Цену НЕ додумывай: если про деньги ничего не сказано, ставь payment: "unknown" и priceNote: "Условия у автора в посте", а НЕ "free"!
 5. В authorReplies напиши РОВНО 3 разных варианта комментария от лица Миши под пост автора в Threads:
    - ВСЕГДА обращайся к автору строго на «вы» («ваш», «вы», «приходите», «заглядывайте»). Никакого «ты» или «твой»!
    - Каждый вариант строго ДО 165 символов и БЕЗ ссылок (ссылку бот подставит сам).
-   - Делай РЕАЛЬНЫЙ, осмысленный комплимент именно по содержанию поста (отметь конкретную тему, книгу, формат, район, атмосферу или подачу автора). Избегай пустых штампов вроде «Классная идея!», «Здорово придумали!», «Отличная инициатива!».
-   - Понятно объясняй, что «ГУЛЯЙ!» - это Telegram-приложение для встреч и поиска компании в Минске, и что ты добавил анонс в раздел «Встречи» (Сходки).
+   - Делай РЕАЛЬНЫЙ, осмысленный комплимент именно по содержанию поста (отметь конкретную тему, книгу, формат, город, атмосферу или подачу автора). Избегай пустых штампов вроде «Классная идея!», «Здорово придумали!», «Отличная инициатива!».
+   - Понятно объясняй, что «ГУЛЯЙ!» - это Telegram-приложение для встреч и поиска компании во всех городах Беларуси, и что ты добавил анонс на карту их города в раздел «Встречи» (Сходки).
    - Все 3 варианта должны реально отличаться по формулировке, интонации и акценту, чтобы ответы под разными постами не выглядели шаблонными:
      * для meetup:
-       1) тёплый конкретный отклик по смыслу поста + «добавил ваш анонс во Встречи (Сходки) в нашем ТГ-приложении ГУЛЯЙ! для Минска»;
-       2) короткий живой разговорный на «вы» (про то, что минчане часто ищут именно такой формат, поэтому выложил во Встречи в Telegram-приложении ГУЛЯЙ!);
-       3) с акцентом на пользу для автора (что в ТГ-приложении ГУЛЯЙ! в разделе «Встречи» удобно собирать участников и можно забрать карточку в своё управление).
-     * для host: 3 разных варианта на «вы» с реальным комплиментом по теме/формату клуба и предложением бесплатно выкладывать анонсы в раздел «Встречи» (Сходки) в Telegram-приложении ГУЛЯЙ! для Минска, чтобы люди не терялись в комментариях.
-     * для seeker: 3 разных варианта на «вы» с живой поддержкой по смыслу запроса и советом заглянуть в Telegram-приложение ГУЛЯЙ! (раздел «Встречи» / Сходки), где минчане ищут компанию на прогулки и события без дейтинга.`;
+       1) тёплый конкретный отклик по смыслу поста + «добавил ваш анонс на карту города во Встречи (Сходки) в нашем ТГ-приложении ГУЛЯЙ!»;
+       2) короткий живой разговорный на «вы» (про то, что жители этого города часто ищут именно такой формат, поэтому выложил во Встречи в Telegram-приложении ГУЛЯЙ!);
+       3) с акцентом на пользу для автора (что в ТГ-приложении ГУЛЯЙ! в разделе «Встречи» удобно собирать участников своего города и можно забрать карточку в своё управление).
+     * для host: 3 разных варианта на «вы» с реальным комплиментом по теме/формату клуба и предложением бесплатно выкладывать анонсы на карту своего города в раздел «Встречи» (Сходки) в Telegram-приложении ГУЛЯЙ!, чтобы люди не терялись в комментариях.
+     * для seeker: 3 разных варианта на «вы» с живой поддержкой по смыслу запроса и советом заглянуть в Telegram-приложение ГУЛЯЙ! (выбрать свой город в Беларуси), где люди рядом ищут компанию на прогулки и события без дейтинга.`;
 
 let anthropicClient: Anthropic | null = null;
 const getClient = () => (anthropicClient ||= new Anthropic());
@@ -282,18 +286,24 @@ function parseMinskDateTime(dateStr: string, timeStr: string): Date | undefined 
   return Number.isFinite(d.getTime()) ? d : undefined;
 }
 
-async function resolveMinskCoords(searchAddress: string, locationName: string): Promise<{ coords: [number, number]; exact: boolean }> {
+async function resolveMinskCoords(searchAddress: string, locationName: string, cityName = 'Минск'): Promise<{ coords: [number, number]; exact: boolean }> {
+  const knownCity = findCityByName(cityName);
+  const targetCity = knownCity?.name || cityName || 'Минск';
+  const isMinsk = !knownCity || knownCity.slug === 'minsk';
   for (const candidate of [searchAddress, locationName].map((s) => s.trim()).filter(Boolean)) {
-    const found = await geocode(candidate).catch(() => null);
+    const found = await geocode(candidate, targetCity).catch(() => null);
     if (found?.coords) return { coords: found.coords, exact: true };
-    const low = candidate.toLowerCase();
-    for (const [area, [lat, lng]] of Object.entries(AREA_COORDINATES)) {
-      const words = area.toLowerCase().split(/[\/\s,]+/).filter((w) => w.length >= 4);
-      if (words.some((w) => low.includes(w.slice(0, Math.max(4, w.length - 1))))) {
-        return { coords: [lat, lng], exact: false };
+    if (isMinsk) {
+      const low = candidate.toLowerCase();
+      for (const [area, [lat, lng]] of Object.entries(AREA_COORDINATES)) {
+        const words = area.toLowerCase().split(/[\/\s,]+/).filter((w) => w.length >= 4);
+        if (words.some((w) => low.includes(w.slice(0, Math.max(4, w.length - 1))))) {
+          return { coords: [lat, lng], exact: false };
+        }
       }
     }
   }
+  if (knownCity) return { coords: [...knownCity.coords], exact: false };
   return { coords: [...MINSK_CENTER], exact: false };
 }
 
@@ -348,8 +358,8 @@ const paymentLine = (d: IThreadsDraft) => {
 
 const KIND_HEADER: Record<DraftKind, string> = {
   meetup: '🌐 <b>Находка из Threads: готовая встреча</b>',
-  host: '🌟 <b>Постоянный ведущий / клуб в Минске</b>',
-  seeker: '🙋 <b>Человек ищет компанию в Минске</b>',
+  host: '🌟 <b>Постоянный ведущий / клуб в Беларуси</b>',
+  seeker: '🙋 <b>Человек ищет компанию</b>',
   skip: '⏭ <b>Похоже, мимо (проверь глазами)</b>'
 };
 
@@ -418,7 +428,7 @@ function buildOutreachPack(eventId: string, authorReplies?: string[] | string) {
   const commentWithLink = commentsWithLink[0];
   const commentNoLink = fitCopyWithTail(leads[0], `В Telegram: @${botName} (раздел «Встречи»)`);
   const dmClaim = fitCopyWithTail(
-    'Здравствуйте! Я Миша, создатель Telegram-приложения ГУЛЯЙ! для встреч и компаний в Минске 🤗 Добавил ваш анонс во Встречи (Сходки) и на карту.',
+    'Здравствуйте! Я Миша, создатель белорусского Telegram-приложения ГУЛЯЙ! для встреч и компаний 🤗 Добавил ваш анонс во Встречи (Сходки) и на карту города.',
     `Забрать карточку себе: ${claimLink}`
   );
   return { botName, eventLink, claimLink, commentsWithLink, commentWithLink, commentNoLink, dmClaim };
@@ -650,7 +660,7 @@ export async function handleThreadsEditMessage(message: any): Promise<boolean> {
   if (parsed.location) {
     d.locationName = noLongDash(parsed.location).slice(0, 150);
     d.searchAddress = d.locationName;
-    const geo = await resolveMinskCoords(d.searchAddress, d.locationName);
+    const geo = await resolveMinskCoords(d.searchAddress, d.locationName, d.cityName || 'Минск');
     d.coords = geo.coords;
     d.coordsExact = geo.exact;
   }
@@ -792,10 +802,12 @@ export async function handleThreadsLinkMessage(message: any): Promise<boolean> {
       }
 
       const dateTime = parsed.startDate ? parseMinskDateTime(parsed.startDate, parsed.startTime) : undefined;
+      const detectedCity = noLongDash((parsed.cityName || 'Минск').trim()).slice(0, 50) || 'Минск';
+      const fallbackCenter = findCityByName(detectedCity)?.coords || MINSK_CENTER;
       const geo =
         parsed.kind === 'meetup' || parsed.searchAddress || parsed.locationName
-          ? await resolveMinskCoords(parsed.searchAddress || '', parsed.locationName || '')
-          : { coords: [...MINSK_CENTER] as [number, number], exact: false };
+          ? await resolveMinskCoords(parsed.searchAddress || '', parsed.locationName || '', detectedCity)
+          : { coords: [...fallbackCenter] as [number, number], exact: false };
 
       const authorReplies = (parsed.authorReplies || [])
         .map((r) => noLongDashMultiline(r || '').trim().slice(0, 400))
@@ -810,9 +822,10 @@ export async function handleThreadsLinkMessage(message: any): Promise<boolean> {
         rawText: [post.text, manualBody].filter(Boolean).join('\n\n').slice(0, 2000),
         kind: parsed.kind,
         skipReason: noLongDash(parsed.skipReason || ''),
-        title: noLongDash(parsed.title || 'Встреча в Минске').slice(0, 100),
+        title: noLongDash(parsed.title || `Встреча (${detectedCity})`).slice(0, 100),
         summary: noLongDashMultiline(parsed.summary || '').slice(0, 550),
         category: (parsed.category as EventCategory) || 'other',
+        cityName: detectedCity,
         customCategory: noLongDash(parsed.customCategory || '').slice(0, 30),
         dateTime,
         locationName: noLongDash(parsed.locationName || 'Минск').slice(0, 150),

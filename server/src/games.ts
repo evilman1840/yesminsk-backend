@@ -139,6 +139,7 @@ const GameMatch = model(
         photosHidden: Boolean,
         goals: [String],
         areaName: String,
+        cityId: String,
         blockedUsers: [Number]
       }
     },
@@ -268,12 +269,15 @@ export const randomNick = (taken?: string) => {
 };
 
 export async function makePlayer(telegramId: number, incognito: boolean, takenNick?: string, withUsername = false): Promise<Player> {
-  const u: any = await User.findOne({ telegramId }, { firstName: 1, avatarUrl: 1, photosHidden: 1, username: 1 }).lean();
+  const u: any = await User.findOne({ telegramId }, { firstName: 1, avatarUrl: 1, photosHidden: 1, username: 1, cityName: 1, cityId: 1 }).lean();
   const [nickEmoji, nick] = randomNick(takenNick);
+  const baseName = u?.firstName || 'Игрок';
+  const cityLabel = (u?.cityName || 'Минск').trim();
+  const citySuffix = !incognito && cityLabel ? ` · ${cityLabel}` : '';
   return {
     telegramId,
     incognito,
-    firstName: u?.firstName || 'Игрок',
+    firstName: `${baseName}${citySuffix}`,
     avatar: u && !u.photosHidden ? avatarFor(telegramId, u.avatarUrl) : '',
     nick,
     nickEmoji,
@@ -386,10 +390,12 @@ export function compatible(a: any, aIncognito: boolean, b: any, bIncognito: bool
   return preferencesAllow(a, b) && preferencesAllow(b, a);
 }
 
-// Чем больше общего, тем раньше сводим
+// Чем больше общего, тем раньше сводим: в приоритете земляки из одного города, дальше — общие интересы и район
 export function closeness(a: any, b: any): number {
-  const shared = (a.goals || []).filter((g: string) => (b.goals || []).includes(g)).length;
-  return shared * 2 + (a.areaName && a.areaName === b.areaName && a.areaName !== 'Минск' ? 3 : 0);
+  const sameCity = (a?.cityId || 'minsk') === (b?.cityId || 'minsk') ? 10 : 0;
+  const shared = (a?.goals || []).filter((g: string) => (b?.goals || []).includes(g)).length;
+  const sameArea = a?.areaName && a.areaName === b?.areaName && a.areaName !== 'Минск' ? 3 : 0;
+  return sameCity + shared * 2 + sameArea;
 }
 
 // Изменить партию: версия +1, срок хранения по новому статусу, разбудить ждущих
@@ -450,6 +456,7 @@ export const seekProfile = (u: any) => ({
   photosHidden: u?.photosHidden,
   goals: u?.goals?.length ? u.goals : u?.goal ? [u.goal] : [],
   areaName: u?.areaName,
+  cityId: u?.cityId || 'minsk',
   blockedUsers: u?.blockedUsers || []
 });
 
@@ -473,7 +480,15 @@ async function tryPair(mine: any): Promise<any | null> {
   const mySeek = { ...mine.seek, telegramId: me.telegramId };
   const fits = others
     .filter((o: any) => compatible(mySeek, me.incognito, { ...o.seek, telegramId: o.players[0].telegramId }, o.players[0].incognito))
-    .map((o: any) => ({ o, score: me.incognito || o.players[0].incognito ? 0 : closeness(mySeek, o.seek) }))
+    .map((o: any) => ({
+      o,
+      score:
+        me.incognito || o.players[0].incognito
+          ? (mySeek.cityId || 'minsk') === (o.seek?.cityId || 'minsk')
+            ? 10
+            : 0
+          : closeness(mySeek, o.seek)
+    }))
     .sort((a, b) => b.score - a.score);
   if (!fits.length) return null;
 
@@ -554,11 +569,15 @@ async function callSubscribers(kind: 'wave' | 'evening', seeker?: any, game: Cal
   const fresh = { $or: [{ gameNotifiedAt: { $exists: false } }, { gameNotifiedAt: { $lt: since } }] };
   const users: any[] = await User.find(
     { gameNotify: true, canMessage: { $ne: false }, telegramId: { $nin: exclude }, ...fresh },
-    { telegramId: 1, blockedUsers: 1 }
+    { telegramId: 1, blockedUsers: 1, cityId: 1 }
   )
     .sort({ lastActiveAt: -1 })
-    .limit(kind === 'wave' ? WAVE_SIZE * 2 : 1000)
+    .limit(kind === 'wave' ? WAVE_SIZE * 4 : 1000)
     .lean();
+  if (kind === 'wave' && seeker?.cityId) {
+    const sCity = seeker.cityId || 'minsk';
+    users.sort((a, b) => Number((b.cityId || 'minsk') === sCity) - Number((a.cityId || 'minsk') === sCity));
+  }
   // Кто и так сейчас в игре — не зовём
   const busy = new Set<number>(await GameMatch.distinct('players.telegramId', { status: { $in: ['searching', 'active'] }, updatedAt: { $gte: new Date(Date.now() - 2 * MIN) } }));
   for (const more of busySources) (await more().catch(() => [] as number[])).forEach((id) => busy.add(id));
@@ -721,12 +740,12 @@ export function setupGameRoutes(app: Express) {
         if (s.status === 'active') return res.json(view(s, myId));
         if (s.status === 'searching') await update({ _id: s._id, status: 'searching' }, { status: 'cancelled' });
       }
-      const u: any = await User.findOne({ telegramId: myId }, { gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, hasFacePhoto: 1, photosHidden: 1, goals: 1, goal: 1, areaName: 1, blockedUsers: 1, hasAgreedToRules: 1 }).lean();
+      const u: any = await User.findOne({ telegramId: myId }, { gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, hasFacePhoto: 1, photosHidden: 1, goals: 1, goal: 1, areaName: 1, cityId: 1, cityName: 1, blockedUsers: 1, hasAgreedToRules: 1 }).lean();
       if (!u?.hasAgreedToRules) return res.status(403).json({ error: 'Сначала прими правила «ГУЛЯЙ!»' });
       const me = await makePlayer(myId, incognito);
       const mine: any = (await GameMatch.create({ mode: 'random', status: 'searching', players: [me], seek: seekProfile(u), expireAt: expireAt('searching') })).toObject();
       const paired = await tryPair(mine);
-      if (!paired) callForSeeker({ telegramId: myId, blockedUsers: u.blockedUsers });
+      if (!paired) callForSeeker({ telegramId: myId, blockedUsers: u.blockedUsers, cityId: u.cityId || 'minsk' });
       res.json(view(paired || mine, myId));
     } catch (err: any) {
       console.warn('⚠️ Игры, поиск:', err?.message || err);

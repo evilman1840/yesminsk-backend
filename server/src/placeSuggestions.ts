@@ -47,10 +47,10 @@ export const PlaceSuggestion = model<IPlaceSuggestion>(
 
 const MAX_PER_DAY = 10;
 
-// Ссылка или «название, адрес» → место в Минске.
+// Ссылка или «название, адрес» → место в выбранном городе Беларуси.
 // Яндекс копирует «Название\nАдрес\nссылка» — название и адрес берём из текста, точку из ссылки;
 // не открылась ссылка — ищем по адресу из того же текста
-export async function parsePlaceText(text: string): Promise<{ name: string; address: string; mapUrl: string; coords: [number, number] } | null> {
+export async function parsePlaceText(text: string, cityName = 'Минск'): Promise<{ name: string; address: string; mapUrl: string; coords: [number, number] } | null> {
   const url = text.match(/https?:\/\/\S+/)?.[0];
   const lines = text
     .replace(/https?:\/\/\S+/g, '')
@@ -73,7 +73,7 @@ export async function parsePlaceText(text: string): Promise<{ name: string; addr
   const plain = lines.join(', ');
   const parts = plain.split(',').map((x) => x.trim()).filter(Boolean);
   for (const q of [userAddress, plain, ...parts.slice().reverse()].filter(Boolean)) {
-    const found = await geocode(q);
+    const found = await geocode(q, cityName);
     // Адрес — как написал человек (геокодер иногда подписывает точку чужим названием)
     const typed = userAddress || (lines.length === 1 ? parts.slice(1).join(', ') : '') || q;
     if (found) return { name: (userName || parts[0]).slice(0, 80), address: typed.slice(0, 120), mapUrl: url && isYandexMapsLink(url) ? url : '', coords: found.coords };
@@ -84,14 +84,14 @@ export async function parsePlaceText(text: string): Promise<{ name: string; addr
 // Сохранить предложение и показать автору проекта
 export async function suggestPlace(telegramId: number, parsed: { name: string; address: string; mapUrl: string; coords: [number, number] }, category = '', context = '') {
   const s = await PlaceSuggestion.create({ telegramId, ...parsed, category: matchPlaceType(category) || '', context });
-  const user = await User.findOne({ telegramId }, { firstName: 1, username: 1 }).lean();
   for (const id of adminIds()) await sendSuggestionCard(id, s);
   return s;
 }
 
 const whoOf = async (telegramId: number) => {
-  const user = await User.findOne({ telegramId }, { firstName: 1, username: 1 }).lean();
-  return `${escapeHtml(user?.firstName || 'кто-то')}${user?.username ? ` (@${escapeHtml(user.username)})` : ''}`;
+  const user = await User.findOne({ telegramId }, { firstName: 1, username: 1, cityName: 1 }).lean();
+  const city = user?.cityName ? ` · ${escapeHtml(user.cityName)}` : '';
+  return `${escapeHtml(user?.firstName || 'кто-то')}${user?.username ? ` (@${escapeHtml(user.username)})` : ''}${city}`;
 };
 
 // Кнопки правки: s — предложение, p — опубликованное место
@@ -241,7 +241,8 @@ export function setupPlaceSuggestionRoutes(app: Express) {
       if (!text.trim()) return res.status(400).json({ error: T.needLink });
       const today = await PlaceSuggestion.countDocuments({ telegramId: myId, createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } });
       if (today >= MAX_PER_DAY) return res.status(429).json({ error: T.thanks });
-      const parsed = await parsePlaceText(text);
+      const sender = await User.findOne({ telegramId: myId }, { cityName: 1 }).lean();
+      const parsed = await parsePlaceText(text, sender?.cityName || 'Минск');
       if (!parsed) return res.status(400).json({ error: T.notFound });
       await suggestPlace(myId, parsed, String(req.body?.category || ''), String(req.body?.context || '').slice(0, 100));
       res.json({ ok: true, name: parsed.name });

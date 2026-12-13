@@ -150,6 +150,7 @@ test('accepts Iskra funnel telemetry, strips tip text, and enforces required Isk
     meetup_id: meetupId
   });
 
+  // meetup_id is stripped when iskra_action is not open_events (e.g. open_chat targetId must never leak)
   const [chatClick] = cleanClientBatch([{
     ...event,
     event: 'gulyai_iskra_action_clicked',

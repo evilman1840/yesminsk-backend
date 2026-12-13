@@ -137,6 +137,8 @@ interface DrawStepDoc {
   telegramId: number;
   firstName: string;
   age?: number;
+  cityId?: string;
+  cityName?: string;
   areaName?: string;
   avatar: string;
   image?: string;
@@ -149,6 +151,7 @@ interface DrawChainDoc {
   status: 'open' | 'finished';
   maxSteps: number;
   stepsCount: number;
+  cityId?: string;
   prompt: string;
   steps: DrawStepDoc[];
   participants: number[];
@@ -170,6 +173,8 @@ const DrawStepSchema = new Schema(
     telegramId: { type: Number, required: true },
     firstName: { type: String, default: '' },
     age: { type: Number },
+    cityId: { type: String },
+    cityName: { type: String },
     areaName: { type: String },
     avatar: { type: String, default: '' },
     image: { type: String },
@@ -187,6 +192,7 @@ const DrawChain = model<DrawChainDoc>(
       status: { type: String, enum: ['open', 'finished'], default: 'open', index: true },
       maxSteps: { type: Number, default: MAX_STEPS },
       stepsCount: { type: Number, default: 0, index: true },
+      cityId: { type: String, index: true },
       prompt: { type: String, required: true },
       steps: { type: [DrawStepSchema], default: [] },
       participants: { type: [Number], default: [], index: true },
@@ -255,6 +261,23 @@ function formatReactions(raw: any, myId: number): { emoji: string; count: number
   return result;
 }
 
+function stepOriginLabel(s: any): string {
+  const city = String(s?.cityName || '').trim();
+  const area = String(s?.areaName || '').trim();
+  if (city && city !== 'Минск') {
+    return area && area !== city && area !== 'Минск' ? `${city}, ${area}` : city;
+  }
+  if (area && area !== 'Минск') return `Минск, ${area}`;
+  return city || 'Минск';
+}
+
+function stepShortCity(s: any): string {
+  const city = String(s?.cityName || '').trim();
+  if (city) return city;
+  const area = String(s?.areaName || '').trim();
+  return area || 'Минск';
+}
+
 function serializeComic(chain: any, myId: number) {
   const voteCounts: Record<number, number> = {};
   let myVote: number | null = null;
@@ -287,7 +310,7 @@ function serializeComic(chain: any, myId: number) {
       isMe: s.telegramId === myId,
       firstName: s.firstName || 'Участник',
       age: s.age || null,
-      areaName: s.areaName || '',
+      areaName: stepOriginLabel(s),
       avatar: s.avatar || '',
       image: s.image || null,
       text: s.text || null,
@@ -344,7 +367,7 @@ async function buildComicOgPng(chain: any): Promise<Buffer> {
   const bgSvg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
     <rect width="1200" height="630" fill="#FAF7F2"/>
     <rect x="28" y="24" width="1144" height="582" rx="34" fill="#2B2623"/>
-    <text x="68" y="76" fill="#E2A03F" font-family="DejaVu Sans, sans-serif" font-size="24" font-weight="700">ГУЛЯЙ! · МИНСК РИСУЕТ</text>
+    <text x="68" y="76" fill="#E2A03F" font-family="DejaVu Sans, sans-serif" font-size="24" font-weight="700">ГУЛЯЙ! · БЕЛАРУСЬ РИСУЕТ</text>
     <text x="68" y="128" fill="#FAF7F2" font-family="DejaVu Serif, Georgia, serif" font-size="36" font-weight="700">Было: «${escapeHtml(chain.prompt).slice(0, 34)}»</text>
     <text x="68" y="176" fill="#E8714F" font-family="DejaVu Serif, Georgia, serif" font-size="38" font-weight="700">Стало: «${escapeHtml(lastText).slice(0, 34)}»</text>
     <rect x="68" y="208" width="510" height="340" rx="22" fill="#FFFDF9"/>
@@ -383,7 +406,7 @@ export function setupDrawRoutes(app: Express) {
       if (!chain) return res.status(404).send('Комикс не найден');
       const lastText = chain.steps[chain.steps.length - 1]?.text || 'Смешной финал';
       const title = `Было: «${chain.prompt}» → Стало: «${lastText}» 😂`;
-      const desc = 'Сломанный телефон с рисунками от живых людей из Минска · ГУЛЯЙ!';
+      const desc = 'Сломанный телефон с рисунками от живых людей из Беларуси · ГУЛЯЙ!';
       const host = req.get('host') || 'yesminsk-api.onrender.com';
       const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
       const base = `${proto}://${host}`;
@@ -397,8 +420,9 @@ export function setupDrawRoutes(app: Express) {
             s.kind === 'draw' && s.image
               ? `<div class="pic"><img src="${s.image}" alt="Рисунок ${idx + 1}" /></div>`
               : `<div class="quote">«${escapeHtml(s.text || '')}»</div>`;
+          const origin = stepShortCity(s);
           return `<div class="step">
-            <div class="who"><b>${escapeHtml(s.firstName || 'Участник')}</b> · ${role}</div>
+            <div class="who"><b>${escapeHtml(s.firstName || 'Участник')}</b>${origin ? ` (${escapeHtml(origin)})` : ''} · ${role}</div>
             ${body}
           </div>`;
         })
@@ -445,9 +469,9 @@ export function setupDrawRoutes(app: Express) {
 <body>
   <div class="wrap">
     <div class="hero">
-      <div class="tag">ГУЛЯЙ! · МИНСК РИСУЕТ</div>
+      <div class="tag">ГУЛЯЙ! · БЕЛАРУСЬ РИСУЕТ</div>
       <h1>${escapeHtml(title)}</h1>
-      <p class="sub">Сломанный телефон с рисунками от живых людей из Минска</p>
+      <p class="sub">Сломанный телефон с рисунками от живых людей со всей Беларуси</p>
     </div>
     <div class="step">
       <div class="who">🎲 Исходное задание</div>
@@ -546,7 +570,7 @@ export function setupDrawRoutes(app: Express) {
         ]),
         DrawChain.find(
           { participants: myId, hidden: false, 'reports.from': { $ne: myId } },
-          { status: 1, prompt: 1, maxSteps: 1, 'steps.idx': 1, 'steps.text': 1, 'steps.firstName': 1, seenBy: 1, finishedAt: 1, updatedAt: 1 }
+          { status: 1, prompt: 1, maxSteps: 1, 'steps.idx': 1, 'steps.text': 1, 'steps.firstName': 1, 'steps.cityName': 1, 'steps.areaName': 1, seenBy: 1, finishedAt: 1, updatedAt: 1 }
         )
           .sort({ updatedAt: -1 })
           .limit(12)
@@ -566,7 +590,11 @@ export function setupDrawRoutes(app: Express) {
           lastGuess: c.status === 'finished' ? lastStep?.text || '' : null,
           stepsCount: c.steps?.length || 0,
           maxSteps: c.maxSteps || MAX_STEPS,
-          authors: (c.steps || []).map((s: any) => s.firstName || 'Участник'),
+          authors: (c.steps || []).map((s: any) => {
+            const name = s.firstName || 'Участник';
+            const city = stepShortCity(s);
+            return city ? `${name} (${city})` : name;
+          }),
           unseen,
           finishedAt: c.finishedAt || null
         };
@@ -584,12 +612,13 @@ export function setupDrawRoutes(app: Express) {
   app.post('/api/draw/take', telegramAuthMiddleware, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const myId = req.telegramUser!.id;
-      const user = await User.findOne({ telegramId: myId }, { isBanned: 1, blockedUsers: 1 }).lean();
+      const user = await User.findOne({ telegramId: myId }, { isBanned: 1, blockedUsers: 1, cityId: 1 }).lean();
       if (user?.isBanned) return res.status(403).json({ error: 'Доступ ограничен' });
 
       const now = new Date();
       const lockUntil = new Date(now.getTime() + LOCK_MS);
       const blocked = user?.blockedUsers || [];
+      const myCityId = (user?.cityId || 'minsk').trim().toLowerCase() || 'minsk';
 
       // Освобождаем прошлую бронь этого же игрока и удаляем просроченные пустые черновики (0 шагов)
       await Promise.all([
@@ -597,19 +626,26 @@ export function setupDrawRoutes(app: Express) {
         DrawChain.deleteMany({ 'steps.0': { $exists: false }, $or: [{ lock: null }, { 'lock.until': { $lt: now } }] })
       ]);
 
-      // Ищем открытый комикс, где уже есть хотя бы 1 шаг, игрок ещё не участвовал и нет заблокированных
-      const candidate = await DrawChain.findOneAndUpdate(
-        {
-          status: 'open',
-          hidden: false,
-          'steps.0': { $exists: true },
-          participants: { $nin: [myId, ...blocked] },
-          'reports.from': { $ne: myId },
-          $or: [{ lock: null }, { 'lock.until': { $lt: now } }]
-        },
-        { $set: { lock: { telegramId: myId, until: lockUntil } } },
-        { sort: { stepsCount: -1, updatedAt: 1 }, new: true }
-      ).lean();
+      // Ищем открытый комикс: сначала приоритетно из своего города, а если таких нет — любой открытый по Беларуси
+      const baseFilter = {
+        status: 'open' as const,
+        hidden: false,
+        'steps.0': { $exists: true },
+        participants: { $nin: [myId, ...blocked] },
+        'reports.from': { $ne: myId },
+        $or: [{ lock: null }, { 'lock.until': { $lt: now } }]
+      };
+      const lockUpdate = { $set: { lock: { telegramId: myId, until: lockUntil } } };
+      const lockOpts = { sort: { stepsCount: -1, updatedAt: 1 }, new: true } as const;
+
+      const sameCityFilter =
+        myCityId === 'minsk'
+          ? { ...baseFilter, $and: [{ $or: [{ cityId: 'minsk' }, { cityId: { $exists: false } }, { cityId: null }] }] }
+          : { ...baseFilter, cityId: myCityId };
+
+      const candidate =
+        (await DrawChain.findOneAndUpdate(sameCityFilter, lockUpdate, lockOpts).lean()) ||
+        (await DrawChain.findOneAndUpdate(baseFilter, lockUpdate, lockOpts).lean());
 
       if (candidate) {
         const stepIdx = candidate.steps.length;
@@ -622,15 +658,16 @@ export function setupDrawRoutes(app: Express) {
           kind,
           prompt: kind === 'draw' ? (prev?.text || candidate.prompt) : null,
           prevImage: kind === 'guess' ? prev?.image || null : null,
-          prevAuthor: prev ? { firstName: prev.firstName, age: prev.age || null, areaName: prev.areaName || '' } : null
+          prevAuthor: prev ? { firstName: prev.firstName, age: prev.age || null, areaName: stepOriginLabel(prev) } : null
         });
       }
 
-      // Нет открытых — создаём новый комикс с весёлым заданием без повторов
+      // Нет открытых — создаём новый комикс с весёлым заданием и городом автора (без повторов)
       const prompt = await pickFreshPrompt(myId);
       const created = await DrawChain.create({
         status: 'open',
         maxSteps: MAX_STEPS,
+        cityId: myCityId,
         prompt,
         steps: [],
         participants: [],
@@ -728,8 +765,11 @@ export function setupDrawRoutes(app: Express) {
         }
       }
 
-      const u = await User.findOne({ telegramId: myId }, { firstName: 1, age: 1, areaName: 1, avatarUrl: 1, photosHidden: 1 }).lean();
+      const u = await User.findOne({ telegramId: myId }, { firstName: 1, age: 1, cityId: 1, cityName: 1, areaName: 1, avatarUrl: 1, photosHidden: 1 }).lean();
       const avatar = u && !u.photosHidden ? avatarFor(myId, u.avatarUrl) : '';
+      const stepCityId = (u?.cityId || 'minsk').trim().toLowerCase() || 'minsk';
+      const stepCityName = (u?.cityName || 'Минск').trim() || 'Минск';
+      if (stepIdx === 0 && !chain.cityId) chain.cityId = stepCityId;
 
       chain.steps.push({
         idx: stepIdx,
@@ -737,6 +777,8 @@ export function setupDrawRoutes(app: Express) {
         telegramId: myId,
         firstName: u?.firstName || req.telegramUser?.first_name || 'Участник',
         age: u?.age || undefined,
+        cityId: stepCityId,
+        cityName: stepCityName,
         areaName: u?.areaName || '',
         avatar,
         image: cleanImage,

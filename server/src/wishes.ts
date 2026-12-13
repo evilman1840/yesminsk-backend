@@ -16,6 +16,7 @@ import { theirPreferencesAllow } from './preferences';
 import { legalVisibleQuery } from './legal';
 import { reportStopWords, BANNED_ERROR } from './moderation';
 import { getMeetupStats } from './meetupStats';
+import { arePointsWithinMeters, cityStatusForUser, userAnchorLngLat } from './utils/cityScope';
 
 /**
  * «Хочу сходить»: желания без обязательств, группы совпадений и сообщения бота.
@@ -157,17 +158,24 @@ const placeOk = (a?: string | null, b?: string | null) => !a || !b || a === b;
 export async function tryMatch(wish: IWish): Promise<boolean> {
   if (wish.status !== 'active') return false;
   const sport = wish.sport || null;
+  const me = await User.findOne({ telegramId: wish.telegramId }, { cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1 }).lean();
+  const myAnchor = userAnchorLngLat(me);
 
   const groups = await WishGroup.find({ status: 'open', kind: wish.kind, sport, windowEnd: { $gt: new Date() } }).sort({ createdAt: 1 });
   for (const g of groups) {
     if (!overlaps(g, wish) || !placeOk(g.placeId, wish.placeId)) continue;
     if (!usableWindow(new Date(Math.max(g.windowStart.getTime(), wish.windowStart.getTime())), new Date(Math.min(g.windowEnd.getTime(), wish.windowEnd.getTime())))) continue;
     if (await Wish.exists({ groupId: g._id, telegramId: wish.telegramId, status: { $in: ['matched', 'fulfilled'] } })) continue;
+    const sampleMember = await Wish.findOne({ groupId: g._id, status: { $in: ['matched', 'fulfilled'] } }, { telegramId: 1 }).lean();
+    if (sampleMember) {
+      const sampleUser = await User.findOne({ telegramId: sampleMember.telegramId }, { cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1 }).lean();
+      if (!arePointsWithinMeters(myAnchor, userAnchorLngLat(sampleUser))) continue;
+    }
     await joinGroup(g, [wish]);
     return true;
   }
 
-  const cands = await Wish.find({
+  const rawCands = await Wish.find({
     status: 'active',
     kind: wish.kind,
     sport,
@@ -175,6 +183,11 @@ export async function tryMatch(wish: IWish): Promise<boolean> {
     windowStart: { $lt: wish.windowEnd },
     windowEnd: { $gt: wish.windowStart }
   }).sort({ createdAt: 1 });
+  const candUsers = rawCands.length
+    ? await User.find({ telegramId: { $in: [...new Set(rawCands.map((c) => c.telegramId))] } }, { telegramId: 1, cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1 }).lean()
+    : [];
+  const anchorByUser = new Map(candUsers.map((u) => [u.telegramId, userAnchorLngLat(u)]));
+  const cands = rawCands.filter((c) => arePointsWithinMeters(myAnchor, anchorByUser.get(c.telegramId)));
 
   // Место: у нового указано — только с ним или «где угодно»; не указано — самое частое место среди остальных
   let place = wish.placeId || null;
@@ -267,7 +280,9 @@ export async function createWish(
   const [windowStart, windowEnd] = wishWindow(timeWindow, now);
   const wish = await Wish.create({ telegramId, kind: kindKey, sport, timeWindow, windowStart, windowEnd, placeId, source });
 
-  // Сколько ещё людей хотят того же (для подтверждения в приложении)
+  // Сколько ещё людей рядом хотят того же (для подтверждения в приложении)
+  const meForCount = await User.findOne({ telegramId }, { cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1 }).lean();
+  const myAnchor = userAnchorLngLat(meForCount);
   const others = await Wish.find({
     telegramId: { $ne: telegramId },
     kind: wish.kind,
@@ -276,7 +291,13 @@ export async function createWish(
     windowStart: { $lt: windowEnd },
     windowEnd: { $gt: windowStart }
   }).lean();
-  const sameCount = new Set(others.filter((o) => placeOk(o.placeId, placeId)).map((o) => o.telegramId)).size;
+  const otherUsers = others.length
+    ? await User.find({ telegramId: { $in: [...new Set(others.map((o) => o.telegramId))] } }, { telegramId: 1, cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1 }).lean()
+    : [];
+  const otherAnchors = new Map(otherUsers.map((u) => [u.telegramId, userAnchorLngLat(u)]));
+  const sameCount = new Set(
+    others.filter((o) => placeOk(o.placeId, placeId) && arePointsWithinMeters(myAnchor, otherAnchors.get(o.telegramId))).map((o) => o.telegramId)
+  ).size;
 
   if (await tryMatch(wish)) {
     const matched = await Wish.findById(wish._id);
@@ -313,8 +334,17 @@ export async function notifyWishersOfMeetup(event: IEvent, skipGroupId?: unknown
     $or: [{ notifyNewSince: { $exists: false } }, { notifyNewSince: { $gte: event.createdAt } }],
     ...(skipGroupId && mongoose.Types.ObjectId.isValid(String(skipGroupId)) ? { groupId: { $ne: new mongoose.Types.ObjectId(String(skipGroupId)) } } : {})
   }).limit(50).lean();
-  // Только тем, кому сходка подходит по полу и возрасту
-  const fit = new Set((await User.find({ telegramId: { $in: wishes.map((w) => w.telegramId) }, ...audienceUsersQuery(event) }, { telegramId: 1 }).lean()).map((u) => u.telegramId));
+  // Только тем, кому сходка подходит по полу, возрасту и городу/радиусу 35 км
+  const evCoords = event.location?.coordinates as [number, number] | undefined;
+  const candUsers = await User.find(
+    { telegramId: { $in: wishes.map((w) => w.telegramId) }, ...audienceUsersQuery(event) },
+    { telegramId: 1, cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1 }
+  ).lean();
+  const fit = new Set(
+    candUsers
+      .filter((u) => !evCoords || evCoords.length < 2 || arePointsWithinMeters(userAnchorLngLat(u), evCoords))
+      .map((u) => u.telegramId)
+  );
   const ids = [...new Set(wishes.map((w) => w.telegramId))].filter((id) => fit.has(id)).slice(0, 30);
   if (!ids.length) return;
   const what = escapeHtml(await phraseFor(event.templateId));
@@ -576,7 +606,13 @@ export function setupWishRoutes(app: Express) {
       const summary = await wishSummary();
       // Считаем только тех, кого я увижу в списке «Тоже хотят»: видимая анкета, не заблокировали друг друга
       // и их настройки «с кем хочу общаться» (пол, возраст) допускают меня. Себя — считаем
-      const meUser = await User.findOne({ telegramId: me }, { gender: 1, age: 1, blockedUsers: 1, photoOnly: 1, hasFacePhoto: 1, photosHidden: 1 }).lean();
+      const meUser = await User.findOne(
+        { telegramId: me },
+        { gender: 1, age: 1, blockedUsers: 1, photoOnly: 1, hasFacePhoto: 1, photosHidden: 1, cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1, hasAgreedToRules: 1 }
+      ).lean();
+      const myAnchor = userAnchorLngLat(meUser);
+      const cityStatus = await cityStatusForUser(meUser);
+      const maxReachM = cityStatus.radiusKm * 1000;
       const allIds = [...new Set(summary.flatMap((s) => s.userIds))].filter((id) => id !== me);
       const seen = new Set(
         (
@@ -591,14 +627,17 @@ export function setupWishRoutes(app: Express) {
               ...legalVisibleQuery(),
               $and: theirPreferencesAllow(meUser)
             },
-            { telegramId: 1 }
+            { telegramId: 1, cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1 }
           ).lean()
-        ).map((u) => u.telegramId)
+        )
+          .filter((u) => arePointsWithinMeters(myAnchor, userAnchorLngLat(u), maxReachM))
+          .map((u) => u.telegramId)
       );
+      const localUserIds = new Set<number>([me, ...seen]);
       res.json({
         mine: await Promise.all(mine.map(formatWish)),
-        // Общая цифра хотелок, а не уникальных людей. Истёкшие и выполненные не считаем.
-        totalActive: await Wish.countDocuments({ status: { $in: ['active', 'matched'] }, windowEnd: { $gt: new Date() } }),
+        // Общая цифра хотелок рядом с человеком (в его городе / радиусе), чтобы Минск не перекрывал регионы
+        totalActive: summary.reduce((sum, s) => sum + s.userIds.filter((id) => localUserIds.has(id)).length, 0),
         // Без списка людей: только сколько и есть ли среди них я
         summary: summary
           .map(({ userIds, ...s }) => ({ ...s, count: userIds.filter((id) => id === me || seen.has(id)).length, includesMe: userIds.includes(me) }))

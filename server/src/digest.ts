@@ -5,6 +5,8 @@ import { Place, PLACE_MOODS } from './models/Place';
 import { sendTelegramMessage, escapeHtml } from './utils/telegramNotify';
 import { isAdmin } from './news';
 import { audienceError } from './eventAudience';
+import { arePointsWithinMeters, isEventInUserReach, userAnchorLngLat } from './utils/cityScope';
+import { inCityPhrase } from './data/belarusCities';
 
 /**
  * Подборки от бота: «что интересного» — сходки и места. Как часто — человек выбирает в анкете:
@@ -50,11 +52,11 @@ function eventsWindow(freq: DigestFrequency, now = Date.now()): { from: Date; to
   return { from: new Date(now), to: new Date(now + 7 * DAY) };
 }
 
-const TITLES: Record<DigestFrequency, string> = {
-  daily: '☀️ <b>Сегодня и завтра в Минске</b>',
-  weekend: '🎉 <b>На выходные в Минске</b>',
-  weekly: '🗓 <b>На неделю в Минске</b>',
-  off: ''
+const digestTitle = (freq: DigestFrequency, inCity: string): string => {
+  if (freq === 'daily') return `☀️ <b>Сегодня и завтра ${escapeHtml(inCity)}</b>`;
+  if (freq === 'weekend') return `🎉 <b>На выходные ${escapeHtml(inCity)}</b>`;
+  if (freq === 'weekly') return `🗓 <b>На неделю ${escapeHtml(inCity)}</b>`;
+  return '';
 };
 
 const CATEGORY_EMOJI: Record<string, string> = {
@@ -74,12 +76,16 @@ export async function buildDigest(user: IUser, freq: DigestFrequency, now = Date
   const hiddenEvents = new Set(user.hiddenEvents || []);
   const hiddenPlaces = new Set(user.hiddenPlaces || []);
 
+  const anchor = userAnchorLngLat(user);
+  const inCity = inCityPhrase(user.cityId, user.cityName);
+
   const events = (
-    await Event.find({ isActive: true, dateTime: { $gte: from, $lte: to } }).sort({ dateTime: 1 }).limit(40).lean()
+    await Event.find({ isActive: true, dateTime: { $gte: from, $lte: to } }).sort({ dateTime: 1 }).limit(80).lean()
   ).filter(
     (ev: any) =>
       ev.creator?.telegramId !== user.telegramId &&
       !hiddenEvents.has(String(ev._id)) &&
+      isEventInUserReach(user, ev.location?.coordinates, ev.category) &&
       // как в ленте: «только девушки», «25–35 лет», «для эмпатов» — кому не подходит, тому и в подборке не показываем
       (isAdmin(user.telegramId) || (!audienceError(ev, user) && (user.isEmpath || !ev.tags?.includes('empaths'))))
   );
@@ -88,8 +94,8 @@ export async function buildDigest(user: IUser, freq: DigestFrequency, now = Date
   const shownEvents = events.slice(0, MAX_EVENTS);
 
   const since = user.lastDigestAt ? new Date(user.lastDigestAt) : new Date(now - 7 * DAY);
-  const newPlaces = (await Place.find({ createdAt: { $gt: since } }).sort({ createdAt: -1 }).limit(10).lean()).filter(
-    (p: any) => !hiddenPlaces.has(String(p._id))
+  const newPlaces = (await Place.find({ createdAt: { $gt: since } }).sort({ createdAt: -1 }).limit(30).lean()).filter(
+    (p: any) => !hiddenPlaces.has(String(p._id)) && arePointsWithinMeters(anchor, p.location?.coordinates)
   );
 
   // Место недели — для выходных и недели, если новых мест нет. С детьми — детское
@@ -97,14 +103,14 @@ export async function buildDigest(user: IUser, freq: DigestFrequency, now = Date
   if (!newPlaces.length && freq !== 'daily') {
     const wantsKids = user.goesWith === 'kids';
     const candidates = (await Place.find(wantsKids ? { kidsLevel: { $in: ['top', 'age'] } } : {}).sort({ rating: -1, createdAt: 1 }).lean()).filter(
-      (p: any) => !hiddenPlaces.has(String(p._id))
+      (p: any) => !hiddenPlaces.has(String(p._id)) && arePointsWithinMeters(anchor, p.location?.coordinates)
     );
     if (candidates.length) pick = candidates[Math.floor(now / (7 * DAY)) % candidates.length];
   }
 
-  if (!shownEvents.length && !newPlaces.length && freq === 'daily') return null;
+  if (!shownEvents.length && !newPlaces.length && !pick) return null;
 
-  const lines: string[] = [TITLES[freq], ''];
+  const lines: string[] = [digestTitle(freq, inCity), ''];
 
   if (shownEvents.length) {
     lines.push('<b>Сходки</b>');

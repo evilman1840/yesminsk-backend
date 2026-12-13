@@ -11,7 +11,8 @@ export type IskraAction =
   | 'open_games'
   | 'open_profile'
   | 'open_wishes'
-  | 'open_places';
+  | 'open_places'
+  | 'open_share';
 
 export interface IIskraTip extends Document {
   telegramId: number;
@@ -47,7 +48,8 @@ const IskraTipSchema = new Schema<IIskraTip>(
         'open_games',
         'open_profile',
         'open_wishes',
-        'open_places'
+        'open_places',
+        'open_share'
       ],
       required: true
     },

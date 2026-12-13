@@ -3,9 +3,12 @@ import { User } from './models/User';
 import { Event } from './models/Event';
 import { Reaction } from './models/Reaction';
 import { Donation } from './models/Donation';
+import { bannerStatsLine } from './fund';
 import { News } from './models/News';
 import { Place, PlaceTip } from './models/Place';
-import { sendTelegramMessage } from './utils/telegramNotify';
+import { sendTelegramMessage, escapeHtml } from './utils/telegramNotify';
+import { Invite } from './invites';
+import { CITY_IGNITE_GOAL, igniteGoalForCityId } from './utils/cityScope';
 import { isAdmin } from './news';
 import { meetupStatsLines } from './meetupMetrics';
 import { BOT_ACCESS_TEXTS, USERNAME_TEXTS } from './texts';
@@ -71,6 +74,69 @@ const ago = (days: number) => new Date(Date.now() - days * DAY);
 
 // «+3» / «0» — для приростов
 const plus = (n: number) => (n > 0 ? `+${n}` : '0');
+
+export async function handleCitiesCommand(message: any): Promise<boolean> {
+  const text: string = (message.text || '').trim();
+  if (!/^\/cities\b/i.test(text)) return false;
+  if (!isAdmin(message.from?.id)) return false;
+
+  try {
+    const weekAgo = ago(7);
+    const [byCity, invitesTop] = await Promise.all([
+      User.aggregate([
+        { $match: { hasAgreedToRules: true, isBanned: { $ne: true } } },
+        {
+          $group: {
+            _id: { $ifNull: ['$cityId', 'minsk'] },
+            name: { $first: { $ifNull: ['$cityName', 'Минск'] } },
+            total: { $sum: 1 },
+            week: { $sum: { $cond: [{ $gte: ['$createdAt', weekAgo] }, 1, 0] } }
+          }
+        },
+        { $sort: { total: -1 } }
+      ]),
+      Invite.aggregate([
+        { $match: { joined: true } },
+        { $group: { _id: '$inviterId', n: { $sum: 1 } } },
+        { $sort: { n: -1 } },
+        { $limit: 10 }
+      ])
+    ]);
+
+    const ignited = byCity.filter((c) => c._id === 'minsk' || c.total >= igniteGoalForCityId(c._id, c.name));
+    const topRows = byCity.slice(0, 25).map((c, idx) => {
+      const title = c._id === 'minsk' ? 'Минск' : c.name || c._id;
+      const goal = igniteGoalForCityId(c._id, c.name);
+      const fire = c._id === 'minsk' || c.total >= goal ? '🔥' : `(${c.total}/${goal})`;
+      const weekStr = c.week > 0 ? ` · +${c.week} за 7д` : '';
+      return `${idx + 1}. <b>${escapeHtml(title)}</b>: ${c.total} ${fire}${weekStr}`;
+    });
+
+    const inviterUsers = invitesTop.length
+      ? await User.find({ telegramId: { $in: invitesTop.map((i) => i._id) } }, { telegramId: 1, firstName: 1, cityName: 1 }).lean()
+      : [];
+    const nameById = new Map(inviterUsers.map((u) => [u.telegramId, u]));
+    const inviteRows = invitesTop.map((i) => {
+      const u = nameById.get(Number(i._id));
+      const badge = i.n >= 3 ? '👑' : '🤗';
+      const city = u?.cityName ? ` (${escapeHtml(u.cityName)})` : '';
+      return `${badge} ${escapeHtml(u?.firstName || String(i._id))}${city}: +${i.n}`;
+    });
+
+    const msg = [
+      `🇧🇾 <b>Гонка городов Беларуси в ГУЛЯЙ!</b>`,
+      `Населённых пунктов на карте: <b>${byCity.length}</b> · зажгли свой город: <b>${ignited.length}</b>`,
+      '',
+      ...topRows,
+      ...(inviteRows.length ? ['', '<b>Топ тех, кто зовёт своих:</b>', ...inviteRows] : [])
+    ].join('\n');
+
+    sendTelegramMessage(message.chat.id, msg);
+  } catch (err: any) {
+    sendTelegramMessage(message.chat.id, `Ошибка сводки городов: ${err?.message || err}`);
+  }
+  return true;
+}
 
 export async function handleStatsCommand(message: any): Promise<boolean> {
   const text: string = (message.text || '').trim();
@@ -146,6 +212,7 @@ export async function buildStats(): Promise<string> {
   const donations = await Donation.find({}, { stars: 1, createdAt: 1 }).lean();
   const starsTotal = donations.reduce((s, d) => s + d.stars, 0);
   const stars30 = donations.filter((d) => d.createdAt >= ago(30)).reduce((s, d) => s + d.stars, 0);
+  const bannerLine = await bannerStatsLine();
 
   // Жалобы и новости
   const Report = mongoose.models.Report;
@@ -240,6 +307,7 @@ export async function buildStats(): Promise<string> {
     ...gameLines,
     ``,
     `💛 <b>Донаты звёздами</b>: ${donations.length} шт., всего ⭐ ${starsTotal} (за 30 дней ⭐ ${stars30})`,
+    bannerLine,
     ``,
     `🛡 Открытых жалоб: ${openReports}${openReports ? ' ⚠️' : ''} · скрыто после жалоб ${hidden} · забанено ${banned}`,
     `📰 Новостей опубликовано: ${newsCount}`,

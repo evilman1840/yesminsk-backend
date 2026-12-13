@@ -10,6 +10,7 @@ import { theirPreferencesAllow } from './preferences';
 import { phraseFor, sendWithButtons } from './wishes';
 import { matchIdsOf } from './buddyInvites';
 import { nearestArea } from './utils/userLocation';
+import { isEventInUserReach } from './utils/cityScope';
 import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
 import { RECRUIT_TEXTS as T } from './texts';
 
@@ -138,12 +139,14 @@ async function pingWishers(ev: IEvent, now: number) {
       ...audienceUsersQuery(ev), // пол и возраст
       $and: theirPreferencesAllow(host) // не пишем тем, кто не хочет общаться с полом или возрастом организатора
     },
-    { telegramId: 1, gender: 1, age: 1, isEmpath: 1 }
+    { telegramId: 1, gender: 1, age: 1, isEmpath: 1, cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1 }
   )
     .sort({ lastActiveAt: -1 })
     .lean();
-  // «Только эмпаты», отказ организатора — как при записи
-  const fit = users.filter((u) => !joinBlockReason(ev, u as any, u.telegramId)).slice(0, left);
+  // «Только эмпаты», отказ организатора и география (не дальше 35 км от человека)
+  const fit = users
+    .filter((u) => isEventInUserReach(u, ev.location?.coordinates, ev.category) && !joinBlockReason(ev, u as any, u.telegramId))
+    .slice(0, left);
   if (!fit.length) return;
 
   const where = escapeHtml(nearestArea(ev.location?.coordinates) || ev.locationName);

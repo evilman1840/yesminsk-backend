@@ -314,7 +314,11 @@ const personOut = (u: any) => ({
   telegramId: u.telegramId,
   firstName: u.firstName,
   age: u.ageConfirmed === false ? undefined : u.age,
-  areaName: u.isTourist ? 'В Минске проездом' : u.areaName || 'Минск',
+  areaName: u.isTourist
+    ? u.cityId && u.cityId !== 'minsk'
+      ? `В гостях (${u.cityName || 'Беларусь'})`
+      : 'В Минске проездом'
+    : u.areaName || u.cityName || 'Минск',
   avatarUrl: u.photosHidden ? '' : avatarFor(u.telegramId, u.avatarUrl)
 });
 

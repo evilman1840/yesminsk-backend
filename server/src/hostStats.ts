@@ -7,9 +7,10 @@ import { isAdmin } from './news';
 import { sendTelegramMessage, escapeHtml } from './utils/telegramNotify';
 import { countAttendance } from './attendanceStats';
 import { countFollowersByHost } from './hostFollow';
+import { ensureInvitedCounts } from './invites';
 
 /**
- * Организаторы: сколько сходок человек провёл, значки «🌱 Организатор» (held ≥ 1, рисует приложение) и «🔥 Активный организатор»,
+ * Организаторы: сколько сходок человек провёл, значки «🌱 Завадатар» (held ≥ 1, рисует приложение) и «🔥 Майстар Сходак»,
  * список «Организаторы месяца».
  * Считаем только состоявшиеся сходки — где было хотя бы двое (без отмеченных «Не пришёл(ла)»),
  * чтобы значок нельзя было набрать пустыми сходками
@@ -27,8 +28,10 @@ const MONTH_MIN_HOSTS = 2;     // один человек — ещё не спи
 
 export interface HostInfo {
   held: number;        // всего проведено сходок
-  active?: boolean;    // «🔥 Активный организатор»
+  active?: boolean;    // «🔥 Майстар Сходак»
   supporter?: boolean; // «🍩 Кормит ГУЛЯЙ-Печку»
+  buddy?: boolean;     // «🌟 Бадди ГУЛЯЙ!» (волонтёр-помощник проекта)
+  invited?: number;    // сколько друзей привёл («🤗 Сябр ГУЛЯЙ!» от 1, «👑 Зорка ГУЛЯЙ!» от 3)
   excellent?: number;  // сколько раз гости поставили «😍 Отлично»
   followers?: number;  // сколько человек нажали «🔔 Звать меня на встречи автора»
 }
@@ -68,18 +71,24 @@ async function compute() {
     byHost.set(hostId, h);
   }
 
-  const [supporterList, followersByHost] = await Promise.all([
+  const [supporterList, buddyList, followersByHost, invitedByUser] = await Promise.all([
     User.distinct('telegramId', { isSupporter: true }),
-    countFollowersByHost().catch(() => new Map<number, number>())
+    User.distinct('telegramId', { isBuddy: true }),
+    countFollowersByHost().catch(() => new Map<number, number>()),
+    ensureInvitedCounts().catch(() => new Map<number, number>())
   ]);
   const supporters = new Set(supporterList.map(Number));
+  const buddies = new Set(buddyList.map(Number));
   const info = new Map<number, HostInfo>();
   byHost.forEach((h, id) => {
     const followers = followersByHost.get(id) || 0;
+    const invited = invitedByUser.get(id) || 0;
     info.set(id, {
       held: h.held,
       ...(h.recent >= ACTIVE_MIN ? { active: true } : {}),
       ...(supporters.has(id) ? { supporter: true } : {}),
+      ...(buddies.has(id) ? { buddy: true } : {}),
+      ...(invited > 0 ? { invited } : {}),
       ...(h.excellent > 0 ? { excellent: h.excellent } : {}),
       ...(followers > 0 ? { followers } : {})
     });
@@ -87,11 +96,36 @@ async function compute() {
   supporters.forEach((id) => {
     if (!info.has(id)) {
       const followers = followersByHost.get(id) || 0;
-      info.set(id, { held: 0, supporter: true, ...(followers > 0 ? { followers } : {}) });
+      const invited = invitedByUser.get(id) || 0;
+      info.set(id, {
+        held: 0,
+        supporter: true,
+        ...(buddies.has(id) ? { buddy: true } : {}),
+        ...(invited > 0 ? { invited } : {}),
+        ...(followers > 0 ? { followers } : {})
+      });
+    }
+  });
+  buddies.forEach((id) => {
+    if (!info.has(id)) {
+      const followers = followersByHost.get(id) || 0;
+      const invited = invitedByUser.get(id) || 0;
+      info.set(id, {
+        held: 0,
+        buddy: true,
+        ...(invited > 0 ? { invited } : {}),
+        ...(followers > 0 ? { followers } : {})
+      });
     }
   });
   followersByHost.forEach((followers, id) => {
-    if (followers > 0 && !info.has(id)) info.set(id, { held: 0, followers });
+    if (followers > 0 && !info.has(id)) {
+      const invited = invitedByUser.get(id) || 0;
+      info.set(id, { held: 0, followers, ...(invited > 0 ? { invited } : {}) });
+    }
+  });
+  invitedByUser.forEach((invited, id) => {
+    if (invited > 0 && !info.has(id)) info.set(id, { held: 0, invited });
   });
 
   // Месяц: больше сходок — раньше, при равенстве — у кого было больше людей. Автор проекта тоже в списке
@@ -170,6 +204,139 @@ export async function handlePechkaCommand(message: any): Promise<boolean> {
   if (cache) cache.at = 0; // значок на карточках сходок — со следующей загрузки ленты
   const label = `${escapeHtml(u.firstName)}${u.username ? ` (@${escapeHtml(u.username)})` : ''}`;
   sendTelegramMessage(chatId, on ? `🍩 Готово: ${label} теперь с отметкой «Кормит ГУЛЯЙ-Печку».${u.isSupporter ? ' Она уже стояла.' : ''}` : `Отметку Печки у ${label} снял.`);
+  return true;
+}
+
+/**
+ * «/buddy @ник» — выдать значок волонтёра-помощника «🌟 Бадди ГУЛЯЙ!» и выделить анкету в городе.
+ * «/buddy @ник off» — снять значок.
+ * «/buddy» без параметров — показать всех текущих бадди.
+ */
+export async function handleBuddyCommand(message: any): Promise<boolean> {
+  const text: string = (message.text || '').trim();
+  if (!/^\/buddy(@\w+)?(\s|$)/i.test(text)) return false;
+  if (!isAdmin(message.from?.id)) return true;
+  const chatId = message.chat.id;
+  const [who, flag] = text.split(/\s+/).slice(1);
+
+  if (!who) {
+    const list = await User.find({ isBuddy: true, isBanned: { $ne: true } }, { telegramId: 1, firstName: 1, username: 1, cityName: 1 })
+      .sort({ cityName: 1, firstName: 1 })
+      .lean();
+    const rows = list.map(
+      (u, idx) =>
+        `${idx + 1}. <b>${escapeHtml(u.firstName)}</b>${u.username ? ` (@${escapeHtml(u.username)})` : ` (<code>${u.telegramId}</code>)`} · ${escapeHtml(u.cityName || 'Минск')}`
+    );
+    sendTelegramMessage(
+      chatId,
+      [
+        `🌟 <b>Бадди-помощники ГУЛЯЙ! (${list.length})</b>`,
+        ...(rows.length ? ['', ...rows] : ['Пока никого не отметили.']),
+        '',
+        'Поставить: <code>/buddy @ник</code>',
+        'Снять: <code>/buddy @ник off</code>',
+        'Кандидаты в чат актива (3+ сходок или друзей): <code>/syabry</code>'
+      ].join('\n')
+    );
+    return true;
+  }
+
+  const name = (who || '').replace(/^@/, '');
+  if (!/^\w{2,40}$/.test(name)) {
+    sendTelegramMessage(chatId, '🌟 Значок Бадди-помощника:\n<code>/buddy @ник</code> — выдать\n<code>/buddy @ник off</code> — снять\n<code>/buddy</code> — список всех бадди.');
+    return true;
+  }
+  const query = /^\d+$/.test(name) ? { telegramId: Number(name) } : { username: new RegExp(`^${name}$`, 'i') };
+  const users = await User.find(query, { telegramId: 1, firstName: 1, username: 1, cityName: 1, isBuddy: 1, canMessage: 1 }).limit(3).lean();
+  if (!users.length) {
+    sendTelegramMessage(chatId, `Не нашёл в приложении никого с «${escapeHtml(who)}». Проверь ник: человек мог его сменить или ещё не заходил в приложение.`);
+    return true;
+  }
+  if (users.length > 1) {
+    sendTelegramMessage(chatId, `С таким ником несколько анкет, укажи номер аккаунта:\n${users.map((u) => `${escapeHtml(u.firstName)}: <code>/buddy ${u.telegramId}</code>`).join('\n')}`);
+    return true;
+  }
+  const u = users[0];
+  const on = !/^(off|нет|снять|-)$/i.test(flag || '');
+  await User.updateOne({ telegramId: u.telegramId }, on ? { $set: { isBuddy: true } } : { $unset: { isBuddy: 1 } });
+  if (cache) cache.at = 0;
+
+  if (on && !u.isBuddy && u.canMessage !== false) {
+    sendTelegramMessage(
+      u.telegramId,
+      `🌟 <b>У тебя появился значок «Бадди ГУЛЯЙ!»</b>\n\nМиша отметил тебя как друга и помощника проекта. Спасибо, что помогаешь собирать тёплое сообщество в Беларуси! Твоя анкета теперь выделена особым знаком и чаще показывается землякам 💛`,
+      'Открыть «ГУЛЯЙ!»'
+    );
+  }
+
+  const label = `${escapeHtml(u.firstName)}${u.username ? ` (@${escapeHtml(u.username)})` : ''} · ${escapeHtml(u.cityName || 'Минск')}`;
+  sendTelegramMessage(
+    chatId,
+    on ? `🌟 Готово: ${label} теперь со значком «Бадди ГУЛЯЙ!».${u.isBuddy ? ' Он уже стоял.' : ''}` : `Значок «Бадди ГУЛЯЙ!» у ${label} снят.`
+  );
+  return true;
+}
+
+/**
+ * «/syabry» — готовый список самых активных людей для приглашения в закрытый чат «Сябры ГУЛЯЙ!»:
+ * организаторы (3+ сходок), частые участники (3+ сходок), те, кто привёл 3+ друзей, и бадди.
+ */
+export async function handleSyabryCommand(message: any): Promise<boolean> {
+  const text: string = (message.text || '').trim();
+  if (!/^\/syabry(@\w+)?(\s|$)/i.test(text)) return false;
+  if (!isAdmin(message.from?.id)) return true;
+  const chatId = message.chat.id;
+  try {
+    await ensureHostStats();
+    const invitedMap = await ensureInvitedCounts().catch(() => new Map<number, number>());
+    const candidateIds = new Set<number>();
+    cache?.info.forEach((h, id) => {
+      if (h.held >= 3 || h.buddy) candidateIds.add(id);
+    });
+    cache?.attended.forEach((cnt, id) => {
+      if (cnt >= 3) candidateIds.add(id);
+    });
+    invitedMap.forEach((cnt, id) => {
+      if (cnt >= 3) candidateIds.add(id);
+    });
+
+    if (!candidateIds.size) {
+      sendTelegramMessage(chatId, 'Пока нет людей с 3+ проведёнными или посещёнными сходками и 3+ приглашёнными друзьями.');
+      return true;
+    }
+
+    const users = await User.find(
+      { telegramId: { $in: [...candidateIds] }, isBanned: { $ne: true } },
+      { telegramId: 1, firstName: 1, username: 1, cityName: 1, isBuddy: 1 }
+    ).lean();
+
+    const scored = users
+      .map((u) => {
+        const held = cache?.info.get(u.telegramId)?.held || 0;
+        const att = cache?.attended.get(u.telegramId) || 0;
+        const inv = invitedMap.get(u.telegramId) || 0;
+        return { u, held, att, inv, score: (u.isBuddy ? 100 : 0) + held * 3 + att + inv * 2 };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 50);
+
+    const lines = scored.map(({ u, held, att, inv }) => {
+      const tags: string[] = [];
+      if (u.isBuddy) tags.push('🌟 бадди');
+      if (held >= 3) tags.push(`🔥 собрал ${held}`);
+      if (att >= 3) tags.push(`🎒 был на ${att}`);
+      if (inv >= 3) tags.push(`👑 привёл ${inv}`);
+      const who = u.username ? `@${escapeHtml(u.username)}` : `<code>${u.telegramId}</code>`;
+      return `• <b>${escapeHtml(u.firstName)}</b> (${who}, ${escapeHtml(u.cityName || 'Минск')}) · ${tags.join(', ')}`;
+    });
+
+    sendTelegramMessage(
+      chatId,
+      [`🤗 <b>Кого позвать в чат «Сябры ГУЛЯЙ!» (${scored.length})</b>`, 'Организаторы 3+, участники 3+, Зоркі 3+ и Бадди:', '', ...lines].join('\n')
+    );
+  } catch (err: any) {
+    sendTelegramMessage(chatId, `Ошибка списка /syabry: ${err?.message || err}`);
+  }
   return true;
 }
 

@@ -57,7 +57,8 @@ export interface IUser extends Document {
   nearbyPerDay?: number;    // 1 / 3 / 5, 0 — сколько угодно
   nearbyRadiusKm?: number;  // -1 — мой район (по умолчанию), 1 / 3 / 5, 0 — весь Минск
   isEmpath?: boolean;      // «🫶 Эмпат» — человек отметил сам в анкете
-  isSupporter?: boolean;   // «🥧 Кормлю ГУЛЯЙ-Печку» — сам отметил после доната (на честном слове)
+  isSupporter?: boolean;   // «🥧 Кормлю ГУЛЯЙ-Печку» — сам отметил после доната (на честном слове) или задонатил звёздами (ставим сами)
+  isBuddy?: boolean;       // «🌟 Бадди ГУЛЯЙ!» — волонтёр-помощник проекта (ставится командой /buddy @ник)
   thanksOk?: boolean;      // разрешил сказать спасибо по имени (список /thanks)
   thanksAt?: Date;
   supportLastPromptAt?: Date;
@@ -66,6 +67,8 @@ export interface IUser extends Document {
   supportFirstDelivered?: boolean;
   supportSecondAt?: Date;
   supportReport?: string;
+  donateJoy?: { title: string; at: Date }; // поставил сходке «😍 Отлично» — повод показать баннер доната при входе
+  donateMeetupsCreated?: number; // число созданных сходок, не сбрасывается при удалении или передаче
   ventUntil?: Date;        // «🫂 Хочется поныть» — до этого времени (видят только эмпаты)
   lastDigestAt?: Date;
   locationExact?: {
@@ -77,6 +80,9 @@ export interface IUser extends Document {
     coordinates: [number, number]; // [lng, lat]
   };
   locationManual?: boolean; // метку на карте человек поставил сам
+  cityId?: string;          // выбранный город или село Беларуси ('minsk', 'grodno', 'geo:53.6_23.8')
+  cityName?: string;        // название города или села ('Минск', 'Гродно', 'д. Коробчицы')
+  cityCenter?: [number, number]; // [lng, lat] центра выбранного населённого пункта
   areaName?: string;
   isTourist: boolean;
   hasAgreedToRules: boolean;
@@ -170,6 +176,7 @@ const UserSchema = new Schema<IUser>(
     nearbyRadiusKm: { type: Number },
     isEmpath: { type: Boolean, default: false },
     isSupporter: { type: Boolean },
+    isBuddy: { type: Boolean },
     thanksOk: { type: Boolean },
     thanksAt: { type: Date },
     supportLastPromptAt: Date,
@@ -178,6 +185,8 @@ const UserSchema = new Schema<IUser>(
     supportFirstDelivered: Boolean,
     supportSecondAt: Date,
     supportReport: String,
+    donateJoy: { title: String, at: Date },
+    donateMeetupsCreated: { type: Number },
     ventUntil: { type: Date },
     lastDigestAt: { type: Date },
     locationExact: {
@@ -189,6 +198,9 @@ const UserSchema = new Schema<IUser>(
       coordinates: { type: [Number], required: true }
     },
     locationManual: { type: Boolean, default: false },
+    cityId: { type: String, trim: true, index: { sparse: true } },
+    cityName: { type: String, trim: true },
+    cityCenter: { type: [Number], default: undefined },
     areaName: { type: String, default: 'Минск' },
     isTourist: { type: Boolean, default: false },
     hasAgreedToRules: { type: Boolean, default: false },
