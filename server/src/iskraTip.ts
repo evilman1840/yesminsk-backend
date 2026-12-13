@@ -623,7 +623,13 @@ async function generateWithSonnet(
         model,
         max_tokens: 240,
         output_config: { effort: 'low', format: zodOutputFormat(IskraSonnetOutput) },
-        system: SYSTEM_PROMPT,
+        system: [
+          {
+            type: 'text',
+            text: SYSTEM_PROMPT,
+            cache_control: { type: 'ephemeral' }
+          }
+        ],
         messages: [{ role: 'user', content: userContent }]
       });
       const parsed = response.parsed_output;
