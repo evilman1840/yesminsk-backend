@@ -416,17 +416,17 @@ function fitCopyWithTail(leadRaw: string, tailRaw: string, maxLen = 254): string
 
 function buildOutreachPack(eventId: string, authorReplies?: string[] | string) {
   const botName = process.env.BOT_USERNAME || 'yesminsk_app_bot';
-  const eventLink = `https://t.me/${botName}/start?startapp=event_${eventId}`;
-  const claimLink = `https://t.me/${botName}/start?startapp=claim_${eventId}`;
+  const eventLink = `https://gulyai.app/e/${eventId}`;
+  const claimLink = `https://gulyai.app/c/${eventId}`;
   const rawList = Array.isArray(authorReplies) ? authorReplies : authorReplies ? [authorReplies] : [];
   const leads = rawList.map((s) => s.trim()).filter(Boolean).slice(0, 3);
   if (!leads.length) {
-    leads.push('Здравствуйте! Очень откликнулся ваш формат, добавил анонс во Встречи (Сходки) в нашем Telegram-приложении ГУЛЯЙ! для Минска 🤗');
+    leads.push('Здравствуйте! Очень откликнулся ваш формат, добавил анонс во Встречи (Сходки) в нашем Telegram-приложении ГУЛЯЙ! для Беларуси 🤗');
   }
 
   const commentsWithLink = leads.map((lead) => fitCopyWithTail(lead, `Карточка: ${eventLink}`));
   const commentWithLink = commentsWithLink[0];
-  const commentNoLink = fitCopyWithTail(leads[0], `В Telegram: @${botName} (раздел «Встречи»)`);
+  const commentNoLink = fitCopyWithTail(leads[0], 'В Telegram: gulyai.app (раздел «Встречи»)');
   const dmClaim = fitCopyWithTail(
     'Здравствуйте! Я Миша, создатель белорусского Telegram-приложения ГУЛЯЙ! для встреч и компаний 🤗 Добавил ваш анонс во Встречи (Сходки) и на карту города.',
     `Забрать карточку себе: ${claimLink}`

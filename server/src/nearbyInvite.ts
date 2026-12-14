@@ -135,7 +135,7 @@ async function sentToday(ids: number[], now: number): Promise<Map<number, number
 
 // Пост для Тредса: кнопка «Скопировать» вмещает 256 символов — длинное название подрезаем
 function threadsPost(ev: IEvent): string {
-  const link = `https://t.me/${process.env.BOT_USERNAME || 'yesminsk_app_bot'}?start=event_${ev._id}`;
+  const link = `https://gulyai.app/e/${ev._id}`;
   const when = formatWhen(ev.dateTime);
   const where = nearestArea(ev.location?.coordinates) || ev.locationName;
   const room = 256 - T.post('', when, where, link).length;

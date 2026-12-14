@@ -372,7 +372,7 @@ async function buildComicOgPng(chain: any): Promise<Buffer> {
     <text x="68" y="176" fill="#E8714F" font-family="DejaVu Serif, Georgia, serif" font-size="38" font-weight="700">Стало: «${escapeHtml(lastText).slice(0, 34)}»</text>
     <rect x="68" y="208" width="510" height="340" rx="22" fill="#FFFDF9"/>
     <rect x="622" y="208" width="510" height="340" rx="22" fill="#FFFDF9"/>
-    <text x="68" y="586" fill="#B2A9A0" font-family="DejaVu Sans, sans-serif" font-size="22">Попробуй сам в Telegram: t.me/yesminsk_app_bot</text>
+    <text x="68" y="586" fill="#B2A9A0" font-family="DejaVu Sans, sans-serif" font-size="22">Попробуй сам в Telegram: gulyai.app</text>
   </svg>`);
 
   const drawings = (chain.steps || [])

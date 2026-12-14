@@ -371,9 +371,8 @@ export async function maybeGreetCityPioneer(user: any, status: CityStatus): Prom
     throw err;
   }
 
-  const bot = (process.env.BOT_USERNAME || 'yesminsk_app_bot').replace(/^@/, '');
   const safeSlug = /^[a-z0-9_-]{2,40}$/i.test(status.cityId) ? `_${status.cityId}` : '';
-  const inviteUrl = `https://t.me/${bot}/start?startapp=inv_${tgId}${safeSlug}`;
+  const inviteUrl = `https://gulyai.app/i/${tgId}${safeSlug}`;
   const where = escapeHtml(status.inCity || inCityPhrase(status.cityId, status.cityName));
   const cityTitle = escapeHtml(status.cityName);
   const goal = status.cityGoal || CITY_IGNITE_GOAL;
