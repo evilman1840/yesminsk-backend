@@ -11,6 +11,7 @@ import { IskraTip, type IskraAction, type IskraPose } from './models/IskraTip';
 import { captureAnalytics } from './analytics';
 import { cityStatusForUser, isEventInUserReach } from './utils/cityScope';
 import { isMinskUser } from './utils/userLocation';
+import { escapeHtml, markCanMessage, markCannotMessage } from './utils/telegramNotify';
 
 const MODEL = process.env.ISKRA_MODEL || 'claude-sonnet-5-5';
 const FALLBACK_MODEL = 'claude-haiku-5-5';
@@ -1007,6 +1008,66 @@ export function registerIskraRoutes(
     } catch (err) {
       console.error('Ошибка /api/iskra/threads-post:', err);
       return res.status(500).json({ error: 'Не получилось придумать пост, попробуй ещё раз' });
+    }
+  });
+
+  // Отправить готовую PNG-открытку города или сходки прямо в чат с ботом (100% работает в Telegram на iOS и Android)
+  const postcardLastSent = new Map<number, number>();
+  app.post('/api/share/send-postcard', authMiddleware, async (req: any, res: Response) => {
+    try {
+      const myId = Number(req.telegramUser?.id);
+      if (!Number.isFinite(myId) || myId <= 0) return res.status(401).json({ error: 'Нужен вход через Telegram' });
+
+      const now = Date.now();
+      const prev = postcardLastSent.get(myId) || 0;
+      if (now - prev < 4000) {
+        return res.status(429).json({ error: 'Открытка уже отправляется, подожди пару секунд' });
+      }
+      postcardLastSent.set(myId, now);
+      if (postcardLastSent.size > 5000) postcardLastSent.clear();
+
+      const botToken = process.env.TELEGRAM_BOT_TOKEN;
+      if (!botToken) return res.status(503).json({ error: 'Бот временно недоступен' });
+
+      const rawDataUrl = typeof req.body?.imageDataUrl === 'string' ? req.body.imageDataUrl.trim() : '';
+      const match = rawDataUrl.match(/^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/);
+      if (!match) return res.status(400).json({ error: 'Не удалось прочитать картинку открытки' });
+
+      const ext = match[1] === 'jpg' ? 'jpeg' : match[1];
+      const buf = Buffer.from(match[2], 'base64');
+      if (!buf.length || buf.length > 4 * 1024 * 1024) {
+        return res.status(400).json({ error: 'Картинка слишком большая для отправки' });
+      }
+
+      const meetupTitle = typeof req.body?.meetupTitle === 'string' ? req.body.meetupTitle.trim().slice(0, 120) : '';
+      const cityName = typeof req.body?.cityName === 'string' ? req.body.cityName.trim().slice(0, 60) : '';
+
+      const caption = meetupTitle
+        ? `🎨 <b>Открытка сходки «${escapeHtml(meetupTitle)}» готова!</b>\n\nСохрани картинку в галерею и прикрепи к посту в Threads или сторис 👇`
+        : `🗺 <b>Открытка «${escapeHtml(cityName || 'ГУЛЯЙ!')}» готова!</b>\n\nСохрани картинку в галерею и прикрепи к посту в Threads или сторис 👇`;
+
+      const form = new FormData();
+      form.append('chat_id', String(myId));
+      form.append('caption', caption);
+      form.append('parse_mode', 'HTML');
+      form.append('photo', new Blob([new Uint8Array(buf)], { type: `image/${ext}` }), `gulyai-postcard.${ext === 'jpeg' ? 'jpg' : ext}`);
+
+      const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+        method: 'POST',
+        body: form
+      });
+      const tgJson: any = await tgRes.json().catch(() => ({}));
+      if (!tgRes.ok || !tgJson?.ok) {
+        if (tgRes.status === 403) markCannotMessage(myId);
+        return res.status(400).json({
+          error: 'Открой чат с @yesminsk_app_bot и нажми «Старт», чтобы бот мог прислать тебе открытку'
+        });
+      }
+      markCanMessage(myId);
+      return res.json({ ok: true });
+    } catch (err) {
+      console.error('Ошибка /api/share/send-postcard:', err);
+      return res.status(500).json({ error: 'Не получилось прислать открытку, попробуй ещё раз' });
     }
   });
 }
