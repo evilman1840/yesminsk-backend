@@ -50,9 +50,11 @@ import {
   backfillMissingCitiesFromAreaName,
   cityStatusForUser,
   getBelarusMapOverview,
+  greetExistingCityPioneers,
   invalidateCityCountsCache,
   isEventInUserReach,
   maybeCelebrateCityIgnition,
+  maybeGreetCityPioneer,
   resolveCitySelection,
   searchBelarusSettlementsWithVillages,
   userAnchorLngLat
@@ -158,7 +160,7 @@ connectDb()
     fixAutoMeetupHosts();
     moveAvatarsOut().then(syncAllEventAvatars).then(replaceOldStubAvatar);
     backfillPlaceAuthors();
-    backfillMissingCitiesFromAreaName();
+    backfillMissingCitiesFromAreaName().then(() => greetExistingCityPioneers());
     removeNonConsented();
     seedEventTemplates();
     rememberWaveLimitLaunch();
@@ -571,6 +573,7 @@ app.post('/api/users/agree-rules', telegramAuthMiddleware as any, async (req: Au
     invalidateAnalyticsUser(tgUser.id);
     const cityStatus = await cityStatusForUser(user);
     maybeCelebrateCityIgnition(cityStatus, adminIds()).catch((err) => console.warn('⚠️ Поздравление города:', err?.message || err));
+    maybeGreetCityPioneer(user, cityStatus).catch((err) => console.warn('⚠️ Поздравление первопроходца:', err?.message || err));
     res.json({ success: true, user, cityStatus });
   } catch (err) {
     res.status(500).json({ error: 'Ошибка обновления правил' });
@@ -754,6 +757,9 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
     const cityStatus = await cityStatusForUser(updatedUser);
     if (chosenCity) {
       maybeCelebrateCityIgnition(cityStatus, adminIds()).catch((err) => console.warn('⚠️ Поздравление города:', err?.message || err));
+    }
+    if (cityStatus.cityId !== 'minsk' && cityStatus.cityCount === 1) {
+      maybeGreetCityPioneer(updatedUser, cityStatus).catch((err) => console.warn('⚠️ Поздравление первопроходца:', err?.message || err));
     }
     res.json({
       success: true,

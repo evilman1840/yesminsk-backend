@@ -52,6 +52,24 @@ const CityIgnition = model<ICityIgnition>(
   })
 );
 
+// Запись о том, что первого человека в новом городе/селе уже поздравили от Миши (строго один раз на город)
+interface ICityPioneer {
+  cityId: string;
+  cityName: string;
+  telegramId: number;
+  sentAt: Date;
+}
+
+const CityPioneer = model<ICityPioneer>(
+  'CityPioneer',
+  new Schema<ICityPioneer>({
+    cityId: { type: String, required: true, unique: true },
+    cityName: { type: String, required: true },
+    telegramId: { type: Number, required: true },
+    sentAt: { type: Date, default: Date.now }
+  })
+);
+
 export interface CityStatus {
   cityId: string;
   cityName: string;
@@ -313,6 +331,83 @@ export async function maybeCelebrateCityIgnition(status: CityStatus, adminIds: n
       })
     }).catch(() => null);
     await new Promise((res) => setTimeout(res, 65));
+  }
+}
+
+// Разовое тёплое поздравление первому человеку в новом городе или селе Беларуси
+export async function maybeGreetCityPioneer(user: any, status: CityStatus): Promise<boolean> {
+  if (!user?.telegramId || !user?.hasAgreedToRules || user?.isBanned || user?.canMessage === false) return false;
+  if (!status || status.cityId === 'minsk' || status.cityCount !== 1) return false;
+  if (await CityPioneer.exists({ cityId: status.cityId })) return false;
+
+  try {
+    await CityPioneer.create({
+      cityId: status.cityId,
+      cityName: status.cityName,
+      telegramId: Number(user.telegramId)
+    });
+  } catch (err: any) {
+    if (err?.code === 11000) return false; // Уже отправили параллельным запросом
+    throw err;
+  }
+
+  const bot = (process.env.BOT_USERNAME || 'yesminsk_app_bot').replace(/^@/, '');
+  const safeSlug = /^[a-z0-9_-]{2,40}$/i.test(status.cityId) ? `_${status.cityId}` : '';
+  const inviteUrl = `https://t.me/${bot}/start?startapp=inv_${user.telegramId}${safeSlug}`;
+  const where = escapeHtml(status.inCity || inCityPhrase(status.cityId, status.cityName));
+  const cityTitle = escapeHtml(status.cityName);
+  const goal = status.cityGoal || CITY_IGNITE_GOAL;
+
+  const html =
+    `🎉 <b>Поздравляю! Ты самый первый человек ${where} в «ГУЛЯЙ!»</b>\n\n` +
+    `Я только открыл приложение на всю Беларусь, и мне очень тепло и радостно видеть твой город на карте. Огромное спасибо тебе за доверие!\n\n` +
+    `Очень нужна твоя поддержка. Понимаю, что сюда как раз и приходят искать друзей и компанию, а не приводить их с собой. Но чтобы ${where} поскорее появились свои люди и живые встречи, нам нужно вместе запустить эту волну дружбы 🌊\n\n` +
+    `Если будет минутка, расскажи про «ГУЛЯЙ!» в Threads или поделись со знакомыми, кому тоже не хватает тёплой компании. Вот твоя личная ссылка, по ней земляки сразу попадут в <b>${cityTitle}</b>:\n` +
+    `<code>${inviteUrl}</code>\n\n` +
+    `Когда соберётся ${goal} человек, <b>${cityTitle}</b> зажжётся на карте, и можно будет устроить первую встречу на кофе или прогулку. Спасибо, что ты в самом начале этой истории!\n\n` +
+    `🤗 Миша Спасатель`;
+
+  const shareText = `Я в «ГУЛЯЙ!» (${status.cityName})! Тут ищут друзей и тёплую компанию для прогулок и кофе. Заходи, запустим наш город вместе:`;
+  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(inviteUrl)}&text=${encodeURIComponent(shareText)}`;
+
+  const sent = await sendTelegramMessage(
+    Number(user.telegramId),
+    html,
+    '🗺 Открыть «ГУЛЯЙ!»',
+    '',
+    { text: '💌 Поделиться со знакомыми', url: shareUrl }
+  );
+  if (!sent) {
+    // Человек ещё не разрешил боту писать — пробуем позже, когда разрешит и сохранит анкету
+    await CityPioneer.deleteOne({ cityId: status.cityId, telegramId: Number(user.telegramId) }).catch(() => {});
+    return false;
+  }
+  console.log(`🎉 Поздравили первого человека в городе: ${status.cityName} (${user.telegramId})`);
+  return true;
+}
+
+// Один раз после старта поздравляем уже пришедших первопроходцев в неминских городах (если им ещё не писали)
+export async function greetExistingCityPioneers(): Promise<number> {
+  try {
+    const overview = await getBelarusMapOverview();
+    const singleCities = overview.cities.filter((c) => c.cityId !== 'minsk' && c.count === 1);
+    let sentCount = 0;
+    for (const c of singleCities) {
+      if (await CityPioneer.exists({ cityId: c.cityId })) continue;
+      const u = await User.findOne(
+        { cityId: c.cityId, hasAgreedToRules: true, isBanned: { $ne: true }, canMessage: { $ne: false } },
+        { telegramId: 1, hasAgreedToRules: 1, isBanned: 1, canMessage: 1, cityId: 1, cityName: 1, cityCenter: 1 }
+      ).lean();
+      if (!u) continue;
+      const status = await cityStatusForUser(u);
+      const ok = await maybeGreetCityPioneer(u, status);
+      if (ok) sentCount++;
+      await new Promise((res) => setTimeout(res, 120));
+    }
+    return sentCount;
+  } catch (err: any) {
+    console.warn('⚠️ Поздравление первопроходцев городов:', err?.message || err);
+    return 0;
   }
 }
 
