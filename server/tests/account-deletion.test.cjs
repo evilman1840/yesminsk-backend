@@ -34,7 +34,6 @@ const draw = require('../dist/draw');
 const polls = require('../dist/polls');
 const serial = require('../dist/serial');
 const coffee = require('../dist/coffee');
-const fund = require('../dist/fund');
 const returnTest = require('../dist/returnTest');
 const telegramAuth = require('../dist/middleware/telegramAuth');
 const telegram = require('../dist/utils/telegramNotify');
@@ -89,7 +88,6 @@ test('deletion erases the profile without lifting an active ban', async (t) => {
     t.mock.method(polls, 'purgeUserPolls', async () => {}),
     t.mock.method(serial, 'purgeUserSerialViews', async () => {}),
     t.mock.method(coffee, 'purgeUserCoffeeWins', async () => {}),
-    t.mock.method(fund, 'purgeUserDonateBannerEvents', async () => {}),
     t.mock.method(returnTest, 'purgeUserReturnTest', async () => {})
   ];
   const forgetAnalytics = t.mock.method(analytics, 'forgetAnalyticsUser', async () => {});

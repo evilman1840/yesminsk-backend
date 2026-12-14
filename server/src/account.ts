@@ -36,7 +36,6 @@ import { purgeUserDrawData } from './draw';
 import { purgeUserPolls } from './polls';
 import { purgeUserSerialViews } from './serial';
 import { purgeUserCoffeeWins } from './coffee';
-import { purgeUserDonateBannerEvents } from './fund';
 import { purgeUserReturnTest } from './returnTest';
 
 /**
@@ -140,7 +139,6 @@ export function setupAccountRoutes(app: Express) {
         purgeUserPolls(myId),
         purgeUserSerialViews(myId),
         purgeUserCoffeeWins(myId),
-        purgeUserDonateBannerEvents(myId),
         purgeUserReturnTest(myId)
       ]);
       await forgetAnalyticsUser(myId).catch(() => {});

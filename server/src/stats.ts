@@ -3,7 +3,6 @@ import { User } from './models/User';
 import { Event } from './models/Event';
 import { Reaction } from './models/Reaction';
 import { Donation } from './models/Donation';
-import { bannerStatsLine } from './fund';
 import { News } from './models/News';
 import { Place, PlaceTip } from './models/Place';
 import { sendTelegramMessage, escapeHtml } from './utils/telegramNotify';
@@ -212,7 +211,6 @@ export async function buildStats(): Promise<string> {
   const donations = await Donation.find({}, { stars: 1, createdAt: 1 }).lean();
   const starsTotal = donations.reduce((s, d) => s + d.stars, 0);
   const stars30 = donations.filter((d) => d.createdAt >= ago(30)).reduce((s, d) => s + d.stars, 0);
-  const bannerLine = await bannerStatsLine();
 
   // Жалобы и новости
   const Report = mongoose.models.Report;
@@ -307,7 +305,6 @@ export async function buildStats(): Promise<string> {
     ...gameLines,
     ``,
     `💛 <b>Донаты звёздами</b>: ${donations.length} шт., всего ⭐ ${starsTotal} (за 30 дней ⭐ ${stars30})`,
-    bannerLine,
     ``,
     `🛡 Открытых жалоб: ${openReports}${openReports ? ' ⚠️' : ''} · скрыто после жалоб ${hidden} · забанено ${banned}`,
     `📰 Новостей опубликовано: ${newsCount}`,
