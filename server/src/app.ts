@@ -758,7 +758,7 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
     if (chosenCity) {
       maybeCelebrateCityIgnition(cityStatus, adminIds()).catch((err) => console.warn('⚠️ Поздравление города:', err?.message || err));
     }
-    if (cityStatus.cityId !== 'minsk' && cityStatus.cityCount === 1) {
+    if (cityStatus.cityId !== 'minsk' && !cityStatus.ignited) {
       maybeGreetCityPioneer(updatedUser, cityStatus).catch((err) => console.warn('⚠️ Поздравление первопроходца:', err?.message || err));
     }
     res.json({
