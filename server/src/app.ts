@@ -24,7 +24,7 @@ import { Event, EventCategory, IEvent, EVENT_TAGS, EVENT_CATEGORIES, SPLIT_CATEG
 import { Place } from './models/Place';
 import { EventTemplate } from './models/EventTemplate';
 import { obfuscateCoordinates, calculateDistanceMeters } from './utils/geoUtils';
-import { metersBetween, realPoint, shownPoint, userCityCenter } from './utils/userLocation';
+import { isKnownArea, metersBetween, realPoint, shownPoint, userCityCenter } from './utils/userLocation';
 import { Reaction, ReactionType } from './models/Reaction';
 import { sendLike, WaveBurstError, WaveReportPauseError } from './social';
 import { matchedUsername, meetupHostUsername } from './contactPrivacy';
@@ -47,6 +47,7 @@ import { markInviteJoined, recordDirectInvite, ensureInvitedCounts, invitedCount
 import { inBelarusBounds } from './data/belarusCities';
 import {
   arePointsWithinMeters,
+  backfillMissingCitiesFromAreaName,
   cityStatusForUser,
   getBelarusMapOverview,
   invalidateCityCountsCache,
@@ -157,6 +158,7 @@ connectDb()
     fixAutoMeetupHosts();
     moveAvatarsOut().then(syncAllEventAvatars).then(replaceOldStubAvatar);
     backfillPlaceAuthors();
+    backfillMissingCitiesFromAreaName();
     removeNonConsented();
     seedEventTemplates();
     rememberWaveLimitLaunch();
@@ -681,10 +683,14 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
     if (isGuide !== undefined) updateData.isGuide = Boolean(isGuide);
     if (guideAbout !== undefined) updateData.guideAbout = String(guideAbout).slice(0, 140);
 
-    const chosenCity =
+    let chosenCity =
       req.body?.cityId !== undefined || req.body?.cityName !== undefined
         ? resolveCitySelection({ cityId: req.body?.cityId, cityName: req.body?.cityName, cityCoords: req.body?.cityCoords })
         : null;
+    if (!chosenCity && cleanArea && !isKnownArea(cleanArea)) {
+      const byArea = resolveCitySelection({ cityName: cleanArea });
+      if (byArea && byArea.cityId !== 'minsk') chosenCity = byArea;
+    }
     if (chosenCity) {
       updateData.cityId = chosenCity.cityId;
       updateData.cityName = chosenCity.cityName;
@@ -2698,7 +2704,7 @@ app.get('/api/users/seed', async (_req: Request, res: Response) => {
 
 // Проверка, что сервер жив (для «будильника», который не даёт серверу уснуть)
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, time: new Date().toISOString() });
+  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, belarusCitiesVersion: 1, time: new Date().toISOString() });
 });
 
 // Product analytics: authenticated, allowlisted, and opt-in through the current privacy notice.

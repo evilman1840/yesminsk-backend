@@ -1,7 +1,7 @@
 import { Schema, model } from 'mongoose';
 import { User } from '../models/User';
 import { calculateDistanceMeters } from './geoUtils';
-import { isMinskUser, realPoint, userCityCenter } from './userLocation';
+import { isKnownArea, isMinskUser, realPoint, userCityCenter } from './userLocation';
 import { escapeHtml, sendTelegramMessage } from './telegramNotify';
 import {
   BELARUS_CITIES,
@@ -99,6 +99,40 @@ let countsCache: {
 
 export function invalidateCityCountsCache() {
   countsCache = null;
+}
+
+// Если человек выбрал неминский город, пока старый сервер ещё не знал поле cityId,
+// восстанавливаем cityId / cityName / cityCenter из areaName (не трогая минские районы и пригороды).
+export async function backfillMissingCitiesFromAreaName(): Promise<number> {
+  try {
+    const candidates = await User.find(
+      {
+        $or: [{ cityId: { $exists: false } }, { cityId: null }, { cityId: '' }],
+        areaName: { $exists: true, $nin: [null, '', 'Минск', 'Немига / Центр'] }
+      },
+      { _id: 1, areaName: 1 }
+    ).lean();
+    let updated = 0;
+    for (const u of candidates) {
+      const area = String(u.areaName || '').trim();
+      if (!area || isKnownArea(area)) continue;
+      const city = findCityByName(area);
+      if (!city || city.slug === 'minsk') continue;
+      await User.updateOne(
+        { _id: u._id },
+        { $set: { cityId: city.slug, cityName: city.name, cityCenter: [city.coords[1], city.coords[0]] } }
+      );
+      updated++;
+    }
+    if (updated) {
+      invalidateCityCountsCache();
+      console.log(`✅ Восстановлен город по areaName: ${updated}`);
+    }
+    return updated;
+  } catch (err: any) {
+    console.warn('⚠️ Восстановление города по areaName:', err?.message || err);
+    return 0;
+  }
 }
 
 async function loadCityCounts() {
