@@ -62,7 +62,9 @@ export const CLIENT_EVENTS = [
   'gulyai_chat_donate_checkout','gulyai_chat_donate_done',
   'gulyai_partner_opened','gulyai_partner_coupon_opened','gulyai_partner_link_clicked',
   'gulyai_iskra_shown','gulyai_iskra_step_next','gulyai_iskra_action_clicked',
-  'gulyai_iskra_dismissed','gulyai_iskra_summoned','gulyai_iskra_refreshed'
+  'gulyai_iskra_dismissed','gulyai_iskra_summoned','gulyai_iskra_refreshed',
+  'gulyai_invite_opened','gulyai_invite_threads_clicked','gulyai_invite_postcard_sent',
+  'gulyai_invite_link_copied','gulyai_invite_telegram_clicked','gulyai_invite_hint_seen'
 ] as const;
 export const SERVER_EVENTS = [
   'gulyai_donation_message_sent','gulyai_donation_stars_paid','gulyai_donation_opted_out',
