@@ -14,6 +14,7 @@ import cors from 'cors';
 import mongoose from 'mongoose';
 import dotenv from 'dotenv';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
+import { cityRanking } from './cityRanking';
 import { securityHeaders, stripMongoOperators, rateLimit, corsOptions } from './middleware/security';
 import { User, IUser, ActivityGoal, ACTIVITY_GOALS, GOES_WITH, DIGEST_FREQUENCIES, Gender, PreferredGender, CasualPace, CASUAL_PACES } from './models/User';
 import { startDigestLoop } from './digest';
@@ -356,6 +357,14 @@ app.get('/api/cities/overview', rateLimit({ name: 'обзор городов', w
     res.json(overview);
   } catch {
     res.status(500).json({ error: 'Ошибка загрузки сводки городов' });
+  }
+});
+
+app.get('/api/cities/ranking', rateLimit({ name: 'рейтинг мест', windowMs: 60000, max: 30 }), async (_req: Request, res: Response) => {
+  try {
+    res.json(await cityRanking());
+  } catch {
+    res.status(503).json({ error: 'Не удалось загрузить рейтинг' });
   }
 });
 
