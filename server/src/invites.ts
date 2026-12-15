@@ -68,23 +68,49 @@ export async function handleInviteStart(chatId: number, inviteeId: number, invit
   );
 }
 
-// Друг впервые открыл приложение — отмечаем и благодарим пригласившего
-export async function markInviteJoined(inviteeId: number, inviteeName: string) {
+// Только подтверждённые регистрации. Рост населённого пункта не доказывает авторство.
+export function inviteThanks(total: number): string | null {
+  if (![1, 3, 10, 25, 50].includes(total) && !(total >= 100 && total % 100 === 0)) return null;
+  const signature = '\n\n🤗 Миша Спасатель';
+  if (total === 1) return (
+    '💛 По твоей ссылке в ГУЛЯЙ! пришёл первый человек!\n\n' +
+    'Знаешь, иногда очень хочется выйти на прогулку, а позвать некого. ' +
+    'И вот благодаря тебе у кого-то теперь есть шанс найти своих. Спасибо тебе за это!\n\n' +
+    'В твоей анкете теперь есть значок <b>«🤗 Сябр ГУЛЯЙ!»</b>.' + signature
+  );
+
+  if (total === 10) return (
+    '🏅 <b>Амбассадор дружбы</b>\n\n' +
+    'По твоей ссылке в ГУЛЯЙ! пришли уже 10 человек! Спасибо тебе, что зажигаешь дружбу по всей Беларуси 💛\n\n' +
+    'В твоей анкете теперь медаль! Забери именную открытку в разделе «Мой профиль» → «Амбассадор дружбы».' + signature
+  );
+  const headline = total === 3
+    ? 'По твоей ссылке в ГУЛЯЙ! теперь уже трое!'
+    : 'По твоей ссылке в ГУЛЯЙ! уже ' + total + ' человек!';
+  const note = total === 3
+    ? 'Я один всю Беларусь не соберу)) Спасибо, что помогаешь людям найти друг друга. ' +
+      'Ты зажигаешь дружбу 💛\n\nВ твоей анкете теперь значок <b>«👑 Зорка ГУЛЯЙ!»</b>.'
+    : 'Представь, если хотя бы двое из них однажды напишут друг другу «Пойдём гулять?» и подружатся. ' +
+      'А началось всё с твоего приглашения)) Спасибо тебе, амбассадор дружбы 💛';
+  return '<b>' + headline + '</b>\n\n' + note + signature;
+}
+
+export async function markInviteJoined(inviteeId: number) {
   const invite = await Invite.findOneAndUpdate({ inviteeId, joined: false }, { $set: { joined: true } });
   if (!invite) return;
   invitedCache = null;
-  await User.updateOne({ telegramId: inviteeId }, { $set: { invitedBy: invite.inviterId } });
-  const total = await Invite.countDocuments({ inviterId: invite.inviterId, joined: true }).catch(() => 1);
-  const badgeNote =
-    total === 1
-      ? '\n\n🤗 У тебя появился значок <b>«Сябр ГУЛЯЙ!»</b> в анкете! Позови ещё двоих, чтобы открыть значок <b>«👑 Зорка ГУЛЯЙ!»</b>.'
-      : total === 3
-        ? '\n\n👑 Огонь! Ты привёл уже троих друзей и открыл значок <b>«Зорка ГУЛЯЙ!»</b> рядом с именем!'
-        : '';
-  sendTelegramMessage(
-    invite.inviterId,
-    `🎉 <b>${escapeHtml(inviteeName)}</b> теперь в «ГУЛЯЙ!» по твоему приглашению. Спасибо, что зовёшь своих!${badgeNote}`
-  );
+  const inviterId = invite.inviterId;
+  await User.updateOne({ telegramId: inviteeId }, { $set: { invitedBy: inviterId } });
+  const total = await Invite.countDocuments({ inviterId, joined: true });
+  const text = inviteThanks(total);
+  if (!text) return;
+
+  // Два одновременных согласия могут увидеть один и тот же итог.
+  const claimed = await User.updateOne({
+    telegramId: inviterId, isBanned: { $ne: true }, canMessage: { $ne: false },
+    $or: [{ inviteThanksAtCount: { $exists: false } }, { inviteThanksAtCount: { $lt: total } }]
+  }, { $set: { inviteThanksAtCount: total } });
+  if (claimed.modifiedCount === 1) await sendTelegramMessage(inviterId, text);
 }
 
 export async function purgeUserInvites(telegramId: number) {

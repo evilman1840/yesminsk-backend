@@ -97,6 +97,7 @@ export interface IUser extends Document {
   availableUntil?: Date;  // «⚡ Есть время» — до этого времени
   isGuide: boolean;       // «🧭 Покажу город» — местный, готов показать город туристам
   isBanned?: boolean;        // забанен модератором
+  inviteThanksAtCount?: number; // Последний отмеченный рубеж приглашений
   invitedBy?: number;        // кто позвал в приложение
   savedPlaces?: string[];    // 🔖 места, которые человек хочет посетить
   nudge1SentAt?: Date;       // приветственный толчок: первое сообщение (через сутки)
@@ -219,6 +220,7 @@ const UserSchema = new Schema<IUser>(
     },
     isGuide: { type: Boolean, default: false },
     isBanned: { type: Boolean, default: false },
+    inviteThanksAtCount: { type: Number, select: false },
     invitedBy: { type: Number },
     savedPlaces: { type: [String], default: [] },
     nudge1SentAt: { type: Date },

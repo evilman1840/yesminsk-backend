@@ -569,7 +569,9 @@ app.post('/api/users/agree-rules', telegramAuthMiddleware as any, async (req: Au
     );
     invalidateCityCountsCache();
     // Пришёл по приглашению друга — благодарим того, кто позвал
-    markInviteJoined(tgUser.id, user?.firstName || tgUser.first_name).catch(() => {});
+    if (user?.hasAgreedToRules) {
+      markInviteJoined(tgUser.id).catch(() => console.warn('Не удалось обработать приглашение'));
+    }
     invalidateAnalyticsUser(tgUser.id);
     const cityStatus = await cityStatusForUser(user);
     maybeCelebrateCityIgnition(cityStatus, adminIds()).catch((err) => console.warn('⚠️ Поздравление города:', err?.message || err));
