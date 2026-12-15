@@ -372,7 +372,9 @@ export async function maybeGreetCityPioneer(user: any, status: CityStatus): Prom
   }
 
   const safeSlug = /^[a-z0-9_-]{2,40}$/i.test(status.cityId) ? `_${status.cityId}` : '';
-  const inviteUrl = `https://gulyai.app/i/${tgId}${safeSlug}`;
+  const inviteBase = `https://gulyai.app/i/${tgId}${safeSlug}`;
+  const inviteUrl = `${inviteBase}?src=pioneer&post=city_pioneer`;
+  const inviteShareUrl = `${inviteBase}?src=telegram&post=city_pioneer`;
   const where = escapeHtml(status.inCity || inCityPhrase(status.cityId, status.cityName));
   const cityTitle = escapeHtml(status.cityName);
   const goal = status.cityGoal || CITY_IGNITE_GOAL;
@@ -393,7 +395,7 @@ export async function maybeGreetCityPioneer(user: any, status: CityStatus): Prom
     `🤗 Миша Спасатель`;
 
   const shareText = `Я в «ГУЛЯЙ!» (${status.cityName})! Тут ищут друзей и тёплую компанию для прогулок и кофе. Заходи, запустим наш город вместе:`;
-  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(inviteUrl)}&text=${encodeURIComponent(shareText)}`;
+  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(inviteShareUrl)}&text=${encodeURIComponent(shareText)}`;
 
   const sent = await sendTelegramMessage(
     tgId,

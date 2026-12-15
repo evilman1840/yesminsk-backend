@@ -416,8 +416,8 @@ function fitCopyWithTail(leadRaw: string, tailRaw: string, maxLen = 254): string
 
 function buildOutreachPack(eventId: string, authorReplies?: string[] | string) {
   const botName = process.env.BOT_USERNAME || 'yesminsk_app_bot';
-  const eventLink = `https://gulyai.app/e/${eventId}`;
-  const claimLink = `https://gulyai.app/c/${eventId}`;
+  const eventLink = `https://gulyai.app/e/${eventId}?src=threads&post=curator_comment`;
+  const claimLink = `https://gulyai.app/c/${eventId}?src=threads&post=curator_dm`;
   const rawList = Array.isArray(authorReplies) ? authorReplies : authorReplies ? [authorReplies] : [];
   const leads = rawList.map((s) => s.trim()).filter(Boolean).slice(0, 3);
   if (!leads.length) {
