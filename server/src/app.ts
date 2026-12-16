@@ -1249,8 +1249,8 @@ app.get('/api/wishes/groups/:id/members', telegramAuthMiddleware as any, async (
       kind: group.kind,
       sport: group.sport || null,
       eventId: group.meetupId || null,
-      // Бот спросил место и его ещё не выбрали — в приложении покажем поле «Предложить место»
-      askingPlace: Boolean(group.askPlaceAt && !group.proposal && group.status === 'open'),
+      // Бот спросил место или пока стоит «в центре (место выберем вместе)» — в приложении покажем поле «Предложить место»
+      askingPlace: Boolean(group.status === 'open' && ((group.askPlaceAt && !group.proposal) || group.proposal?.canSuggestPlace)),
       placeName: group.proposal?.placeName || null,
       members: others.map((u) => formatPublicUser(u, me, flags.get(u.telegramId)))
     });

@@ -16,6 +16,7 @@ import { isAdmin, adminIds } from './news';
 import { PROPOSAL_FALLBACK_PLACES } from './data/wishProposals';
 import { PROPOSAL_TEXTS as T, WISH_TEXTS as W, SUGGEST_TEXTS as SG } from './texts';
 import { parsePlaceText, suggestPlace } from './placeSuggestions';
+import { isYandexMapsLink } from './places';
 import { parseRuTime } from './utils/parseRuTime';
 import { userAnchorLngLat } from './utils/cityScope';
 import { isMinskUser, userCityCenter } from './utils/userLocation';
@@ -68,8 +69,17 @@ async function closestToGroup<T extends { location: { coordinates: number[] }; r
   return localPlaces.reduce((best, pl) => (avgDistance(pl) < avgDistance(best) ? pl : best));
 }
 
-// Где встречаться: место группы → место из «Мест» подходящего типа в этом же городе → точка встречи для прогулки (а для кафе вне Минска спросим самих жителей!)
-async function placeFor(group: IWishGroup) {
+function groupCityInfo(users: any[]) {
+  const regional = users.find((u) => u && !isMinskUser(u));
+  const sample = regional || users[0];
+  const minsk = !sample || isMinskUser(sample);
+  const cityName = minsk ? 'Минск' : (sample?.cityName || 'В центре города').trim();
+  const [cLng, cLat] = sample ? userCityCenter(sample) : [27.5615, 53.9045];
+  return { minsk, cityName, coords: [cLat, cLng] as [number, number] };
+}
+
+// Где встречаться: место группы → место из «Мест» подходящего типа в этом же городе → точка встречи в центре города (в регионах не тормозим сбор, а даём предложить любимое место по желанию)
+async function placeFor(group: IWishGroup): Promise<ProposalPlace | null> {
   const users = await loadGroupUsers(group);
   if (group.placeId && mongoose.Types.ObjectId.isValid(group.placeId)) {
     const p = await Place.findById(group.placeId).lean();
@@ -82,26 +92,29 @@ async function placeFor(group: IWishGroup) {
     const p = await closestToGroup(users, places);
     if (p) return { placeId: String(p._id), placeName: p.name, coords: [p.location.coordinates[1], p.location.coordinates[0]] as [number, number] };
   }
-  const sample = users[0];
-  const minskGroup = !sample || isMinskUser(sample);
-  if (minskGroup) {
+  const city = groupCityInfo(users);
+  if (city.minsk) {
     const fb = PROPOSAL_FALLBACK_PLACES[group.kind];
     return fb ? { placeName: fb.name, coords: fb.coords, note: fb.note } : null;
   }
-  if (group.kind === 'walk' && sample) {
-    const cityName = (sample.cityName || 'В центре города').trim();
-    const [cLng, cLat] = userCityCenter(sample);
+  if (group.kind === 'walk') {
     return {
-      placeName: `${cityName}, в центре`,
-      coords: [cLat, cLng] as [number, number],
-      note: 'Встречаемся в центре, а точный ориентир выберем вместе в чате встречи 🚶'
+      placeName: `${city.cityName}, в центре`,
+      coords: city.coords,
+      note: 'Встречаемся в центре, а точный ориентир выберем вместе 🚶',
+      canSuggestPlace: true
     };
   }
-  return null;
+  return {
+    placeName: `${city.cityName}, в центре (место выберем вместе)`,
+    coords: city.coords,
+    note: 'Знаешь классное место? Нажми «📍 Предложить место» ниже (лучше со ссылкой из Яндекс Карт) или выберем вместе, когда соберёмся 🙂',
+    canSuggestPlace: true
+  };
 }
 
 // Создать предложение для группы (force — по кнопке автора, даже если людей меньше порога)
-type ProposalPlace = { placeId?: string; placeName: string; coords: [number, number]; note?: string };
+type ProposalPlace = { placeId?: string; placeName: string; coords: [number, number]; note?: string; canSuggestPlace?: boolean };
 
 export async function proposeForGroup(group: IWishGroup, force = false, override?: ProposalPlace): Promise<boolean> {
   if (group.status !== 'open' || group.proposal) return false;
@@ -110,7 +123,7 @@ export async function proposeForGroup(group: IWishGroup, force = false, override
   if (!times.length) return false;
   const place = override || (await placeFor(group));
   if (!place) {
-    // Нет подходящего места: спрашиваем группу — первая присланная ссылка станет местом сходки
+    // Нет подходящего места (например, свой вид в Минске): спрашиваем группу — первая присланная ссылка станет местом сходки
     if (!group.askPlaceAt) {
       await WishGroup.updateOne({ _id: group._id }, { $set: { askPlaceAt: new Date() } });
       await Wish.updateMany({ groupId: group._id, status: 'matched' }, { $set: { pending: 'askplace' } });
@@ -118,13 +131,19 @@ export async function proposeForGroup(group: IWishGroup, force = false, override
     if (!group.noPlaceNotifiedAt) {
       await WishGroup.updateOne({ _id: group._id }, { $set: { noPlaceNotifiedAt: new Date() } });
       const what = await phraseFor(group.kind, group.sport);
-      for (const id of adminIds()) sendTelegramMessage(id, SG.adminAsked(escapeHtml(what), await groupSize(group._id)), 'Открыть «ГУЛЯЙ!»', '?tab=places');
+      const city = groupCityInfo(await loadGroupUsers(group));
+      for (const id of adminIds()) {
+        sendTelegramMessage(id, SG.adminAsked(escapeHtml(what), await groupSize(group._id), escapeHtml(city.cityName)), 'Открыть «ГУЛЯЙ!»', '?tab=places');
+      }
     }
     return false;
   }
   await WishGroup.updateOne(
     { _id: group._id, proposal: { $exists: false } },
-    { $set: { proposal: { options: times.map((at) => ({ at, yes: [] })), ...place, no: [], createdAt: new Date() } } }
+    {
+      $set: { proposal: { options: times.map((at) => ({ at, yes: [] })), ...place, no: [], createdAt: new Date() } },
+      $unset: { askPlaceAt: 1 }
+    }
   );
   await Wish.updateMany({ groupId: group._id, status: 'matched' }, { $set: { pending: 'proposal' } });
   return true;
@@ -140,6 +159,7 @@ async function offerMessage(group: IWishGroup) {
       ...p.options.map((o, i) => [{ text: T.optionBtn(shortWhen(o.at)), data: `prp:yes:${group._id}:${i}` }]),
       [{ text: T.ownBtn, data: `prp:own:${group._id}` }],
       [{ text: T.noBtn, data: `prp:no:${group._id}` }],
+      ...(p.canSuggestPlace ? [[{ text: SG.groupAskBtn, path: `?wishGroup=${group._id}&suggest=1` }]] : []),
       [{ text: T.whoBtn, path: `?wishGroup=${group._id}` }]
     ] as Btn[][]
   };
@@ -218,7 +238,10 @@ async function createEventFromProposal(group: IWishGroup, optionIndex: number, m
     const text = id === host?.telegramId ? T.createdForHost(escapeHtml(event.title), when, escapeHtml(event.locationName)) : T.createdForYes(escapeHtml(event.title), when, escapeHtml(event.locationName));
     await sendWithButtons(id, text, [[{ text: T.openEvent, path: `?event=${eventId}` }]]);
   }
-  for (const id of adminIds()) sendTelegramMessage(id, T.adminCreated(escapeHtml(event.title), when, yesIds.length), T.openEvent, `?event=${eventId}`);
+  const city = groupCityInfo(yesUsers);
+  for (const id of adminIds()) {
+    sendTelegramMessage(id, T.adminCreated(escapeHtml(event.title), when, yesIds.length, escapeHtml(city.cityName)), T.openEvent, `?event=${eventId}`);
+  }
   return true;
 }
 
@@ -544,10 +567,11 @@ export async function handleWishesCommand(message: any): Promise<boolean> {
   for (const g of groups) {
     const what = await phraseFor(g.kind, g.sport);
     const sample = await Wish.findOne({ groupId: g._id }).lean();
+    const city = groupCityInfo(await loadGroupUsers(g));
     const state = g.proposal
       ? T.stateProposed(g.proposal.options.map((o) => `${shortWhen(new Date(o.at))} ✅ ${o.yes.length}`).join(', '), g.proposal.no.length)
       : T.stateNone;
-    lines.push(T.listLine(escapeHtml(what), W.when[sample?.timeWindow || 'week'], await groupSize(g._id), state));
+    lines.push(T.listLine(escapeHtml(what), W.when[sample?.timeWindow || 'week'], await groupSize(g._id), state, escapeHtml(city.cityName)));
     if (!g.proposal) rows.push([{ text: T.proposeBtn(what), data: `prpa:${g._id}` }]);
     rows.push([{ text: T.buildBtn(what), path: buildPath(g) }]);
   }
@@ -558,27 +582,75 @@ export async function handleWishesCommand(message: any): Promise<boolean> {
 /* ---------- Ответ группы: ссылка на место ---------- */
 
 // Предложить место группе (ответом боту или из приложения). Возвращает текст ответа человеку
-export async function suggestGroupPlace(group: IWishGroup, fromId: number, text: string): Promise<{ ok: boolean; message: string }> {
-  if (group.proposal) return { ok: false, message: SG.groupAlready(group.proposal.placeName) };
+export async function suggestGroupPlace(
+  group: IWishGroup,
+  fromId: number,
+  text: string,
+  extra?: { coords?: [number, number] | null; description?: string }
+): Promise<{ ok: boolean; published?: boolean; message: string }> {
+  if (group.proposal && !group.proposal.canSuggestPlace) {
+    return { ok: false, message: SG.groupAlready(group.proposal.placeName) };
+  }
   const sender = await User.findOne({ telegramId: fromId }, { cityName: 1 }).lean();
-  const parsed = await parsePlaceText(text, sender?.cityName || 'Минск');
+  const parsed = await parsePlaceText(text, sender?.cityName || 'Минск', extra?.coords);
   if (!parsed) return { ok: false, message: SG.notFound };
-  const ok = await proposeForGroup(group, true, { placeName: parsed.name, coords: parsed.coords });
   const tpl = await EventTemplate.findOne({ key: group.kind }, { placeTypes: 1 }).lean();
   const what = await phraseFor(group.kind, group.sport);
-  suggestPlace(fromId, parsed, tpl?.placeTypes?.[0] || '', SG.fromGroup(what)).catch(() => {});
+  let created: { published: boolean; placeId?: string } = { published: false };
+  try {
+    created = await suggestPlace(fromId, parsed, tpl?.placeTypes?.[0] || '', SG.fromGroup(what), extra?.description || '');
+  } catch (err: any) {
+    if (err?.userMessage) return { ok: false, message: err.userMessage };
+  }
+
+  if (group.proposal?.canSuggestPlace) {
+    const updated = await WishGroup.findOneAndUpdate(
+      { _id: group._id, status: 'open', 'proposal.canSuggestPlace': true },
+      {
+        $set: {
+          'proposal.placeName': parsed.name,
+          'proposal.coords': parsed.coords,
+          'proposal.canSuggestPlace': false,
+          ...(created.placeId ? { 'proposal.placeId': created.placeId } : {})
+        },
+        $unset: { 'proposal.note': 1 }
+      },
+      { new: true }
+    );
+    if (!updated) {
+      const fresh = await WishGroup.findById(group._id).lean();
+      return { ok: false, message: SG.groupAlready(fresh?.proposal?.placeName || parsed.name) };
+    }
+    return { ok: true, published: created.published, message: SG.groupPlaceUpdated(parsed.name, created.published) };
+  }
+
+  const ok = await proposeForGroup(group, true, {
+    ...(created.placeId ? { placeId: created.placeId } : {}),
+    placeName: parsed.name,
+    coords: parsed.coords
+  });
   if (ok) runProposals().catch(() => {});
-  return { ok, message: ok ? SG.groupThanks(parsed.name) : SG.thanks };
+  return { ok, published: created.published, message: ok ? SG.groupThanks(parsed.name) : SG.thanks };
 }
 
-// Человек из группы, которую бот спросил про место, прислал ссылку или название — это и будет место сходки
+// Человек из группы прислал ссылку на место — ставим это место для встречи
 export async function handleGroupPlaceReply(message: any): Promise<boolean> {
   const text: string = (message.text || '').trim();
   const fromId: number = message.from?.id;
   if (!text || text.startsWith('/') || !fromId) return false;
   const wishes = await Wish.find({ telegramId: fromId, status: 'matched', groupId: { $exists: true } }).lean();
   if (!wishes.length) return false;
-  const groups = await WishGroup.find({ _id: { $in: wishes.map((w) => w.groupId) }, status: 'open', askPlaceAt: { $gte: new Date(Date.now() - 3 * 24 * HOUR) } });
+  const url = text.match(/https?:\/\/\S+/)?.[0];
+  const hasYandexUrl = Boolean(url && isYandexMapsLink(url));
+  const since = new Date(Date.now() - 3 * 24 * HOUR);
+  const groups = await WishGroup.find({
+    _id: { $in: wishes.map((w) => w.groupId) },
+    status: 'open',
+    $or: [
+      { askPlaceAt: { $gte: since } },
+      ...(hasYandexUrl ? [{ 'proposal.canSuggestPlace': true, 'proposal.createdAt': { $gte: since } }] : [])
+    ]
+  });
   const group = groups[0];
   if (!group) return false;
   const res = await suggestGroupPlace(group, fromId, text);
@@ -586,7 +658,7 @@ export async function handleGroupPlaceReply(message: any): Promise<boolean> {
   return true;
 }
 
-// Из приложения: POST /api/wishes/groups/:id/place { text }
+// Из приложения: POST /api/wishes/groups/:id/place { text, coords?, description? }
 export function setupProposalRoutes(app: Express) {
   app.post('/api/wishes/groups/:id/place', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
     try {
@@ -596,8 +668,14 @@ export function setupProposalRoutes(app: Express) {
       if (!group || group.status !== 'open' || !(await Wish.exists({ groupId: group._id, telegramId: myId }))) return res.status(404).json({ error: SG.notFound });
       const text = String(req.body?.text || '').slice(0, 500);
       if (!text.trim()) return res.status(400).json({ error: SG.needLink });
-      const result = await suggestGroupPlace(group, myId, text);
-      if (!result.ok && !group.proposal) return res.status(400).json({ error: result.message });
+      const rawCoords = req.body?.coords;
+      const coords =
+        Array.isArray(rawCoords) && rawCoords.length === 2 && Number.isFinite(Number(rawCoords[0])) && Number.isFinite(Number(rawCoords[1]))
+          ? ([Number(rawCoords[0]), Number(rawCoords[1])] as [number, number])
+          : null;
+      const description = typeof req.body?.description === 'string' ? req.body.description.slice(0, 300) : '';
+      const result = await suggestGroupPlace(group, myId, text, { coords, description });
+      if (!result.ok && (!group.proposal || group.proposal.canSuggestPlace)) return res.status(400).json({ error: result.message });
       res.json(result);
     } catch {
       res.status(500).json({ error: SG.notFound });

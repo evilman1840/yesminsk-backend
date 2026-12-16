@@ -79,6 +79,7 @@ export interface IWishGroup extends Document {
     placeName: string;
     coords: [number, number]; // [lat, lng]
     note?: string;
+    canSuggestPlace?: boolean; // пока стоит «в центре (место выберем вместе)» — участники могут предложить конкретное место
     no: number[]; // «Не смогу» ни в один вариант
     createdAt: Date;
     remindedAt?: Date;  // молчащим напомнили

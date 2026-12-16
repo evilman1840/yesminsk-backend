@@ -284,14 +284,14 @@ export const PROPOSAL_TEXTS = {
   soloDone: '🎉 Опубликовали!',
   // Все варианты времени прошли — новые
   reofferLead: '🕒 Прошлые варианты времени прошли, вот новые.',
-  adminCreated: (title: string, when: string, n: number) =>
-    `⭐ Из «Хочу сходить» собралась встреча: <b>${title}</b>, ${when}. Записались: ${n}.\n\nЗагляни, если сможешь 🙂`,
-  adminNoPlace: (what: string, n: number) =>
-    `🙋 ${n} человек хотят ${what}, но в «Местах» нет подходящего места, и предложить время с местом бот не может. Добавь место нужного типа или собери сходку сам: /wishes`,
+  adminCreated: (title: string, when: string, n: number, city?: string) =>
+    `⭐ Из «Хочу сходить»${city ? ` (<b>${city}</b>)` : ''} собралась встреча: <b>${title}</b>, ${when}. Записались: ${n}.\n\nЗагляни, если сможешь 🙂`,
+  adminNoPlace: (what: string, n: number, city?: string) =>
+    `🙋 ${city ? `<b>${city}</b> · ` : ''}${n} человек хотят ${what}, но в «Местах» нет подходящего места, и предложить время с местом бот не может. Добавь место нужного типа или собери сходку сам: /wishes`,
   // /wishes — для автора
   listTitle: '🙋 <b>Группы «Хочу сходить»</b>',
   listEmpty: 'Открытых групп сейчас нет.',
-  listLine: (what: string, when: string, n: number, state: string) => `• ${what} ${when}: ${n} чел. ${state}`,
+  listLine: (what: string, when: string, n: number, state: string, city?: string) => `• ${city ? `<b>${city}</b> · ` : ''}${what} ${when}: ${n} чел. ${state}`,
   stateNone: '· предложения ещё не было',
   stateProposed: (votes: string, no: number) => `· предложено: ${votes} · ❌ ${no}`,
   proposeBtn: (what: string) => `📣 Предложить время: ${what}`,
@@ -302,12 +302,25 @@ export const PROPOSAL_TEXTS = {
 
 // Люди предлагают места (кофейни и т.п.): из приложения и в ответ боту
 export const SUGGEST_TEXTS = {
-  needLink: 'Пришли ссылку на место из Яндекс Карт: открой место → «Поделиться» → «Скопировать ссылку». Или напиши название и адрес.',
-  notFound: 'Не получилось найти это место в Беларуси. Пришли ссылку из Яндекс Карт или напиши город, улицу и дом.',
+  needLink: 'Вставь ссылку на место из Яндекс Карт (открой место → «Поделиться» → «Скопировать ссылку») или напиши название и улицу.',
+  notFound: 'Не получилось найти это место в Беларуси. Лучше всего прислать ссылку из Яндекс Карт или написать название, улицу и дом.',
   thanks: 'Спасибо! Место на проверке, скоро добавим его в «Места» 💛',
+  thanksPublished: (name: string, city: string) => `💛 Спасибо! «${name}» сразу добавлено в «Места» (${city}), туда уже можно собирать компанию.`,
+  profanityError: 'Пожалуйста, без грубых слов в названии или описании места 🙂',
   // Автору проекта
   adminCard: (name: string, type: string, address: string, desc: string, link: string, who: string, context: string) =>
     `📍 <b>Предлагают место</b>\n\n<b>${name}</b>\n🏷 ${type || '<i>тип не выбран</i>'}${address ? `\n📍 ${address}` : ''}${desc ? `\n📝 ${desc}` : ''}${link ? `\n${link}` : ''}\n\nОт: ${who}${context ? `\n${context}` : ''}\n\nМожно поправить кнопками ниже, потом «Добавить».`,
+  adminPublishedCard: (name: string, city: string, type: string, address: string, desc: string, link: string, who: string, context: string, moods: string, photos = 0) =>
+    `📍 <b>Новое место от жителя (${city})</b>\n\n` +
+    `<b>${name}</b>\n` +
+    `🏷 ${type || '<i>тип не выбран</i>'}${address ? `\n📍 ${address}` : ''}${desc ? `\n📝 ${desc}` : ''}\n` +
+    `🌈 ${moods || '<i>вайбы не выбраны</i>'}\n` +
+    `🖼 ${photos ? `Фото: ${photos}` : '<i>фото нет</i>'}` +
+    `${link ? `\n🗺 ${link}` : '\n🗺 <i>ссылки на Яндекс Карты пока нет</i>'}\n\n` +
+    `От: ${who}${context ? `\n${context}` : ''}\n\n` +
+    `Уже видно в «Местах» этого города. Можно добавить фото и вайбы, поправить поля или удалить:`,
+  deletePublishedBtn: '🗑 Удалить из «Мест»',
+  deletedPublished: (name: string) => `🗑 «${name}» удалено из «Мест».`,
   placeCard: (name: string, type: string, address: string, desc: string, link: string, moods: string, photos = 0, tip = '', blog = '') =>
     `✏️ <b>${name}</b>\n🏷 ${type || '<i>тип не выбран</i>'}${address ? `\n📍 ${address}` : ''}${desc ? `\n📝 ${desc}` : ''}\n🌈 ${moods || '<i>вайбы не выбраны</i>'}` +
     `\n🖼 ${photos ? `Фото: ${photos}` : '<i>фото нет</i>'}\n💡 ${tip || '<i>совета нет</i>'}\n📖 ${blog || '<i>статьи нет</i>'}${link ? `\n${link}` : ''}\n\nЧто поправить?`,
@@ -349,8 +362,13 @@ export const SUGGEST_TEXTS = {
     `🙋 Вас уже ${n}, кто хочет ${what}! Осталось выбрать место.\n\nЗнаешь, где хорошо собраться? <b>Просто отправь ответным сообщением в этот чат</b> ссылку из Яндекс Карт (место → «Поделиться» → «Скопировать») или название и адрес. Или нажми «📍 Предложить место» 👇\n\nБот сразу предложит всем это место и варианты времени.`,
   groupAskBtn: '📍 Предложить место',
   groupThanks: (name: string) => `🙌 Спасибо! Предлагаем группе «${name}» и варианты времени.`,
+  groupPlaceUpdated: (name: string, published: boolean) =>
+    published
+      ? `🙌 Спасибо! Местом встречи поставили «${name}» и сразу добавили его в «Места» вашего города. Осталось выбрать удобное время в чате с ботом!`
+      : `🙌 Спасибо! Местом встречи поставили «${name}». Осталось выбрать удобное время в чате с ботом!`,
   groupAlready: (name: string) => `Место уже выбрали: «${name}». Смотри сообщение с вариантами времени 🙂`,
-  adminAsked: (what: string, n: number) => `🙋 ${n} человек хотят ${what}, а подходящего места в «Местах» нет. Спросили группу: первая присланная ссылка станет местом сходки и придёт тебе на добавление в «Места».`
+  adminAsked: (what: string, n: number, city?: string) =>
+    `🙋 ${city ? `<b>${city}</b> · ` : ''}${n} человек хотят ${what}, а подходящего места в «Местах» нет. Спросили группу: первая присланная ссылка станет местом сходки и придёт тебе на добавление в «Места».`
 };
 
 // «Написать участникам» — сообщение организатора через бота

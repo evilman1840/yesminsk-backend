@@ -146,14 +146,15 @@ async function decideLiveStatusReview(telegramId: number, id: string, approve: b
 
 export const BANNED_ERROR = 'Аккаунт заблокирован за нарушение правил';
 
-export type StopSource = 'event' | 'eventEdit' | 'message' | 'profile' | 'wish' | 'directChat';
+export type StopSource = 'event' | 'eventEdit' | 'message' | 'profile' | 'wish' | 'directChat' | 'place';
 const STOP_SOURCES: Record<StopSource, string> = {
   event: 'новая сходка',
   eventEdit: 'изменение сходки',
   message: 'сообщение участникам сходки',
   profile: 'анкета',
   wish: 'своё желание в «Хочу сходить»',
-  directChat: 'личный чат 1 на 1'
+  directChat: 'личный чат 1 на 1',
+  place: 'предложение места'
 };
 
 /**

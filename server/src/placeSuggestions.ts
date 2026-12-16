@@ -1,13 +1,19 @@
 import { Express, Response } from 'express';
 import mongoose, { Schema, model } from 'mongoose';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
-import { Place, matchPlaceType, PLACE_TYPES, PLACE_MOODS, PlaceMood } from './models/Place';
+import { Place, PlaceTip, matchPlaceType, PLACE_TYPES, PLACE_MOODS, PlaceMood } from './models/Place';
 import { User } from './models/User';
+import { WishGroup } from './models/Wish';
 import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
 import { geocode, placeFromYandexLink, isYandexMapsLink, startPlacePhotos, MAX_PLACE_PHOTOS } from './places';
 import { sendWithButtons } from './wishes';
 import { isAdmin, adminIds } from './news';
 import { SUGGEST_TEXTS as T } from './texts';
+import { checkStopWords, checkProfanity } from './stopWords';
+import { reportStopWords, BANNED_ERROR } from './moderation';
+import { isMinskUser } from './utils/userLocation';
+import { calculateDistanceMeters } from './utils/geoUtils';
+import { inBelarusBounds } from './data/belarusCities';
 
 /**
  * Люди предлагают места: ссылкой из Яндекс Карт или названием с адресом.
@@ -46,11 +52,36 @@ export const PlaceSuggestion = model<IPlaceSuggestion>(
 );
 
 const MAX_PER_DAY = 10;
+const MINSK_CENTER_LAT = 53.9045;
+const MINSK_CENTER_LNG = 27.5615;
+const MINSK_RADIUS_M = 25_000;
+const DUPLICATE_PLACE_RADIUS_M = 5_000;
 
-// Ссылка или «название, адрес» → место в выбранном городе Беларуси.
+const normPlaceName = (s: string) => s.trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ');
+
+async function findNearbyExistingPlace(name: string, coords: [number, number]) {
+  const target = normPlaceName(name);
+  if (!target) return null;
+  const candidates = await Place.find({});
+  return (
+    candidates.find(
+      (p) =>
+        normPlaceName(p.name) === target &&
+        Array.isArray(p.location?.coordinates) &&
+        p.location.coordinates.length === 2 &&
+        calculateDistanceMeters(coords[0], coords[1], p.location.coordinates[1], p.location.coordinates[0]) <= DUPLICATE_PLACE_RADIUS_M
+    ) || null
+  );
+}
+
+// Ссылка или «название, адрес» (или название + точка на карте) → место в выбранном городе Беларуси.
 // Яндекс копирует «Название\nАдрес\nссылка» — название и адрес берём из текста, точку из ссылки;
-// не открылась ссылка — ищем по адресу из того же текста
-export async function parsePlaceText(text: string, cityName = 'Минск'): Promise<{ name: string; address: string; mapUrl: string; coords: [number, number] } | null> {
+// если прислали только ссылку — вытаскиваем название и адрес прямо со страницы Яндекс Карт
+export async function parsePlaceText(
+  text: string,
+  cityName = 'Минск',
+  explicitCoords?: [number, number] | null
+): Promise<{ name: string; address: string; mapUrl: string; coords: [number, number] } | null> {
   const url = text.match(/https?:\/\/\S+/)?.[0];
   const lines = text
     .replace(/https?:\/\/\S+/g, '')
@@ -58,15 +89,39 @@ export async function parsePlaceText(text: string, cityName = 'Минск'): Pro
     .map((x) => x.trim())
     .filter(Boolean);
   const userName = lines[0]?.split(',')[0].trim().slice(0, 80) || '';
-  const userAddress = lines.slice(1).join(', ').trim();
+  const inlineAddr = lines.length === 1 ? lines[0].split(',').slice(1).join(', ').trim() : '';
+  const userAddress = (lines.slice(1).join(', ').trim() || inlineAddr).slice(0, 120);
 
   if (url && isYandexMapsLink(url)) {
     const found = await placeFromYandexLink(url);
     if (found) {
-      // «Художественный дом Угринович, магазин подарков…, Минск» → «Художественный дом Угринович»
-      const fromPage = found.label.split(',')[0].trim();
-      return { name: (userName || fromPage || 'Место').slice(0, 80), address: userAddress, mapUrl: url, coords: found.coords };
+      // «Художественный дом Угринович, магазин подарков, Минск, Раковская улица, 25» → название и адрес
+      const labelParts = (found.label || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const fromPage = labelParts[0] || '';
+      const addrFromPage = (labelParts.length >= 3 ? labelParts.slice(2).join(', ') : labelParts.slice(1).join(', ')).slice(0, 120);
+      return {
+        name: (userName || fromPage || 'Место').slice(0, 80),
+        address: userAddress || addrFromPage,
+        mapUrl: url,
+        coords: found.coords
+      };
     }
+  }
+  if (
+    Array.isArray(explicitCoords) &&
+    explicitCoords.length === 2 &&
+    inBelarusBounds(explicitCoords[0], explicitCoords[1]) &&
+    userName.replace(/[^a-zа-яё0-9]/gi, '').length >= 2
+  ) {
+    return {
+      name: userName.slice(0, 80),
+      address: userAddress,
+      mapUrl: url && isYandexMapsLink(url) ? url : '',
+      coords: [Number(explicitCoords[0].toFixed(6)), Number(explicitCoords[1].toFixed(6))]
+    };
   }
   if (!lines.length) return null;
   // Адрес может быть в любой части — пробуем целиком, потом части с конца
@@ -81,11 +136,85 @@ export async function parsePlaceText(text: string, cityName = 'Минск'): Pro
   return null;
 }
 
-// Сохранить предложение и показать автору проекта
-export async function suggestPlace(telegramId: number, parsed: { name: string; address: string; mapUrl: string; coords: [number, number] }, category = '', context = '') {
-  const s = await PlaceSuggestion.create({ telegramId, ...parsed, category: matchPlaceType(category) || '', context });
+// Сохранить предложение: в других городах (у жителя с анкетой и без стоп-слов) — сразу публикуем в «Места» и шлём автору карточку правки/удаления
+export async function suggestPlace(
+  telegramId: number,
+  parsed: { name: string; address: string; mapUrl: string; coords: [number, number] },
+  category = '',
+  context = '',
+  description = ''
+): Promise<{ suggestion: any; published: boolean; placeId?: string; cityName: string }> {
+  const cleanDesc = (description || '').trim().slice(0, 300);
+  const stop = checkStopWords(parsed.name, parsed.address, cleanDesc);
+  if (stop) {
+    await reportStopWords(stop, 'place', telegramId, [parsed.name, parsed.address, cleanDesc].filter(Boolean));
+    if (stop.level === 'ban') {
+      const err: any = new Error(BANNED_ERROR);
+      err.statusCode = 403;
+      err.userMessage = BANNED_ERROR;
+      throw err;
+    }
+  }
+  if (checkProfanity(parsed.name, parsed.address, cleanDesc)) {
+    const err: any = new Error(T.profanityError);
+    err.statusCode = 400;
+    err.userMessage = T.profanityError;
+    throw err;
+  }
+
+  const sender = await User.findOne(
+    { telegramId },
+    { firstName: 1, username: 1, cityId: 1, cityName: 1, hasAgreedToRules: 1, isBanned: 1 }
+  ).lean();
+  if (sender?.isBanned) {
+    const err: any = new Error(BANNED_ERROR);
+    err.statusCode = 403;
+    err.userMessage = BANNED_ERROR;
+    throw err;
+  }
+
+  const cleanCat = matchPlaceType(category) || '';
+  const cityName = (sender?.cityName || 'Минск').trim();
+  const outsideMinsk = calculateDistanceMeters(MINSK_CENTER_LAT, MINSK_CENTER_LNG, parsed.coords[0], parsed.coords[1]) > MINSK_RADIUS_M;
+  const autoPublish = Boolean(sender?.hasAgreedToRules && !isMinskUser(sender) && outsideMinsk);
+
+  if (autoPublish) {
+    const existing = await findNearbyExistingPlace(parsed.name, parsed.coords);
+    const place =
+      existing ||
+      (await Place.create({
+        authorId: telegramId,
+        name: parsed.name,
+        category: cleanCat,
+        address: parsed.address,
+        description: cleanDesc,
+        mapUrl: parsed.mapUrl,
+        location: { type: 'Point', coordinates: [parsed.coords[1], parsed.coords[0]] },
+        photos: [],
+        moods: []
+      }));
+    const s = await PlaceSuggestion.create({
+      telegramId,
+      ...parsed,
+      category: cleanCat,
+      description: cleanDesc,
+      context,
+      status: 'approved',
+      placeId: String(place._id)
+    });
+    for (const id of adminIds()) await sendPublishedSuggestionCard(id, place, s, cityName);
+    return { suggestion: s, published: true, placeId: String(place._id), cityName };
+  }
+
+  const s = await PlaceSuggestion.create({
+    telegramId,
+    ...parsed,
+    category: cleanCat,
+    description: cleanDesc,
+    context
+  });
   for (const id of adminIds()) await sendSuggestionCard(id, s);
-  return s;
+  return { suggestion: s, published: false, cityName };
 }
 
 const whoOf = async (telegramId: number) => {
@@ -137,6 +266,29 @@ async function sendSuggestionCard(chatId: number, s: any) {
         { text: T.rejectBtn, data: `sgp:no:${s._id}` }
       ],
       ...editButtons('s', String(s._id))
+    ]
+  );
+}
+
+async function sendPublishedSuggestionCard(chatId: number, p: any, s: any, cityName: string) {
+  const moods = (p.moods || []).map((m: PlaceMood) => `${PLACE_MOODS[m]?.emoji} ${PLACE_MOODS[m]?.label}`).join(', ');
+  await sendWithButtons(
+    chatId,
+    T.adminPublishedCard(
+      escapeHtml(p.name),
+      escapeHtml(cityName),
+      escapeHtml(p.category || ''),
+      escapeHtml(p.address || ''),
+      escapeHtml(p.description || ''),
+      p.mapUrl || '',
+      await whoOf(s.telegramId),
+      escapeHtml(s.context || ''),
+      moods,
+      (p.photos || []).length
+    ),
+    [
+      ...editButtons('p', String(p._id)),
+      [{ text: T.deletePublishedBtn, data: `sgp:del:${p._id}:${s._id}` }]
     ]
   );
 }
@@ -215,8 +367,10 @@ export async function handleSuggestionEditMessage(message: any): Promise<boolean
     doc.blogUrl = url;
   }
   if (state.field === 'addr') {
-    // Ссылка из Яндекс Карт или адрес: ищем точку
-    const parsed = await parsePlaceText(text);
+    // Ссылка из Яндекс Карт или адрес: ищем точку с учётом города автора места
+    const authorId = state.kind === 's' ? doc.telegramId : doc.authorId;
+    const author = authorId ? await User.findOne({ telegramId: authorId }, { cityName: 1 }).lean() : null;
+    const parsed = await parsePlaceText(text, author?.cityName || 'Минск');
     if (!parsed) {
       editing.set(chatId, state);
       say(chatId, T.editAddrNotFound);
@@ -233,7 +387,7 @@ export async function handleSuggestionEditMessage(message: any): Promise<boolean
 }
 
 export function setupPlaceSuggestionRoutes(app: Express) {
-  // Из приложения: { text, category? }
+  // Из приложения: { text, category?, context?, description?, coords? }
   app.post('/api/places/suggest', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const myId = req.telegramUser!.id;
@@ -242,11 +396,18 @@ export function setupPlaceSuggestionRoutes(app: Express) {
       const today = await PlaceSuggestion.countDocuments({ telegramId: myId, createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) } });
       if (today >= MAX_PER_DAY) return res.status(429).json({ error: T.thanks });
       const sender = await User.findOne({ telegramId: myId }, { cityName: 1 }).lean();
-      const parsed = await parsePlaceText(text, sender?.cityName || 'Минск');
+      const rawCoords = req.body?.coords;
+      const coords =
+        Array.isArray(rawCoords) && rawCoords.length === 2 && Number.isFinite(Number(rawCoords[0])) && Number.isFinite(Number(rawCoords[1]))
+          ? ([Number(rawCoords[0]), Number(rawCoords[1])] as [number, number])
+          : null;
+      const parsed = await parsePlaceText(text, sender?.cityName || 'Минск', coords);
       if (!parsed) return res.status(400).json({ error: T.notFound });
-      await suggestPlace(myId, parsed, String(req.body?.category || ''), String(req.body?.context || '').slice(0, 100));
-      res.json({ ok: true, name: parsed.name });
-    } catch {
+      const description = typeof req.body?.description === 'string' ? req.body.description.slice(0, 300) : '';
+      const result = await suggestPlace(myId, parsed, String(req.body?.category || ''), String(req.body?.context || '').slice(0, 100), description);
+      res.json({ ok: true, name: parsed.name, published: result.published, placeId: result.placeId || null });
+    } catch (err: any) {
+      if (err?.userMessage) return res.status(err.statusCode || 400).json({ error: err.userMessage });
       res.status(500).json({ error: T.notFound });
     }
   });
@@ -348,7 +509,24 @@ export async function handleSuggestionCallback(query: any): Promise<boolean> {
   }
 
   call('editMessageReplyMarkup', { chat_id: query.message?.chat?.id, message_id: query.message?.message_id, reply_markup: { inline_keyboard: [] } });
-  const [, action, id] = data.split(':');
+  const [, action, id, extraId] = data.split(':');
+
+  // 🗑 Удалить авто-опубликованное место жителя другого города в 1 нажатие
+  if (action === 'del') {
+    const place = mongoose.Types.ObjectId.isValid(id) ? await Place.findById(id) : null;
+    if (place) {
+      const removedName = place.name;
+      await PlaceTip.deleteMany({ placeId: place._id });
+      await WishGroup.updateMany({ status: 'open', 'proposal.placeId': String(place._id) }, { $unset: { 'proposal.placeId': 1 }, $set: { 'proposal.canSuggestPlace': true } });
+      await place.deleteOne();
+      if (extraId && mongoose.Types.ObjectId.isValid(extraId)) {
+        await PlaceSuggestion.updateOne({ _id: extraId }, { $set: { status: 'rejected' } });
+      }
+      sendTelegramMessage(query.message.chat.id, T.deletedPublished(escapeHtml(removedName)));
+    }
+    return true;
+  }
+
   const s = mongoose.Types.ObjectId.isValid(id) ? await PlaceSuggestion.findById(id) : null;
   if (!s || s.status !== 'pending') return true;
 
@@ -359,8 +537,8 @@ export async function handleSuggestionCallback(query: any): Promise<boolean> {
     if (!isAdmin(s.telegramId)) sendTelegramMessage(s.telegramId, T.authorRejected(escapeHtml(s.name)), 'Открыть «Места»', '?tab=places');
     return true;
   }
-  // Уже есть такое место (по названию) — не дублируем
-  const existing = await Place.findOne({ name: s.name });
+  // Уже есть такое место рядом (в пределах 5 км) — не дублируем
+  const existing = await findNearbyExistingPlace(s.name, s.coords);
   const place =
     existing ||
     (await Place.create({
