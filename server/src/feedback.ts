@@ -30,12 +30,17 @@ const SCORES: Record<number, { emoji: string; label: string }> = {
 const pendingComments = new Map<number, { eventId: string; until: number }>();
 
 async function callBot(method: string, body: any) {
-  const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  return res.json().catch(() => ({}));
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    return await res.json().catch(() => ({}));
+  } catch (err: any) {
+    console.warn(`⚠️ Ошибка Telegram (${method} в feedback):`, err?.message || err);
+    return {};
+  }
 }
 
 const say = (chatId: number, html: string, keyboard?: ({ text: string; callback_data: string } | { text: string; web_app: { url: string } } | { text: string; url: string })[][]) =>

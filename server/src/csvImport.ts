@@ -294,12 +294,17 @@ const hasChanges = (plan: Plan) => (plan.kind === 'places' ? plan.places.length 
 /* ---------- Бот ---------- */
 
 async function callBot(method: string, body: any) {
-  const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  return res.json().catch(() => ({}));
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    return await res.json().catch(() => ({}));
+  } catch (err: any) {
+    console.warn(`⚠️ Ошибка Telegram (${method} в csvImport):`, err?.message || err);
+    return {};
+  }
 }
 
 const say = (chatId: number, html: string, keyboard?: { text: string; callback_data: string }[][]) =>

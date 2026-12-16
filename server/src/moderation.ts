@@ -82,13 +82,18 @@ const adminIds = () =>
   (process.env.ADMIN_TELEGRAM_IDS || '').split(',').map((s) => Number(s.trim())).filter(Boolean);
 
 async function callBot(method: string, body: any, signal?: AbortSignal) {
-  const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal
-  });
-  return res.json().catch(() => ({}));
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal
+    });
+    return await res.json().catch(() => ({}));
+  } catch (err: any) {
+    console.warn(`⚠️ Ошибка Telegram (${method} в moderation):`, err?.message || err);
+    return {};
+  }
 }
 
 export async function notifyAdmins(html: string, buttons: { text: string; data: string }[]): Promise<boolean> {

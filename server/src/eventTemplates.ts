@@ -405,12 +405,17 @@ export async function planTemplates(rows: string[][]): Promise<TemplatesPlan> {
 /* ---------- Бот ---------- */
 
 async function callBot(method: string, body: any) {
-  const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  return res.json().catch(() => ({}));
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    return await res.json().catch(() => ({}));
+  } catch (err: any) {
+    console.warn(`⚠️ Ошибка Telegram (${method} в eventTemplates):`, err?.message || err);
+    return {};
+  }
 }
 
 const say = (chatId: number, html: string, keyboard?: { text: string; callback_data: string }[][]) =>

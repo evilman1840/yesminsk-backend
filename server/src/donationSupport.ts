@@ -28,11 +28,16 @@ const firstMessage = [
 async function telegram(method: string, body: object): Promise<boolean> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) return false;
-  const result = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
-  });
-  return result.ok;
+  try {
+    const result = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
+    });
+    return result.ok;
+  } catch (err: any) {
+    console.warn(`⚠️ Ошибка Telegram (${method} в donationSupport):`, err?.message || err);
+    return false;
+  }
 }
 
 function adminIds(): number[] {

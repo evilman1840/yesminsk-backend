@@ -5,11 +5,25 @@ import { questionnaireCount } from './profile/questionnaire';
 import { cleanQuestionnaire, publicQuestionnaire } from './profile/validation';
 import { QUESTIONNAIRE_VERSION, legacyActivities } from './profile/questionnaire';
 import dns from 'dns';
+import net from 'net';
 import express, { Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 
-// Сначала IPv4: у Render нет IPv6, и запросы к Telegram иногда ждут несколько секунд, пока IPv6 не отвалится
+// Только IPv4: у Render нет IPv6 (ENETUNREACH), а в Node 20+ внутренний Happy Eyeballs всё равно пробует IPv6 и режет тайм-аут к Telegram
 dns.setDefaultResultOrder('ipv4first');
+net.setDefaultAutoSelectFamily?.(false);
+
+// Защита процесса: временный обрыв сети до Telegram или внешнего API в фоновом запросе не должен ронять и перезапускать весь сервер
+process.on('unhandledRejection', (reason: any) => {
+  console.warn('⚠️ Непойманная ошибка промиса (сервер продолжает работу):', reason?.message || reason);
+});
+process.on('uncaughtException', (err: any) => {
+  if (err?.code === 'EADDRINUSE') {
+    console.error('❌ Порт уже занят:', err);
+    process.exit(1);
+  }
+  console.error('⚠️ Непойманная ошибка (сервер продолжает работу):', err?.message || err);
+});
 import cors from 'cors';
 import mongoose from 'mongoose';
 import dotenv from 'dotenv';
