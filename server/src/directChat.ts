@@ -1,12 +1,12 @@
 import type { Express, Response } from 'express';
 import { Types } from 'mongoose';
 import { DirectMessage, IDirectMessage, IDirectMessageReaction, IDirectMessageReply } from './models/DirectMessage';
+import { DirectChatNote, type AnyaVibeChoice } from './models/DirectChatNote';
 import { Reaction } from './models/Reaction';
 import { User, IUser } from './models/User';
 import { AuthenticatedRequest, telegramAuthMiddleware } from './middleware/telegramAuth';
 import { rateLimit } from './middleware/security';
 import { isMatch } from './buddyInvites';
-import { helloPhrases } from './hello';
 import { avatarFor } from './avatars';
 import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
 import { checkStopWords } from './stopWords';
@@ -14,6 +14,14 @@ import { BANNED_ERROR, reportStopWords, submitUserReport } from './moderation';
 import { captureAnalytics } from './analytics';
 import { canStart } from './games';
 import { hasRepeatedOpening } from './directChatOpening';
+import {
+  advanceAnyaNoteRound,
+  answerAnyaNoteRound,
+  answerAnyaVibe,
+  anyaChatNoteStatsLines,
+  formatAnyaNoteView,
+  getOrCreateAnyaChatNote
+} from './directChatAnya';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -178,7 +186,7 @@ export function setupDirectChatRoutes(app: Express) {
       }
 
       const now = new Date();
-      const [latestRows, incomingRows] = await Promise.all([
+      const [latestRows, incomingRows, activeNotes] = await Promise.all([
         DirectMessage.aggregate<{ _id: string; lastMessageAt: Date; text: string; senderId: number }>([
           { $match: { pairKey: { $in: pairKeys }, expiresAt: { $gt: now } } },
           { $sort: { _id: -1 } },
@@ -187,6 +195,10 @@ export function setupDirectChatRoutes(app: Express) {
         DirectMessage.find(
           { recipientId: myId, pairKey: { $in: pairKeys }, expiresAt: { $gt: now } },
           { senderId: 1, createdAt: 1 }
+        ).lean(),
+        DirectChatNote.find(
+          { pairKey: { $in: pairKeys }, expiresAt: { $gt: now }, lastActionAt: { $exists: true } },
+          { pairKey: 1, lastActionBy: 1, lastActionAt: 1, lastActionKind: 1 }
         ).lean()
       ]);
 
@@ -227,6 +239,37 @@ export function setupDirectChatRoutes(app: Express) {
           ...(lastMessageMine ? { lastMessageRead: peerReadAtMs >= row.lastMessageAt.getTime() } : {}),
           peerName: peerDoc?.firstName || 'Собеседник',
           peerAvatarUrl: peerDoc ? userAvatar(peerDoc) : ''
+        };
+      }
+
+      // Если обычных сообщений ещё нет, но в чистом чате есть ход в записке Ани - показываем это в «На связи» и тосте
+      for (const note of activeNotes) {
+        if (!note.lastActionAt || !note.lastActionBy) continue;
+        const [a, b] = note.pairKey.split(':').map(Number);
+        const peerId = a === myId ? b : a;
+        if (threads[String(peerId)]) continue;
+        const peerDoc = peerById.get(peerId);
+        if (!peerDoc) continue;
+        const lastMessageMine = note.lastActionBy === myId;
+        const readAt = readAtByPeer.get(peerId) || 0;
+        const unreadCount = !lastMessageMine && note.lastActionAt.getTime() > readAt ? 1 : 0;
+        totalUnread += unreadCount;
+        const preview = lastMessageMine
+          ? note.lastActionKind === 'reveal'
+            ? '✨ Открылись оба ответа в записке Ани'
+            : '📝 Твой ответ в записке Ани сохранён'
+          : note.lastActionKind === 'reveal'
+            ? '✨ Открылись оба ответа в записке Ани!'
+            : note.lastActionKind === 'next_round'
+              ? '📝 Просит у Ани ещё вопрос для вас'
+              : '📝 Ждёт твой ответ в записке от Ани!';
+        threads[String(peerId)] = {
+          unreadCount,
+          lastMessageAt: note.lastActionAt.toISOString(),
+          lastMessagePreview: preview,
+          lastMessageMine,
+          peerName: peerDoc.firstName || 'Собеседник',
+          peerAvatarUrl: userAvatar(peerDoc)
         };
       }
 
@@ -281,12 +324,28 @@ export function setupDirectChatRoutes(app: Express) {
         }
       }
 
-      const phrases = !before && messages.length === 0 ? await helloPhrases(me, peer) : [];
       const firstMove = myReaction?.firstMove
         ? myReaction.firstMove === me.telegramId
           ? 'me'
           : 'them'
         : null;
+
+      let anyaNote = null;
+      if (!before) {
+        const existingNote = await DirectChatNote.findOne({ pairKey, expiresAt: { $gt: now } }).lean();
+        if (existingNote) {
+          anyaNote = formatAnyaNoteView(existingNote, me.telegramId, firstMove);
+        } else if (messages.length === 0) {
+          // Только для чистых чатов (0 сообщений): Аня кладёт персональную записку «50 на 50»
+          const createdNote = await getOrCreateAnyaChatNote(me, peer, pairKey, RETENTION_MS).catch((err) => {
+            console.warn('[directChat] anya note error:', err?.message || err);
+            return null;
+          });
+          if (createdNote) {
+            anyaNote = formatAnyaNoteView(createdNote, me.telegramId, firstMove);
+          }
+        }
+      }
 
       const mutualSerious = Boolean(me.openToSerious && peer.openToSerious);
       const mutualCasual = Boolean(me.openToCasual && peer.openToCasual);
@@ -300,7 +359,8 @@ export function setupDirectChatRoutes(app: Express) {
         },
         firstMove,
         firstMoveAt: myReaction?.firstMoveAt || null,
-        phrases,
+        phrases: [],
+        anyaNote,
         messages,
         peerReadAt: peerReadAt ? peerReadAt.toISOString() : null,
         before: rows.length > PAGE_SIZE ? String(page[0]._id) : null,
@@ -402,8 +462,11 @@ export function setupDirectChatRoutes(app: Express) {
       const insertedId = upsertRes?.upsertedId as Types.ObjectId | undefined;
       const inserted = Boolean(upsertRes?.upsertedCount && insertedId);
 
-      // Скользящий таймер 7 дней тишины: продлеваем срок хранения всех сообщений этой пары
-      await DirectMessage.updateMany({ pairKey }, { $set: { expiresAt } });
+      // Скользящий таймер 7 дней тишины: продлеваем срок хранения всех сообщений и записки Ани этой пары
+      await Promise.all([
+        DirectMessage.updateMany({ pairKey }, { $set: { expiresAt } }),
+        DirectChatNote.updateOne({ pairKey }, { $set: { expiresAt } })
+      ]);
 
       // Обновляем прочтение и отметку первого сообщения (чтобы через сутки не пришло напоминание «стесняется»)
       const myUpdate: Record<string, unknown> = { directChatReadAt: now };
@@ -549,6 +612,65 @@ export function setupDirectChatRoutes(app: Express) {
       return replyError(res, error);
     }
   });
+
+  // Ответ на записку Ани в текущем раунде (choice: 0 или 1)
+  app.post('/api/chats/:peerId/anya-answer', auth, reactLimit, async (req: AuthenticatedRequest, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const rawChoice = Number(req.body?.choice);
+      if (rawChoice !== 0 && rawChoice !== 1) {
+        throw new DirectChatError(400, 'Выбери один из двух вариантов ответа');
+      }
+      const { me, peer, pairKey } = await directContext(req);
+      const myReaction = await Reaction.findOne(
+        { fromTelegramId: me.telegramId, toTelegramId: peer.telegramId, type: 'like' },
+        { firstMove: 1 }
+      ).lean();
+      const firstMove = myReaction?.firstMove ? (myReaction.firstMove === me.telegramId ? 'me' : 'them') : null;
+      const updated = await answerAnyaNoteRound(me, peer, pairKey, rawChoice as 0 | 1, RETENTION_MS);
+      return res.json({ anyaNote: formatAnyaNoteView(updated, me.telegramId, firstMove) });
+    } catch (error) {
+      return replyError(res, error);
+    }
+  });
+
+  // Переход к следующему вопросу Ани (до 3 раундов)
+  app.post('/api/chats/:peerId/anya-next', auth, reactLimit, async (req: AuthenticatedRequest, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const { me, peer, pairKey } = await directContext(req);
+      const myReaction = await Reaction.findOne(
+        { fromTelegramId: me.telegramId, toTelegramId: peer.telegramId, type: 'like' },
+        { firstMove: 1 }
+      ).lean();
+      const firstMove = myReaction?.firstMove ? (myReaction.firstMove === me.telegramId ? 'me' : 'them') : null;
+      const updated = await advanceAnyaNoteRound(me, peer, pairKey, RETENTION_MS);
+      return res.json({ anyaNote: formatAnyaNoteView(updated, me.telegramId, firstMove) });
+    } catch (error) {
+      return replyError(res, error);
+    }
+  });
+
+  // Тайный ответ после 2-го раунда («по-дружески» / «может ли быть что-то большее» / «пока не знаю»)
+  app.post('/api/chats/:peerId/anya-vibe', auth, reactLimit, async (req: AuthenticatedRequest, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const ans = req.body?.answer;
+      if (ans !== 'friends' && ans !== 'more' && ans !== 'unsure') {
+        throw new DirectChatError(400, 'Выбери один из вариантов');
+      }
+      const { me, peer, pairKey } = await directContext(req);
+      const myReaction = await Reaction.findOne(
+        { fromTelegramId: me.telegramId, toTelegramId: peer.telegramId, type: 'like' },
+        { firstMove: 1 }
+      ).lean();
+      const firstMove = myReaction?.firstMove ? (myReaction.firstMove === me.telegramId ? 'me' : 'them') : null;
+      const updated = await answerAnyaVibe(me, pairKey, ans as AnyaVibeChoice, RETENTION_MS);
+      return res.json({ anyaNote: formatAnyaNoteView(updated, me.telegramId, firstMove) });
+    } catch (error) {
+      return replyError(res, error);
+    }
+  });
 }
 
 /* ---------- /stats ---------- */
@@ -573,9 +695,12 @@ export async function directChatStatsLines(): Promise<string[]> {
     (p) => p.senders.length >= 2 && p.senders.every((s) => s.count >= 2)
   ).length;
 
-  if (!openedPairs.size && !wrotePairs) return [];
+  const anyaLines = await anyaChatNoteStatsLines().catch(() => [] as string[]);
+
+  if (!openedPairs.size && !wrotePairs && !anyaLines.length) return [];
   return [
     '💬 <b>Личные чаты за 7 дней</b>',
-    `Открыли чат: ${openedPairs.size} пар · написали 1+ сообщение: ${wrotePairs} · ответили оба (2+ сообщения): ${bothTwoPlus}`
+    `Открыли чат: ${openedPairs.size} пар · написали 1+ сообщение: ${wrotePairs} · ответили оба (2+ сообщения): ${bothTwoPlus}`,
+    ...anyaLines
   ];
 }
