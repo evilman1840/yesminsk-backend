@@ -471,7 +471,7 @@ export async function buddyStatsLines(): Promise<string[]> {
   for (const c of came) {
     if (!(await Event.exists({ dateTime: { $lt: c.at }, 'participants.telegramId': c.id }))) first++;
   }
-  const scores = came.map((c) => c.score).filter((s): s is number => typeof s === 'number');
+  const scores = came.map((c) => c.score).filter((s): s is number => typeof s === 'number' && s > 0);
   const avg = scores.length ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1).replace('.', ',') : '';
 
   // Сколько отправили из шторки, открытой по кнопке в сообщении «Вы на связи»

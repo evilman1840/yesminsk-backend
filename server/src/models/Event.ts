@@ -48,6 +48,23 @@ export interface IEventCancellation {
 export type EventTag = 'kids' | 'couples' | 'dogs' | 'empaths';
 export const EVENT_TAGS: EventTag[] = ['kids', 'couples', 'dogs', 'empaths'];
 
+export const FEEDBACK_OUTCOMES = ['bonded', 'good_time', 'not_my_crowd', 'cancelled'] as const;
+export type FeedbackOutcome = (typeof FEEDBACK_OUTCOMES)[number];
+
+export interface IEventFeedbackEntry {
+  telegramId: number;
+  name: string;
+  score: number;
+  outcome?: FeedbackOutcome;
+  comment?: string;
+  story?: string;
+  storyShareAnon?: boolean;
+  storyAt?: Date;
+  storySentAt?: Date;
+  wantsContact?: boolean;
+  createdAt: Date;
+}
+
 export interface IEventClaimRequest {
   telegramId: number;
   name: string;
@@ -137,7 +154,7 @@ export interface IEvent extends Document {
   reminderDaySentAt?: Date;  // напоминание «завтра сходка» уже отправлено
   reminderHourSentAt?: Date; // напоминание «через час» уже отправлено
   // «Как прошло?» после сходки
-  feedback?: { telegramId: number; name: string; score: number; comment?: string; wantsContact?: boolean; createdAt: Date }[];
+  feedback?: IEventFeedbackEntry[];
   cancellations?: IEventCancellation[];
   feedbackAskedAt?: Date;        // участникам задан вопрос
   feedbackHostAskedAt?: Date;    // организатору задан вопрос (отдельно: раньше его не спрашивали)
@@ -295,8 +312,13 @@ const EventSchema = new Schema<IEvent>(
       {
         telegramId: { type: Number, required: true },
         name: { type: String, default: '' },
-        score: { type: Number, min: 1, max: 3, required: true }, // 3 — отлично, 2 — нормально, 1 — не очень
+        score: { type: Number, min: 0, max: 3, required: true }, // 3 — отлично, 2 — нормально, 1 — не очень, 0 — встреча не состоялась
+        outcome: { type: String, enum: FEEDBACK_OUTCOMES },
         comment: { type: String, maxlength: 300 },
+        story: { type: String, maxlength: 1500 },
+        storyShareAnon: { type: Boolean },
+        storyAt: { type: Date },
+        storySentAt: { type: Date },
         wantsContact: { type: Boolean },
         createdAt: { type: Date, default: Date.now }
       }

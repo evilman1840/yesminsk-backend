@@ -50,7 +50,7 @@ async function compute(): Promise<MeetupStats> {
     stats.people = new Set(held.flatMap((x) => x.ids)).size;
   }
 
-  const reviews = events.flatMap((e) => e.feedback || []);
+  const reviews = events.flatMap((e) => e.feedback || []).filter((f) => f.score > 0);
   if (reviews.length >= MIN_REVIEWS) {
     stats.excellentOf10 = Math.round((reviews.filter((f) => f.score === 3).length / reviews.length) * 10);
   }
