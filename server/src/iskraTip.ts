@@ -8,6 +8,8 @@ import { DirectMessage } from './models/DirectMessage';
 import { Event } from './models/Event';
 import { Wish } from './models/Wish';
 import { IskraTip, type IskraAction, type IskraPose } from './models/IskraTip';
+import { phraseFor } from './wishes';
+import { WISH_TEXTS } from './texts';
 import { captureAnalytics } from './analytics';
 import { cityStatusForUser, isEventInUserReach } from './utils/cityScope';
 import { isMinskUser } from './utils/userLocation';
@@ -15,9 +17,26 @@ import { escapeHtml, markCanMessage, markCannotMessage } from './utils/telegramN
 
 const MODEL = process.env.ISKRA_MODEL || 'claude-sonnet-5-5';
 const FALLBACK_MODEL = 'claude-haiku-5-5';
-const CACHE_TTL_MS = 18 * 60 * 60 * 1000; // 18 часов кэша на пользователя
+const CACHE_TTL_MS = 36 * 60 * 60 * 1000; // 36 часов честного кэша (пробивается раньше, если прилетел новый 👋 или изменилась актуальность)
 const MAX_DAILY_REFRESHES = 3;            // максимум 3 ручных «Ещё совет» в сутки для пользователей
 const MAX_ADMIN_DAILY_REFRESHES = 30;     // расширенный лимит для автора/админов на тестирование
+
+const ALL_ISKRA_ACTIONS: IskraAction[] = [
+  'open_chat',
+  'open_waves',
+  'open_questionnaire',
+  'open_filters',
+  'open_events',
+  'open_people',
+  'open_games',
+  'open_profile',
+  'open_wishes',
+  'open_places',
+  'open_share'
+];
+
+// Защита от параллельных дублей при одновременном открытии карты
+const inFlightAutoTips = new Map<number, Promise<IskraTipPayload>>();
 
 function isIskraAdmin(tgUser?: { id?: number; username?: string }): boolean {
   if (!tgUser) return false;
@@ -130,23 +149,28 @@ const SYSTEM_PROMPT = `Ты - Аня (НЕ)Сводник, живой 3D-пер�
   • или подкрутить фильтры -> action="open_filters", pose="wink".
 
 - stage === "has_matches" (есть взаимные 👋, но нужно перевести в живое общение или встречу):
-  • если есть silentMatch (0 сообщений) -> дай тёплый повод написать этому человеку (упомяни firstName и общую зацепку из sharedGoals/bioSnippet), action="open_chat", targetId=String(silentMatch.telegramId), pose="wink";
-  • если есть warmMatchToMeet (уже переписывались, но чат затих >1 дня) -> предложи позвать {firstName} на кофе или прогулку (про скидки 10-50% упоминай ТОЛЬКО если hasLocalDiscounts === true!), action="open_chat", targetId=String(warmMatchToMeet.telegramId), pose="wink";
+  • если есть silentMatch (0 сообщений) -> дай очень живой, конкретный повод написать этому человеку! Опирайся не на общие слова, а на реальные зацепки из silentMatch.sharedDetails, silentMatch.peerHooks, silentMatch.bioSnippet или silentMatch.mutualFormat (про взаимный интерес к серьёзным отношениям или формату без обязательств упоминай ТОЛЬКО если он явно указан в mutualFormat!). action="open_chat", targetId=String(silentMatch.telegramId), pose="wink";
+  • если есть warmMatchToMeet (уже переписывались, но чат затих >1 дня) -> тепло предложи позвать {firstName} выбраться вживую, опираясь на их общие детали (sharedDetails / peerHooks / sharedGoals). Про скидки 10-50% упоминай ТОЛЬКО если hasLocalDiscounts === true! action="open_chat", targetId=String(warmMatchToMeet.telegramId), pose="wink";
   • если в upcomingEvents есть сходка, куда идёт знакомый (friendGoingName) -> скажи, что туда уже идёт {friendGoingName}, вместе выбраться проще (action="open_events", targetId=id сходки, pose="wave");
-  • иначе предложи сходку по интересам (action="open_events"), либо если hasLocalDiscounts === true - места со скидками (action="open_places"), либо если !cityIgnited - позвать земляков в Threads (action="open_share").
+  • иначе предложи сходку под интересы или под activeWishText (action="open_events"), либо если hasLocalDiscounts === true - места со скидками (action="open_places"), либо если !cityIgnited - позвать земляков в Threads (action="open_share").
 
 - stage === "active" (опытный участник: ходит на сходки или много мэтчей):
-  Никаких обучалок - только свежая конкретика:
+  Никаких обучалок - только свежая конкретика с деталями из myHighlights, activeWishText и анкет друзей:
   • сходка, куда уже идёт знакомый (friendGoingName) -> action="open_events", targetId=id сходки, pose="wave";
-  • silentMatch или warmMatchToMeet (позвать на кофе или написать) -> action="open_chat", targetId=telegramId, pose="wink";
-  • свежая сходка под интересы (upcomingEvents) или идея собрать свою небольшую встречу на кофе/настолки -> action="open_events", targetId=id сходки (если конкретная), pose="explain";
-  • если !hasActiveWish -> отметить желание в «Хочу» на ближайшие дни -> action="open_wishes", pose="explain";
+  • silentMatch или warmMatchToMeet (с конкретной живой деталью из sharedDetails / peerHooks / bioSnippet!) -> action="open_chat", targetId=telegramId, pose="wink";
+  • свежая сходка под интересы/желание (upcomingEvents, можно упомянуть where) или идея собрать свою небольшую встречу -> action="open_events", targetId=id сходки (если конкретная), pose="explain";
+  • если !hasActiveWish -> отметить желание в «Хочу» на ближайшие дни (можно опереться на myHighlights) -> action="open_wishes", pose="explain";
   • если hasLocalDiscounts === true -> места со скидками 10-50% для встречи со знакомыми -> action="open_places", pose="wink";
   • если !cityIgnited -> позвать земляков в Threads, чтобы зажечь {cityName} -> action="open_share", pose="wink";
   • люди рядом ({areaName}, если areaUsersCount >= 3): скажи, что рядом есть {areaUsersCount} чел. - можно посмотреть прямо здесь на карте, нажать на кружочек и махнуть 👋 в анкете -> action="open_people", ctaLabel="" (пустая строка, БЕЗ кнопки перехода!), pose="wave".
 
-Подбери короткую простую кнопку ctaLabel (2-3 слова, без стрелок - стрелку добавит интерфейс). ИСКЛЮЧЕНИЕ: для совета про людей в районе на карте (action="open_people") ВСЕГДА оставляй ctaLabel="" (пустую строку), потому что карта уже открыта перед человеком!
-ВАЖНО: если во входных данных передан список avoidActions - ОБЯЗАТЕЛЬНО выбери действие, которого НЕТ в avoidActions! Не возвращайся к темам, которые уже показывали сегодня (например, если в avoidActions уже есть open_events и open_chat - выбери open_wishes, open_places, open_people, open_games, open_filters, open_share или open_questionnaire).`;
+Эталоны живого голоса Ани (ориентируйся на такую конкретику и тепло, не копируй дословно):
+- Вместо сухого «Вы с Катей махнули друг другу, у вас обоих прогулки» -> «Вы с Катей оба любите настолки и вечерние прогулки - напиши ей пару слов, вдруг соберётесь на партию на этой неделе 🤗»
+- Вместо общего «Посмотри сходки» -> «В субботу собирается сходка "Настолки и чай" - как раз под твоё желание в Хочу, и туда спокойно приходят без компании!»
+- Вместо общего «Дополни анкету» -> «Ты уже машешь людям 👋 Добавь пару ответов в короткие вопросы профиля - так людям будет за что зацепиться и ответить взаимно!»
+
+Подбери короткую простую кнопку ctaLabel (2-3 слова, без стрелок - стрелку добавит интерфейс). ИСКЛЮЧЕНИЕ: для совета про людей в районе на карте (action="open_people") ВСЕГДА оставляй ctaLabel="" (пустая строку), потому что карта уже открыта перед человеком!
+КРИТИЧЕСКИ ВАЖНО: если во входных данных передан массив allowedActions - выбирай поле action СТРОГО ТОЛЬКО из списка allowedActions (и никогда не выбирай действия из avoidActions)!`;
 
 let anthropicClient: Anthropic | null = null;
 const getClient = () => (anthropicClient ||= new Anthropic({ timeout: 10000, maxRetries: 0 }));
@@ -170,6 +194,17 @@ const formatDayRu = (d: Date) => {
 
 type UserStage = 'newcomer' | 'waving_no_matches' | 'has_matches' | 'active';
 
+interface MatchInsight {
+  telegramId: number;
+  firstName: string;
+  sharedGoals: string[];
+  sharedDetails?: string[];
+  peerHooks?: string[];
+  bioSnippet?: string;
+  mutualFormat?: 'serious_romance' | 'casual_match';
+  daysSinceLastMsg?: number;
+}
+
 interface UserSnapshot {
   stage: UserStage;
   firstName: string;
@@ -184,7 +219,10 @@ interface UserSnapshot {
   nearbyCityCount: number;
   goals: string[];
   bio: string;
+  myHighlights?: string[];
+  activeWishText?: string;
   openToSerious: boolean;
+  openToCasual: boolean;
   isProfileActive: boolean;
   hasOwnPhoto: boolean;
   hasBio: boolean;
@@ -194,16 +232,39 @@ interface UserSnapshot {
   joinedEventsCount: number;
   hasActiveWish: boolean;
   incomingWaves: number;
-  silentMatch: { telegramId: number; firstName: string; sharedGoals: string[]; bioSnippet: string } | null;
-  warmMatchToMeet: { telegramId: number; firstName: string; sharedGoals: string[]; daysSinceLastMsg: number } | null;
+  silentMatch: MatchInsight | null;
+  warmMatchToMeet: MatchInsight | null;
   upcomingEvents: {
     id: string;
     title: string;
     when: string;
+    where?: string;
     matchesMyGoals: boolean;
     friendGoingName?: string;
     welcomesSolo?: boolean;
   }[];
+}
+
+function collectProfileItems(u: any): string[] {
+  const items: string[] = [];
+  const q = u?.questionnaire;
+  const pushClean = (val?: string, max = 48) => {
+    if (!val) return;
+    const c = sanitizeText(String(val)).slice(0, max);
+    if (c && !items.includes(c)) items.push(c);
+  };
+  if (q && typeof q === 'object') {
+    pushClean(q.favouriteActivity, 52);
+    for (const arr of [q.activities, q.topics, q.wants, q.offers, q.restStyles]) {
+      if (Array.isArray(arr)) {
+        for (const el of arr.slice(0, 4)) pushClean(el, 48);
+      }
+    }
+  }
+  if (u?.liveStatus?.want && u?.liveStatus?.expiresAt && new Date(u.liveStatus.expiresAt).getTime() > Date.now()) {
+    pushClean(`сейчас хочет: ${u.liveStatus.want}`, 64);
+  }
+  return items;
 }
 
 async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Promise<UserSnapshot | null> {
@@ -226,7 +287,7 @@ async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Prom
     nearbyCityCount,
     upcomingRawAll,
     joinedEventsCount,
-    activeWishesCount
+    myActiveWishDoc
   ] = await Promise.all([
     Reaction.find({ fromTelegramId: myId })
       .select('toTelegramId type')
@@ -261,11 +322,14 @@ async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Prom
     Event.countDocuments({
       $or: [{ 'participants.telegramId': myId }, { 'creator.telegramId': myId }]
     }),
-    Wish.countDocuments({
+    Wish.findOne({
       telegramId: myId,
       status: { $in: ['active', 'matched'] },
       windowEnd: { $gt: now }
     })
+      .sort({ createdAt: -1 })
+      .select('kind sport timeWindow')
+      .lean()
   ]);
   const upcomingRaw = upcomingRawAll.filter((ev: any) =>
     isEventInUserReach(me, ev.location?.coordinates, ev.category, cityStatus.radiusKm)
@@ -339,42 +403,75 @@ async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Prom
     const warmId = warmCandidates.find((id) => !recentTargetSet.has(String(id))) ?? warmCandidates[0];
 
     const lookupIds = [silentId, warmId].filter((x): x is number => Boolean(x));
-    const peers = lookupIds.length
-      ? await User.find({ telegramId: { $in: lookupIds } })
-          .select('telegramId firstName goal goals bio')
-          .lean()
-      : [];
-    const peerById = new Map(peers.map((p) => [p.telegramId, p]));
+    const [peers, peerWishes] = lookupIds.length
+      ? await Promise.all([
+          User.find({ telegramId: { $in: lookupIds } })
+            .select('telegramId firstName goal goals bio questionnaire openToSerious openToCasual liveStatus')
+            .lean(),
+          Wish.find({
+            telegramId: { $in: lookupIds },
+            status: { $in: ['active', 'matched'] },
+            windowEnd: { $gt: now }
+          })
+            .select('telegramId kind sport timeWindow')
+            .lean()
+        ])
+      : [[], []];
+    const peerById = new Map(peers.map((p: any) => [p.telegramId, p]));
+    const peerWishById = new Map<number, string>();
+    for (const pw of peerWishes as any[]) {
+      if (!peerWishById.has(pw.telegramId) && pw.kind) {
+        const whatText = await phraseFor(pw.kind, pw.sport).catch(() => pw.kind);
+        const whenText = pw.timeWindow ? WISH_TEXTS.when[pw.timeWindow as keyof typeof WISH_TEXTS.when] || '' : '';
+        const label = sanitizeText(`${whatText}${whenText ? ` (${whenText})` : ''}`).slice(0, 64);
+        if (label) peerWishById.set(pw.telegramId, label);
+      }
+    }
 
-    if (silentId && peerById.has(silentId)) {
-      const peer = peerById.get(silentId)!;
+    const myItems = collectProfileItems(me);
+    const myItemsLower = new Set(myItems.map((x) => x.toLowerCase()));
+
+    const buildMatchInsight = (peer: any, daysSinceLastMsg?: number): MatchInsight => {
       const peerGoals: ActivityGoal[] =
         Array.isArray(peer.goals) && peer.goals.length ? peer.goals : peer.goal ? [peer.goal] : [];
       const sharedGoals = peerGoals
         .filter((g) => myGoals.includes(g))
         .map((g) => GOAL_LABELS[g] || g);
-      silentMatch = {
+      const peerItems = collectProfileItems(peer);
+      const sharedDetails = peerItems.filter((item) => myItemsLower.has(item.toLowerCase())).slice(0, 3);
+      const peerWish = peerWishById.get(peer.telegramId);
+      const peerHooks = [
+        ...(peerWish ? [`хочет: ${peerWish}`] : []),
+        ...peerItems.filter((item) => !myItemsLower.has(item.toLowerCase()))
+      ].slice(0, 3);
+      const mutualFormat: MatchInsight['mutualFormat'] =
+        me.openToSerious && peer.openToSerious
+          ? 'serious_romance'
+          : me.openToCasual && peer.openToCasual
+            ? 'casual_match'
+            : undefined;
+      const bioSnippet = (peer.bio || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+
+      return {
         telegramId: peer.telegramId,
         firstName: (peer.firstName || 'собеседник').slice(0, 32),
         sharedGoals,
-        bioSnippet: (peer.bio || '').replace(/\s+/g, ' ').trim().slice(0, 110)
+        ...(sharedDetails.length ? { sharedDetails } : {}),
+        ...(peerHooks.length ? { peerHooks } : {}),
+        ...(bioSnippet ? { bioSnippet } : {}),
+        ...(mutualFormat ? { mutualFormat } : {}),
+        ...(daysSinceLastMsg !== undefined ? { daysSinceLastMsg } : {})
       };
+    };
+
+    if (silentId && peerById.has(silentId)) {
+      silentMatch = buildMatchInsight(peerById.get(silentId)!);
     }
 
     if (warmId && peerById.has(warmId)) {
-      const peer = peerById.get(warmId)!;
-      const peerGoals: ActivityGoal[] =
-        Array.isArray(peer.goals) && peer.goals.length ? peer.goals : peer.goal ? [peer.goal] : [];
-      const sharedGoals = peerGoals
-        .filter((g) => myGoals.includes(g))
-        .map((g) => GOAL_LABELS[g] || g);
       const st = statsByPeer.get(warmId)!;
-      warmMatchToMeet = {
-        telegramId: peer.telegramId,
-        firstName: (peer.firstName || 'собеседник').slice(0, 32),
-        sharedGoals,
-        daysSinceLastMsg: Math.max(1, Math.floor((now.getTime() - st.lastAt) / dayMs))
-      };
+      const days = Math.max(1, Math.floor((now.getTime() - st.lastAt) / dayMs));
+      warmMatchToMeet = buildMatchInsight(peerById.get(warmId)!, days);
     }
   }
 
@@ -401,11 +498,13 @@ async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Prom
       const matchesMyGoals = myEventCategories.has(String(ev.category || ''));
       const alreadyShownPenalty = recentTargetSet.has(String(ev._id)) ? -14 : 0;
       const score = (friendGoingName ? 10 : 0) + (matchesMyGoals ? 5 : 0) + (ev.welcomesSolo ? 1 : 0) + alreadyShownPenalty;
+      const rawWhere = sanitizeText(String(ev.location?.name || ev.location?.address || '')).slice(0, 42);
       return {
         score,
         id: String(ev._id),
         title: String(ev.title || '').slice(0, 64),
         when: ev.dateTime ? formatDayRu(new Date(ev.dateTime)) : '',
+        ...(rawWhere ? { where: rawWhere } : {}),
         matchesMyGoals,
         ...(friendGoingName ? { friendGoingName: friendGoingName.slice(0, 28) } : {}),
         ...(ev.welcomesSolo ? { welcomesSolo: true } : {})
@@ -440,6 +539,14 @@ async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Prom
     stage = 'waving_no_matches';
   }
 
+  const myHighlights = collectProfileItems(me).slice(0, 5);
+  let activeWishText: string | undefined;
+  if (myActiveWishDoc?.kind) {
+    const whatText = await phraseFor(myActiveWishDoc.kind, myActiveWishDoc.sport).catch(() => myActiveWishDoc.kind);
+    const whenText = myActiveWishDoc.timeWindow ? WISH_TEXTS.when[myActiveWishDoc.timeWindow] || '' : '';
+    activeWishText = sanitizeText(`${whatText}${whenText ? ` (${whenText})` : ''}`).slice(0, 64) || undefined;
+  }
+
   return {
     stage,
     firstName: (me.firstName || '').slice(0, 32),
@@ -454,7 +561,10 @@ async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Prom
     nearbyCityCount,
     goals: myGoals.map((g) => GOAL_LABELS[g] || g),
     bio: bioClean.slice(0, 120),
+    ...(myHighlights.length ? { myHighlights } : {}),
+    ...(activeWishText ? { activeWishText } : {}),
     openToSerious: Boolean(me.openToSerious),
+    openToCasual: Boolean(me.openToCasual),
     isProfileActive: me.isProfileActive !== false,
     hasOwnPhoto,
     hasBio,
@@ -462,7 +572,7 @@ async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Prom
     sentLikesCount,
     matchesCount: allMutualIds.length,
     joinedEventsCount,
-    hasActiveWish: activeWishesCount > 0,
+    hasActiveWish: Boolean(myActiveWishDoc),
     incomingWaves: incomingIds.length,
     silentMatch,
     warmMatchToMeet,
@@ -510,9 +620,12 @@ function buildFallbackTip(
     });
   }
   if (snap.warmMatchToMeet) {
+    const discountTail = snap.hasLocalDiscounts
+      ? ' На карте есть места со скидками 10-50%!'
+      : ' Прогулка на полчаса или чашка кофе отлично продолжат знакомство!';
     candidates.push({
       pose: 'wink',
-      text: `Вы с ${snap.warmMatchToMeet.firstName} уже общались в чате - может, пора на кофе или прогулку? На карте есть места со скидками 10-50%!`,
+      text: `Вы с ${snap.warmMatchToMeet.firstName} уже общались в чате - может, пора на кофе или прогулку?${discountTail}`,
       ctaLabel: `Написать ${snap.warmMatchToMeet.firstName}`.slice(0, 26),
       action: 'open_chat',
       targetId: String(snap.warmMatchToMeet.telegramId)
@@ -662,6 +775,71 @@ function buildFallbackTip(
   return pool[variantSeed % pool.length];
 }
 
+async function isCachedTipStale(myId: number, cached: any, now: Date): Promise<boolean> {
+  const genAt = cached.generatedAt ? new Date(cached.generatedAt) : new Date(0);
+
+  // 1) Если с момента генерации совета человеку прилетел новый неотвеченный 👋 - сразу обновляем совет!
+  if (cached.action !== 'open_waves') {
+    const freshLikes = await Reaction.find({
+      toTelegramId: myId,
+      type: 'like',
+      updatedAt: { $gt: genAt }
+    })
+      .select('fromTelegramId')
+      .limit(10)
+      .lean();
+    if (freshLikes.length > 0) {
+      const fromIds = freshLikes.map((r) => r.fromTelegramId);
+      const answered = await Reaction.find({
+        fromTelegramId: myId,
+        toTelegramId: { $in: fromIds }
+      })
+        .select('toTelegramId')
+        .lean();
+      const answeredSet = new Set(answered.map((r) => r.toTelegramId));
+      const unansweredIds = fromIds.filter((id) => !answeredSet.has(id));
+      if (unansweredIds.length > 0) {
+        const validWave = await User.exists({
+          telegramId: { $in: unansweredIds },
+          blockedUsers: { $ne: myId },
+          isBanned: { $ne: true }
+        });
+        if (validWave) return true;
+      }
+    }
+  }
+
+  // 2) Если советовали конкретную сходку, а она уже прошла, скрыта или человек уже записался - обновляем
+  if (cached.action === 'open_events' && cached.targetId && /^[\da-f]{24}$/i.test(cached.targetId)) {
+    const ev: any = await Event.findById(cached.targetId)
+      .select('dateTime isActive stopWordsHold creator.telegramId participants.telegramId')
+      .lean();
+    if (!ev || ev.isActive === false || ev.stopWordsHold || new Date(ev.dateTime) <= now) {
+      return true;
+    }
+    const alreadyIn =
+      ev.creator?.telegramId === myId ||
+      (Array.isArray(ev.participants) && ev.participants.some((p: any) => p.telegramId === myId));
+    if (alreadyIn) return true;
+  }
+
+  // 3) Если советовали написать собеседнику, а они уже списались после генерации совета - обновляем
+  if (cached.action === 'open_chat' && cached.targetId) {
+    const peerId = Number(cached.targetId);
+    if (peerId > 0) {
+      const talked = await DirectMessage.exists({
+        $or: [
+          { senderId: myId, recipientId: peerId, createdAt: { $gt: genAt } },
+          { senderId: peerId, recipientId: myId, createdAt: { $gt: genAt } }
+        ]
+      });
+      if (talked) return true;
+    }
+  }
+
+  return false;
+}
+
 async function generateWithSonnet(
   snap: UserSnapshot,
   avoidActions: IskraAction[] = [],
@@ -669,10 +847,12 @@ async function generateWithSonnet(
 ): Promise<Omit<IskraTipPayload, 'source' | 'canRefresh'> | null> {
   if (!process.env.ANTHROPIC_API_KEY) return null;
   const effectiveAvoid = avoidActions;
+  const allowedActions = ALL_ISKRA_ACTIONS.filter((a) => !effectiveAvoid.includes(a));
   const userContent = JSON.stringify({
-    user: snap,
+    ...(allowedActions.length < ALL_ISKRA_ACTIONS.length ? { allowedActions } : {}),
     ...(effectiveAvoid.length > 0 ? { avoidActions: effectiveAvoid } : {}),
-    ...(avoidPreviousText ? { avoidRepeatingPreviousTip: avoidPreviousText } : {})
+    ...(avoidPreviousText ? { avoidRepeatingPreviousTip: avoidPreviousText } : {}),
+    user: snap
   });
   for (const model of [MODEL, FALLBACK_MODEL]) {
     try {
@@ -692,7 +872,8 @@ async function generateWithSonnet(
       const parsed = response.parsed_output;
       if (parsed && parsed.text) {
         if (effectiveAvoid.includes(parsed.action)) {
-          continue;
+          // Не тратим деньги на повторный вызов второй модели, если первая уже ответила - отдадим точный свежий fallback
+          return null;
         }
         const cleanedCta = sanitizeText(parsed.ctaLabel || '').replace(/[›→>]+$/g, '').trim().slice(0, 36);
         return {
@@ -703,6 +884,7 @@ async function generateWithSonnet(
           ...(parsed.targetId ? { targetId: parsed.targetId.slice(0, 64) } : {})
         };
       }
+      return null;
     } catch (err: any) {
       console.warn(`[iskraTip] ${model} error:`, err?.message || err);
     }
@@ -715,6 +897,10 @@ export function registerIskraRoutes(
   authMiddleware: RequestHandler,
   rateLimitMiddleware: RequestHandler
 ) {
+  app.get('/api/iskra/health', (_req, res: Response) => {
+    res.json({ ok: true, anyaSmartCache: 1, anyaTwoStageChat: 1 });
+  });
+
   app.get('/api/iskra/tip', authMiddleware, rateLimitMiddleware, async (req: any, res: Response) => {
     try {
       const myId = Number(req.telegramUser?.id);
@@ -731,102 +917,123 @@ export function registerIskraRoutes(
       const usedToday = isSameDay && cached ? cached.refreshCount : 0;
       const canRefresh = usedToday < dailyLimit;
 
-      // Кэш действует только в рамках текущего дня и только для живого ответа Sonnet (старый fallback, вчерашний совет, старое имя «Искра» или устаревший open_people с кнопкой обновляются автоматически)
+      // Кэш живёт честные 36 часов без принудительного сброса в 00:00 UTC, но мгновенно пробивается, если прилетел новый 👋 или изменилась ситуация
       if (
         cached &&
-        isSameDay &&
         cached.source === 'sonnet' &&
         !/искр/i.test(cached.text || '') &&
         !(cached.action === 'open_people' && cached.ctaLabel) &&
         new Date(cached.expiresAt) > now &&
         (!wantRefresh || !canRefresh)
       ) {
+        const stale = !wantRefresh ? await isCachedTipStale(myId, cached, now) : false;
+        if (!stale) {
+          const payload: IskraTipPayload = {
+            pose: cached.pose,
+            text: cached.text,
+            ctaLabel: cached.ctaLabel,
+            action: cached.action,
+            targetId: cached.targetId,
+            source: cached.source,
+            canRefresh
+          };
+          return res.json(payload);
+        }
+      }
+
+      if (!wantRefresh) {
+        const existingInFlight = inFlightAutoTips.get(myId);
+        if (existingInFlight) {
+          return res.json(await existingInFlight);
+        }
+      }
+
+      const runGeneration = async (): Promise<IskraTipPayload> => {
+        const prevRecentTargets: string[] = Array.isArray(cached?.recentTargetIds) ? cached.recentTargetIds : [];
+        const snap = await buildSnapshot(myId, prevRecentTargets);
+        if (!snap) {
+          return {
+            pose: 'wink',
+            text: 'Подстрой фильтры под свой возраст и интересы - так сразу найдутся люди, с кем приятно пообщаться!',
+            ctaLabel: 'Открыть фильтры',
+            action: 'open_filters',
+            source: 'fallback',
+            canRefresh: false
+          };
+        }
+
+        const nextRefreshCount = wantRefresh ? usedToday + 1 : usedToday;
+        const prevShownToday: IskraAction[] = isSameDay && Array.isArray(cached?.shownActionsToday) ? cached.shownActionsToday : [];
+        // Держим строгий LRU-порядок (самые свежие показанные темы всегда в конце массива)
+        const orderedHistory: IskraAction[] = [
+          ...prevShownToday.filter((a) => a !== cached?.action),
+          ...(cached?.action ? [cached.action] : [])
+        ];
+        // При нажатии «Ещё» запрещаем все показанные сегодня темы; когда перебрали 5+ тем — всегда запрещаем 3 последних (никакого пинг-понга!)
+        const avoidActions: IskraAction[] = wantRefresh
+          ? orderedHistory.length >= 5
+            ? orderedHistory.slice(-3)
+            : orderedHistory
+          : cached?.action
+          ? [cached.action]
+          : [];
+        const avoidText = cached?.text;
+        const sonnetTip = await generateWithSonnet(snap, avoidActions, avoidText);
+        const chosen = sonnetTip || buildFallbackTip(snap, nextRefreshCount, avoidActions, avoidText);
+        const source: 'sonnet' | 'fallback' = sonnetTip ? 'sonnet' : 'fallback';
+        const expiresAt = new Date(now.getTime() + CACHE_TTL_MS);
+        const nextShownActions = [
+          ...(isSameDay ? orderedHistory : []).filter((a) => a !== chosen.action),
+          chosen.action
+        ].slice(-6);
+        const nextRecentTargets = chosen.targetId
+          ? [...prevRecentTargets.filter((t) => t !== chosen.targetId), chosen.targetId].slice(-8)
+          : prevRecentTargets;
+
+        await IskraTip.findOneAndUpdate(
+          { telegramId: myId },
+          {
+            $set: {
+              pose: chosen.pose,
+              text: chosen.text,
+              ctaLabel: chosen.ctaLabel,
+              action: chosen.action,
+              targetId: chosen.targetId,
+              source,
+              refreshDay: day,
+              refreshCount: nextRefreshCount,
+              shownActionsToday: nextShownActions,
+              recentTargetIds: nextRecentTargets,
+              generatedAt: now,
+              expiresAt
+            }
+          },
+          { upsert: true, new: true }
+        );
+
         const payload: IskraTipPayload = {
-          pose: cached.pose,
-          text: cached.text,
-          ctaLabel: cached.ctaLabel,
-          action: cached.action,
-          targetId: cached.targetId,
-          source: cached.source,
-          canRefresh
+          ...chosen,
+          source,
+          canRefresh: nextRefreshCount < dailyLimit
         };
-        return res.json(payload);
-      }
-
-      const prevRecentTargets: string[] = Array.isArray(cached?.recentTargetIds) ? cached.recentTargetIds : [];
-      const snap = await buildSnapshot(myId, prevRecentTargets);
-      if (!snap) {
-        return res.json({
-          pose: 'wink',
-          text: 'Подстрой фильтры под свой возраст и интересы - так сразу найдутся люди, с кем приятно пообщаться!',
-          ctaLabel: 'Открыть фильтры',
-          action: 'open_filters',
-          source: 'fallback',
-          canRefresh: false
-        } satisfies IskraTipPayload);
-      }
-
-      const nextRefreshCount = wantRefresh ? usedToday + 1 : usedToday;
-      const prevShownToday: IskraAction[] = isSameDay && Array.isArray(cached?.shownActionsToday) ? cached.shownActionsToday : [];
-      // Держим строгий LRU-порядок (самые свежие показанные темы всегда в конце массива)
-      const orderedHistory: IskraAction[] = [
-        ...prevShownToday.filter((a) => a !== cached?.action),
-        ...(cached?.action ? [cached.action] : [])
-      ];
-      // При нажатии «Ещё» запрещаем все показанные сегодня темы; когда перебрали 5+ тем — всегда запрещаем 3 последних (никакого пинг-понга!)
-      const avoidActions: IskraAction[] = wantRefresh
-        ? orderedHistory.length >= 5
-          ? orderedHistory.slice(-3)
-          : orderedHistory
-        : cached?.action
-        ? [cached.action]
-        : [];
-      const avoidText = cached?.text;
-      const sonnetTip = await generateWithSonnet(snap, avoidActions, avoidText);
-      const chosen = sonnetTip || buildFallbackTip(snap, nextRefreshCount, avoidActions, avoidText);
-      const source: 'sonnet' | 'fallback' = sonnetTip ? 'sonnet' : 'fallback';
-      const expiresAt = new Date(now.getTime() + CACHE_TTL_MS);
-      const nextShownActions = [
-        ...(isSameDay ? orderedHistory : []).filter((a) => a !== chosen.action),
-        chosen.action
-      ].slice(-6);
-      const nextRecentTargets = chosen.targetId
-        ? [...prevRecentTargets.filter((t) => t !== chosen.targetId), chosen.targetId].slice(-8)
-        : prevRecentTargets;
-
-      await IskraTip.findOneAndUpdate(
-        { telegramId: myId },
-        {
-          $set: {
-            pose: chosen.pose,
-            text: chosen.text,
-            ctaLabel: chosen.ctaLabel,
-            action: chosen.action,
-            targetId: chosen.targetId,
-            source,
-            refreshDay: day,
-            refreshCount: nextRefreshCount,
-            shownActionsToday: nextShownActions,
-            recentTargetIds: nextRecentTargets,
-            generatedAt: now,
-            expiresAt
-          }
-        },
-        { upsert: true, new: true }
-      );
-
-      const payload: IskraTipPayload = {
-        ...chosen,
-        source,
-        canRefresh: nextRefreshCount < dailyLimit
+        captureAnalytics(myId, 'gulyai_iskra_tip_generated', {
+          screen: 'map',
+          iskra_mode: 'tip',
+          iskra_action: chosen.action,
+          iskra_source: source
+        });
+        return payload;
       };
-      captureAnalytics(myId, 'gulyai_iskra_tip_generated', {
-        screen: 'map',
-        iskra_mode: 'tip',
-        iskra_action: chosen.action,
-        iskra_source: source
-      });
-      return res.json(payload);
+
+      if (!wantRefresh) {
+        const promise = runGeneration().finally(() => {
+          inFlightAutoTips.delete(myId);
+        });
+        inFlightAutoTips.set(myId, promise);
+        return res.json(await promise);
+      }
+
+      return res.json(await runGeneration());
     } catch (err) {
       console.error('Ошибка /api/iskra/tip:', err);
       return res.json({

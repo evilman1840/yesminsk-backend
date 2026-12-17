@@ -39,6 +39,7 @@ export interface IDirectChatNote {
   vibeEligible: boolean;
   vibeAnswers: IDirectChatVibeAnswer[];
   romanticUnlocked?: boolean;
+  followUpGenerated?: boolean;
   source: 'sonnet' | 'fallback';
   lastActionBy?: number;
   lastActionAt?: Date;
@@ -97,6 +98,7 @@ const schema = new Schema<IDirectChatNote>({
     default: []
   },
   romanticUnlocked: { type: Boolean, default: false },
+  followUpGenerated: { type: Boolean, default: undefined },
   source: { type: String, enum: ['sonnet', 'fallback'], required: true, default: 'fallback' },
   lastActionBy: { type: Number },
   lastActionAt: { type: Date },
