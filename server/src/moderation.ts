@@ -9,6 +9,7 @@ import { Event } from './models/Event';
 import { escapeHtml, sendTelegramMessage, userMentionHtml } from './utils/telegramNotify';
 import { isAdmin } from './news';
 import { formatWhen, eventSummaryHtml, eventAppPath } from './eventNotify';
+import { formatLocationWithCity, resolveEventCityFromLatLng } from './data/belarusCities';
 import { audienceNote } from './eventAudience';
 import { removeUserPhotos, removeEventPhotos } from './photoModeration';
 import { StopHit } from './stopWords';
@@ -401,7 +402,7 @@ export async function handleEventLookupCommand(message: any): Promise<boolean> {
       ...(hiddenBy ? [`👋 «Неинтересно» нажали: ${hiddenBy}${me?.hiddenEvents?.includes(id) ? ' (и ты тоже)' : ''}`] : []),
       ...(ev.participants.some((p) => p.telegramId === message.from.id) ? ['⭐ Ты записан: ищи во вкладке «Мои»'] : [])
     ];
-    await sendTelegramMessage(chatId, lines.join('\n'), ev.isActive ? 'Открыть сходку' : undefined, ev.isActive ? eventAppPath(ev) : undefined);
+    await sendTelegramMessage(chatId, lines.join('\n'), 'Открыть сходку', eventAppPath(ev));
   }
   return true;
 }
@@ -582,9 +583,18 @@ export function setupModerationRoutes(app: Express) {
       const photoHidden = isPhoto && isNewAccount(await User.findOne({ telegramId: event.creator.telegramId }, { createdAt: 1 }).lean());
       if (photoHidden) await Event.updateOne({ _id: event._id }, { $set: { photosHidden: true } });
 
+      const evCity = resolveEventCityFromLatLng(
+        event.location?.coordinates?.[1],
+        event.location?.coordinates?.[0],
+        event.locationName,
+        event.cityId,
+        event.cityName
+      );
+      const reportWhere = formatLocationWithCity(event.locationName, evCity.cityName, { eventCityId: evCity.cityId, alwaysShowCity: true });
+
       notifyAdmins(
-        `⚠️ <b>Жалоба на сходку</b> (${openCount} открыт${openCount === 1 ? 'ая' : 'ых'})\n\n` +
-          `📍 <b>${escapeHtml(event.title)}</b>\n🕒 ${formatWhen(event.dateTime)} · ${escapeHtml(event.locationName)}\n` +
+        `⚠️ <b>Жалоба на сходку · ${escapeHtml(evCity.cityName)}</b> (${openCount} открыт${openCount === 1 ? 'ая' : 'ых'})\n\n` +
+          `📍 <b>${escapeHtml(event.title)}</b>\n🕒 ${formatWhen(event.dateTime)} · ${escapeHtml(reportWhere)}\n` +
           `📝 ${escapeHtml(event.description)}\n👤 Организатор: ${escapeHtml(event.creator.name)} · ID ${event.creator.telegramId}\n\n` +
           `Причина: ${REASONS[reason as ReportReason]}${commentLine}\n${reporterLine}` +
           (autoHidden ? `\n\n🙈 Сходка скрыта автоматически (${AUTO_HIDE_AFTER}+ жалоб) до твоего решения.` : '') +

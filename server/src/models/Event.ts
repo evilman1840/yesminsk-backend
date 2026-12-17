@@ -115,6 +115,8 @@ export interface IEvent extends Document {
     coordinates: [number, number]; // [lng, lat]
   };
   locationName: string;
+  cityId?: string;
+  cityName?: string;
   dateTime: Date;
   creator: {
     telegramId: number;
@@ -249,6 +251,8 @@ const EventSchema = new Schema<IEvent>(
       coordinates: { type: [Number], required: true } // [lng, lat]
     },
     locationName: { type: String, required: true, trim: true },
+    cityId: { type: String, trim: true, index: true },
+    cityName: { type: String, trim: true },
     dateTime: { type: Date, required: true, index: true },
     creator: {
       telegramId: { type: Number, required: true, index: true },

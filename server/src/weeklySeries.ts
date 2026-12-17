@@ -3,6 +3,7 @@ import { Event, IEvent } from './models/Event';
 import { User } from './models/User';
 import { prepareEventSmartGather, notifySmartGatherAdminRequest } from './smartGather';
 import { eventAppPath, eventSummaryHtml } from './eventNotify';
+import { resolveEventCityFromLatLng } from './data/belarusCities';
 import { escapeHtml, markCannotMessage, sendTelegramMessage } from './utils/telegramNotify';
 import { adminIds, isAdmin } from './news';
 import { EVENT_MESSAGE_TEXTS } from './texts';
@@ -299,6 +300,8 @@ export async function handleWeeklySeriesCallback(query: any): Promise<boolean> {
         seriesId
       },
       locationName: ev.locationName,
+      cityId: ev.cityId,
+      cityName: ev.cityName,
       location: ev.location,
       dateTime: nextDate,
       creator: {
@@ -364,9 +367,16 @@ export async function handleWeeklySeriesCallback(query: any): Promise<boolean> {
     }
 
     const author = `${escapeHtml(created.creator.name || 'Без имени')}${created.creator.username ? ` (@${escapeHtml(created.creator.username)})` : ''}`;
+    const evCity = resolveEventCityFromLatLng(
+      created.location?.coordinates?.[1],
+      created.location?.coordinates?.[0],
+      created.locationName,
+      created.cityId,
+      created.cityName
+    );
     for (const id of adminIds()) {
       if (id !== fromId && !isAdmin(fromId)) {
-        sendTelegramMessage(id, EVENT_MESSAGE_TEXTS.adminNew(eventSummaryHtml(created), author, '🔁 Еженедельный повтор в 1 тап'), 'Открыть сходку', eventAppPath(created));
+        sendTelegramMessage(id, EVENT_MESSAGE_TEXTS.adminNew(eventSummaryHtml(created), author, '🔁 Еженедельный повтор в 1 тап', escapeHtml(evCity.cityName)), 'Открыть сходку', eventAppPath(created));
       }
     }
     return true;

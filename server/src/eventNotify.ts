@@ -1,6 +1,7 @@
 import { Event, IEvent, participantPending } from './models/Event';
 import { priceLabel, BUDDY_TEXTS } from './texts';
 import { sendTelegramMessage, escapeHtml, markCannotMessage } from './utils/telegramNotify';
+import { formatLocationWithCity, resolveEventCityFromLatLng } from './data/belarusCities';
 
 /**
  * Уведомления о сходках через бота: напоминания, изменения, отмена, новые участники
@@ -45,12 +46,23 @@ export const companyNote = (guests = 0, withKids = false) =>
   [guests > 0 ? `+${guests}` : '', withKids ? 'с детьми 👶' : ''].filter(Boolean).join(', ');
 
 // Карточка сходки для сообщения бота
-export const eventSummaryHtml = (event: IEvent) =>
-  `${CATEGORY_EMOJI[event.category] || '📍'} <b>${escapeHtml(event.title)}</b>\n` +
-  `🕒 ${formatWhen(event.dateTime)}\n` +
-  `📍 ${escapeHtml(event.locationName)}\n` +
-  `${priceLabel(event)}\n` +
-  `👥 Идут: ${seatsTaken(event)}`;
+export const eventSummaryHtml = (event: IEvent) => {
+  const { cityId, cityName } = resolveEventCityFromLatLng(
+    event.location?.coordinates?.[1],
+    event.location?.coordinates?.[0],
+    event.locationName,
+    event.cityId,
+    event.cityName
+  );
+  const where = formatLocationWithCity(event.locationName, cityName, { eventCityId: cityId, alwaysShowCity: true });
+  return (
+    `${CATEGORY_EMOJI[event.category] || '📍'} <b>${escapeHtml(event.title)}</b>\n` +
+    `🕒 ${formatWhen(event.dateTime)}\n` +
+    `📍 ${escapeHtml(where)}\n` +
+    `${priceLabel(event)}\n` +
+    `👥 Идут: ${seatsTaken(event)}`
+  );
+};
 
 export const eventAppPath = (event: IEvent) => `?event=${event._id.toString()}`;
 

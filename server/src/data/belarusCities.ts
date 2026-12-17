@@ -234,3 +234,107 @@ export function inCityPhrase(cityId?: string | null, cityName?: string | null): 
   // Несклоняемые на -о/-е/-и/-ы оставляем аккуратно или нейтрально «в городе <Название>»
   return `в г. ${label}`;
 }
+
+function distKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Определить город сходки по её координатам [lat, lng] (и сохранённым cityId/cityName, если они есть).
+ * Внутри МКАД и спальных районов Минска (до 11.2 км от центра) считаем Минском, чтобы Уручье или Новая Боровая
+ * не подписывались Колодищами/Боровлянами, если сам автор явно не написал пригород в адресе.
+ */
+export function resolveEventCityFromLatLng(
+  lat?: number | null,
+  lng?: number | null,
+  locationName?: string | null,
+  savedCityId?: string | null,
+  savedCityName?: string | null
+): { cityId: string; cityName: string } {
+  const cleanSavedId = (savedCityId || '').trim().toLowerCase();
+  const cleanSavedName = (savedCityName || '').trim();
+  if (cleanSavedId && cleanSavedName) {
+    const known = findCityBySlug(cleanSavedId);
+    return { cityId: cleanSavedId, cityName: known?.name || cleanSavedName };
+  }
+  if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return { cityId: 'minsk', cityName: 'Минск' };
+  }
+
+  const minsk = BY_SLUG.get('minsk')!;
+  const dMinsk = distKm(lat, lng, minsk.coords[0], minsk.coords[1]);
+  if (dMinsk <= 11.2) {
+    const lowLoc = (locationName || '').toLowerCase().replace(/ё/g, 'е');
+    for (const subSlug of ['borovlyany', 'kolodishchi', 'machulishchi'] as const) {
+      const sub = BY_SLUG.get(subSlug);
+      if (sub && lowLoc.includes(norm(sub.name).slice(0, 6))) {
+        return { cityId: sub.slug, cityName: sub.name };
+      }
+    }
+    return { cityId: 'minsk', cityName: 'Минск' };
+  }
+
+  let best = minsk;
+  let bestDist = dMinsk;
+  for (const c of BELARUS_CITIES) {
+    const d = distKm(lat, lng, c.coords[0], c.coords[1]);
+    if (d < bestDist) {
+      bestDist = d;
+      best = c;
+    }
+  }
+  return { cityId: best.slug, cityName: best.name };
+}
+
+/**
+ * Проверить, упомянут ли уже город в строке адреса (как отдельное слово, чтобы «ул. Брестская» не считалась Брестом).
+ */
+export function locationMentionsCity(locationName: string, cityName?: string | null, cityId?: string | null): boolean {
+  const loc = (locationName || '').trim().toLowerCase().replace(/ё/g, 'е');
+  if (!loc) return false;
+  const known = findCityBySlug(cityId) || findCityByName(cityName);
+  const rawCity = (known?.name || cityName || '').trim();
+  const bareCity = norm(rawCity);
+  if (!bareCity) return false;
+
+  const candidates = new Set<string>([bareCity]);
+  if (known?.inName) candidates.add(known.inName.toLowerCase().replace(/ё/g, 'е'));
+  for (const al of known?.aliases || []) {
+    const n = norm(al);
+    if (n) candidates.add(n);
+  }
+
+  for (const token of candidates) {
+    const re = new RegExp(`(?:^|[\\s,(«"·-])(?:г\\.\\s*|д\\.\\s*|аг\\.\\s*|г\\.п\\.\\s*|п\\.\\s*|город\\s*)?${escapeRe(token)}(?=$|[\\s,.)»"·-])`, 'i');
+    if (re.test(loc)) return true;
+  }
+  return false;
+}
+
+/**
+ * Подпись места с городом («Гродно · ул. Советская, 18»), когда сходка в другом городе или включён показ всех городов.
+ * Если город уже написан автором в самом адресе, второй раз не дублируем.
+ */
+export function formatLocationWithCity(
+  locationName: string,
+  cityName?: string | null,
+  opts?: { viewerCityId?: string | null; eventCityId?: string | null; alwaysShowCity?: boolean }
+): string {
+  const loc = (locationName || '').trim();
+  const city = (cityName || '').trim();
+  if (!city) return loc;
+  const viewerId = (opts?.viewerCityId || 'minsk').trim().toLowerCase() || 'minsk';
+  const evId = (opts?.eventCityId || '').trim().toLowerCase();
+  const shouldShow = Boolean(opts?.alwaysShowCity || (evId && evId !== viewerId));
+  if (!shouldShow) return loc;
+  if (locationMentionsCity(loc, city, evId)) return loc;
+  return loc ? `${city} · ${loc}` : city;
+}

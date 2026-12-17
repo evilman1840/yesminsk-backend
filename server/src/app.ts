@@ -6,7 +6,7 @@ import { cleanQuestionnaire, publicQuestionnaire } from './profile/validation';
 import { QUESTIONNAIRE_VERSION, legacyActivities } from './profile/questionnaire';
 import dns from 'dns';
 import net from 'net';
-import express, { Request, Response } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import { randomUUID } from 'node:crypto';
 
 // Только IPv4: у Render нет IPv6 (ENETUNREACH), а в Node 20+ внутренний Happy Eyeballs всё равно пробует IPv6 и режет тайм-аут к Telegram
@@ -59,7 +59,7 @@ import { pastAccount } from './deletedAccounts';
 import { DeletedAccountBan } from './models/DeletedAccountBan';
 import { checkStopWords, extrasText } from './stopWords';
 import { markInviteJoined, recordDirectInvite, ensureInvitedCounts, invitedCountOf } from './invites';
-import { inBelarusBounds } from './data/belarusCities';
+import { inBelarusBounds, resolveEventCityFromLatLng } from './data/belarusCities';
 import {
   arePointsWithinMeters,
   backfillMissingCitiesFromAreaName,
@@ -1579,15 +1579,40 @@ const seatsLimit = (v: any) => {
 };
 
 
+const detectEventCityForSave = (
+  lat: number,
+  lng: number,
+  locationName: string,
+  owner?: { cityId?: string; cityName?: string; cityCenter?: number[] } | null
+): { cityId: string; cityName: string } => {
+  if (owner?.cityId?.startsWith('geo:') && owner?.cityName && Array.isArray(owner.cityCenter) && owner.cityCenter.length === 2) {
+    const dist = calculateDistanceMeters(lat, lng, Number(owner.cityCenter[1]), Number(owner.cityCenter[0]));
+    if (dist <= 15000) {
+      return { cityId: owner.cityId.trim().toLowerCase(), cityName: owner.cityName.trim() };
+    }
+  }
+  return resolveEventCityFromLatLng(lat, lng, locationName);
+};
+
 const formatEvent = (ev: IEvent, viewerId: number) => {
   const mine = ev.participants.find((p) => p.telegramId === viewerId);
   const viewerIsHost = isEventCreator(ev, viewerId);
   const reserved = ev.participants.filter((p) => !p.approvalRequired || !participantPending(ev, p));
   // «👯 идут вместе»: пришедший по приглашению и тот, кто позвал (если оба ещё в списке)
   const buddies = buddyPairIds(ev);
+  const evCity = resolveEventCityFromLatLng(
+    ev.location?.coordinates?.[1],
+    ev.location?.coordinates?.[0],
+    ev.locationName,
+    ev.cityId,
+    ev.cityName
+  );
   return {
     id: ev._id.toString(),
     _id: ev._id.toString(),
+    cityId: evCity.cityId,
+    cityName: evCity.cityName,
+    ...(ev.isActive === false ? { isHidden: true } : {}),
     ...(ev.external
       ? {
           external: {
@@ -1774,6 +1799,39 @@ app.get('/api/events', telegramAuthMiddleware as any, async (req: AuthenticatedR
     const hiddenIds = (me?.hiddenEvents || []).filter((id) => mongoose.Types.ObjectId.isValid(id));
     // Модератор видит все сходки, даже «только для девушек» или эмпатов — чтобы при нужде удалить
     const admin = isAdmin(tgUser.id);
+    const moderationAll = admin && req.query.moderation === '1';
+
+    if (moderationAll) {
+      // Режим «🛡 Все сходки по Беларуси» для модератора: все будущие и недавние встречи во всех городах
+      // без исключения нажатых «Неинтересно» и включая временно скрытые на проверку (помечены isHidden)
+      const [allEvents, , , followedHosts] = await Promise.all([
+        Event.find({
+          ...categoryQuery,
+          dateTime: { $gte: new Date(now - 2 * HOUR) }
+        })
+          .sort({ dateTime: 1 })
+          .limit(500),
+        ensureHostStats(),
+        ensureInvitedCounts(),
+        followedHostIdsOf(tgUser.id).catch(() => new Set<number>())
+      ]);
+      const notForMeAdmin = (ev: IEvent) =>
+        ev.creator.telegramId === tgUser.id
+          ? null
+          : audienceError(ev, me) || ((ev.tags || []).includes('empaths') && !me?.isEmpath ? 'Эта сходка только для эмпатов' : null);
+      return res.json(
+        allEvents.map((ev) => {
+          const reason = notForMeAdmin(ev);
+          const hostId = Number(ev.creator?.telegramId);
+          const isFollowingHost = Boolean(hostId > 0 && followedHosts.has(hostId));
+          return {
+            ...formatEvent(ev, tgUser.id),
+            ...(isFollowingHost ? { isFollowingHost: true } : {}),
+            ...(reason ? { notForMe: reason } : {})
+          };
+        })
+      );
+    }
     const feedQuery: any = {
       isActive: true,
       ...categoryQuery,
@@ -1925,6 +1983,8 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
     const newEventId = new mongoose.Types.ObjectId();
     const incomingSeriesId = typeof req.body?.weeklySeriesId === 'string' && req.body.weeklySeriesId.trim() ? req.body.weeklySeriesId.trim().slice(0, 64) : String(newEventId);
 
+    const newEventCity = detectEventCityForSave(lat, lng, cleanLocation, user);
+
     const newEvent = await Event.create({
       _id: newEventId,
       title: cleanTitle,
@@ -1945,6 +2005,8 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
       byRequest: Boolean(req.body?.byRequest),
       welcomesSolo: Boolean(req.body?.welcomesSolo),
       locationName: cleanLocation,
+      cityId: newEventCity.cityId,
+      cityName: newEventCity.cityName,
       location: {
         type: 'Point',
         coordinates: [lng, lat]
@@ -2015,7 +2077,14 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
     // Модераторам — о каждой новой сходке: посмотреть и при нужде удалить
     const author = `${escapeHtml(newEvent.creator.name || 'Без имени')}${newEvent.creator.username ? ` (@${escapeHtml(newEvent.creator.username)})` : ''}`;
     for (const id of adminIds()) {
-      if (id !== tgUser.id) sendTelegramMessage(id, EVENT_MESSAGE_TEXTS.adminNew(eventSummaryHtml(newEvent), author, audienceNote(newEvent)), 'Открыть сходку', eventAppPath(newEvent));
+      if (id !== tgUser.id) {
+        sendTelegramMessage(
+          id,
+          EVENT_MESSAGE_TEXTS.adminNew(eventSummaryHtml(newEvent), author, audienceNote(newEvent), escapeHtml(newEventCity.cityName)),
+          'Открыть сходку',
+          eventAppPath(newEvent)
+        );
+      }
     }
   } catch (err: any) {
     console.warn('⚠️ Создание сходки:', err?.message || err);
@@ -2050,6 +2119,56 @@ app.get('/api/events/hidden', telegramAuthMiddleware as any, async (req: Authent
     res.json(events.map((ev) => formatEvent(ev, tgUser.id)));
   } catch {
     res.status(500).json({ error: 'Ошибка загрузки скрытых сходок' });
+  }
+});
+
+// Одна сходка по прямой ссылке из бота или от друга (в любом городе Беларуси; модератор видит и скрытые/прошедшие)
+app.get('/api/events/:id', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  const id = getParamId(req.params.id);
+  if (!mongoose.Types.ObjectId.isValid(id)) return next();
+  try {
+    const tgUser = req.telegramUser!;
+    const admin = isAdmin(tgUser.id);
+    const ev = await Event.findById(id);
+    if (!ev) return res.status(404).json({ error: 'Сходка не найдена' });
+    if (!ev.isActive && !admin) return res.status(404).json({ error: 'Сходка не найдена' });
+
+    const now = Date.now();
+    const isMine =
+      ev.creator.telegramId === tgUser.id ||
+      ev.participants.some((p) => p.telegramId === tgUser.id);
+    // Обычным людям совсем старые прошедшие встречи по чужим ссылкам не открываем
+    if (!admin && !isMine && ev.dateTime.getTime() < now - 24 * HOUR) {
+      return res.status(404).json({ error: 'Сходка уже прошла' });
+    }
+
+    const [me, , , followedHosts] = await Promise.all([
+      User.findOne({ telegramId: tgUser.id }, { isEmpath: 1, gender: 1, age: 1, locationExact: 1 }).lean(),
+      ensureHostStats(),
+      ensureInvitedCounts(),
+      followedHostIdsOf(tgUser.id).catch(() => new Set<number>())
+    ]);
+    const reason =
+      ev.creator.telegramId === tgUser.id
+        ? null
+        : audienceError(ev, me) || ((ev.tags || []).includes('empaths') && !me?.isEmpath ? 'Эта сходка только для эмпатов' : null);
+    const hostId = Number(ev.creator?.telegramId);
+    const isFollowingHost = Boolean(hostId > 0 && followedHosts.has(hostId));
+    const home = me?.locationExact?.coordinates?.length === 2 ? (me.locationExact.coordinates as [number, number]) : undefined;
+    const dist =
+      home && ev.location?.coordinates?.length === 2
+        ? Math.round(calculateDistanceMeters(home[1], home[0], ev.location.coordinates[1], ev.location.coordinates[0]))
+        : null;
+
+    res.json({
+      ...formatEvent(ev, tgUser.id),
+      ...(isFollowingHost ? { isFollowingHost: true } : {}),
+      ...(dist !== null ? { distanceMeters: dist } : {}),
+      ...(reason ? { notForMe: reason } : {})
+    });
+  } catch (err: any) {
+    console.warn('⚠️ /api/events/:id:', err?.message || err);
+    res.status(500).json({ error: 'Ошибка загрузки сходки' });
   }
 });
 
@@ -2422,7 +2541,7 @@ const handleUpdateEventLogic = async (req: AuthenticatedRequest, res: Response) 
     const oldChatExpiry = meetupChatExpiresAt(event);
     if (durationMinutes !== undefined) event.durationMinutes = cleanDuration(durationMinutes);
     // Для кого: пол и возраст (прислали — проверяем и меняем)
-    const host = await User.findOne({ telegramId: tgUser.id }, { gender: 1, age: 1 }).lean();
+    const host = await User.findOne({ telegramId: tgUser.id }, { gender: 1, age: 1, cityId: 1, cityName: 1, cityCenter: 1 }).lean();
     const audience = cleanAudience(req.body, { gender: host?.gender, age: host?.age });
     if (audience.error) return res.status(400).json({ error: audience.error });
     if (audience.value) Object.assign(event, audience.value);
@@ -2457,6 +2576,15 @@ const handleUpdateEventLogic = async (req: AuthenticatedRequest, res: Response) 
         type: 'Point',
         coordinates: [lng, lat]
       };
+    }
+    if (latLng || cleanLocation || !event.cityId) {
+      const curLat = event.location?.coordinates?.[1];
+      const curLng = event.location?.coordinates?.[0];
+      if (Number.isFinite(curLat) && Number.isFinite(curLng)) {
+        const updatedCity = detectEventCityForSave(curLat, curLng, event.locationName, host);
+        event.cityId = updatedCity.cityId;
+        event.cityName = updatedCity.cityName;
+      }
     }
 
     const timeChanged = event.dateTime.getTime() !== oldTime;
