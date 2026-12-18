@@ -1,5 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk';
-import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import type { Express, RequestHandler, Response } from 'express';
 import { User, type ActivityGoal } from './models/User';
@@ -12,12 +10,11 @@ import { IskraTip, type IskraAction, type IskraPose } from './models/IskraTip';
 import { phraseFor } from './wishes';
 import { WISH_TEXTS } from './texts';
 import { captureAnalytics } from './analytics';
+import { GEMINI_PRIMARY_MODEL, generateAnyaStructured, hasAnyAnyaAiKey } from './anyaAi';
 import { cityStatusForUser, isEventInUserReach } from './utils/cityScope';
 import { isMinskUser } from './utils/userLocation';
 import { escapeHtml, markCanMessage, markCannotMessage } from './utils/telegramNotify';
 
-const MODEL = process.env.ISKRA_MODEL || 'claude-sonnet-5-5';
-const FALLBACK_MODEL = 'claude-haiku-5-5';
 const CACHE_TTL_MS = 36 * 60 * 60 * 1000; // 36 часов честного кэша (пробивается раньше, если прилетел новый 👋 или изменилась актуальность)
 const MAX_DAILY_REFRESHES = 3;            // максимум 3 ручных «Ещё совет» в сутки для пользователей
 const MAX_ADMIN_DAILY_REFRESHES = 30;     // расширенный лимит для автора/админов на тестирование
@@ -172,9 +169,6 @@ const SYSTEM_PROMPT = `Ты - Аня (НЕ)Сводник, живой 3D-пер�
 
 Подбери короткую простую кнопку ctaLabel (2-3 слова, без стрелок - стрелку добавит интерфейс). Кнопка ctaLabel ОБЯЗАТЕЛЬНА для каждого совета!
 КРИТИЧЕСКИ ВАЖНО: если во входных данных передан массив allowedActions - выбирай поле action СТРОГО ТОЛЬКО из списка allowedActions (и никогда не выбирай действия из avoidActions)!`;
-
-let anthropicClient: Anthropic | null = null;
-const getClient = () => (anthropicClient ||= new Anthropic({ timeout: 10000, maxRetries: 0 }));
 
 const todayKey = () => new Date().toISOString().slice(0, 10);
 
@@ -845,6 +839,34 @@ function buildFallbackTip(
 async function isCachedTipStale(myId: number, cached: any, now: Date): Promise<boolean> {
   const genAt = cached.generatedAt ? new Date(cached.generatedAt) : new Date(0);
 
+  // 0) Если кэшировали совет «Кто мне махнул», а человек уже ответил на все входящие 👋 - сразу обновляем совет!
+  if (cached.action === 'open_waves') {
+    const allLikes = await Reaction.find({ toTelegramId: myId, type: 'like' })
+      .select('fromTelegramId')
+      .limit(40)
+      .lean();
+    if (allLikes.length === 0) return true;
+    const fromIds = allLikes.map((r) => r.fromTelegramId);
+    const mine = await Reaction.find({ fromTelegramId: myId, toTelegramId: { $in: fromIds } })
+      .select('toTelegramId')
+      .lean();
+    const mineSet = new Set(mine.map((r) => r.toTelegramId));
+    const leftIds = fromIds.filter((id) => !mineSet.has(id));
+    if (leftIds.length === 0) return true;
+    const anyValidLeft = await User.exists({
+      telegramId: { $in: leftIds },
+      blockedUsers: { $ne: myId },
+      isBanned: { $ne: true }
+    });
+    if (!anyValidLeft) return true;
+  }
+
+  // 0.5) Если советовали включить скрытую анкету (pose === 'idle', open_profile), а человек уже включил показ - обновляем!
+  if (cached.action === 'open_profile' && cached.pose === 'idle') {
+    const meActive = await User.findOne({ telegramId: myId }, { isProfileActive: 1 }).lean();
+    if (meActive && meActive.isProfileActive !== false) return true;
+  }
+
   // 1) Если с момента генерации совета человеку прилетел новый неотвеченный 👋 - сразу обновляем совет!
   if (cached.action !== 'open_waves') {
     const freshLikes = await Reaction.find({
@@ -919,58 +941,98 @@ async function isCachedTipStale(myId: number, cached: any, now: Date): Promise<b
   return false;
 }
 
-async function generateWithSonnet(
+/**
+ * Мгновенный ответ Ани (0 мс и $0 токенов) для двух однозначных горячих ситуаций,
+ * где ИИ не анализирует чужие анкеты, а человек ждёт быстрой и точной реакции:
+ * 1) прилетели входящие 👋 (open_waves),
+ * 2) у самого человека выключен показ анкеты на карте (open_profile).
+ */
+function buildInstantUrgentTip(
+  snap: UserSnapshot,
+  avoidActions: IskraAction[],
+  seed: number
+): Omit<IskraTipPayload, 'source' | 'canRefresh'> | null {
+  if (snap.incomingWaves > 0 && !avoidActions.includes('open_waves')) {
+    const n = snap.incomingWaves;
+    const variants =
+      n === 1
+        ? [
+            'Тебе уже махнули 👋! Загляни посмотреть анкету - если человек откликается, махни в ответ, и сразу откроется чат 🤗',
+            'У тебя новый входящий мах 👋! Посмотри, кто хочет познакомиться - один клик в ответ откроет ваш личный чат!'
+          ]
+        : [
+            `Тебя уже ждут ${n} чел., которые махнули тебе 👋! Загляни посмотреть - ответь взаимно тем, кто откликается, и откроется чат 🤗`,
+            `Ого, тебе махнули уже ${n} чел. 👋! Посмотри анкеты и махни в ответ, с кем хочется пообщаться!`
+          ];
+    return {
+      pose: 'wave',
+      text: variants[seed % variants.length],
+      ctaLabel: 'Кто мне махнул',
+      action: 'open_waves'
+    };
+  }
+
+  if (!snap.isProfileActive && !avoidActions.includes('open_profile')) {
+    const variants = [
+      'У тебя сейчас скрыта анкета, поэтому люди на карте тебя не видят. Включи показ в профиле, когда захочется компании 🤗',
+      'Твоя точка на карте сейчас спрятана - включи показ анкеты в профиле, чтобы люди рядом могли тебе махнуть 👋!'
+    ];
+    return {
+      pose: 'idle',
+      text: variants[seed % variants.length],
+      ctaLabel: 'Открыть профиль',
+      action: 'open_profile'
+    };
+  }
+
+  return null;
+}
+
+async function generateWithAnyaAi(
   snap: UserSnapshot,
   avoidActions: IskraAction[] = [],
-  avoidPreviousText?: string
+  avoidPreviousText?: string,
+  seed = 0
 ): Promise<Omit<IskraTipPayload, 'source' | 'canRefresh'> | null> {
-  if (!process.env.ANTHROPIC_API_KEY) return null;
+  const instant = buildInstantUrgentTip(snap, avoidActions, seed);
+  if (instant) return instant;
+
+  if (!hasAnyAnyaAiKey()) return null;
   // Общий совет open_people («посмотреть людей») показываем только новичку, если в городе нет сходок
   const effectiveAvoid: IskraAction[] =
     snap.stage !== 'newcomer' || snap.upcomingEvents.length > 0
       ? [...new Set<IskraAction>([...avoidActions, 'open_people'])]
       : avoidActions;
   const allowedActions = ALL_ISKRA_ACTIONS.filter((a) => !effectiveAvoid.includes(a));
-  const userContent = JSON.stringify({
+  const payload = {
     ...(allowedActions.length < ALL_ISKRA_ACTIONS.length ? { allowedActions } : {}),
     ...(effectiveAvoid.length > 0 ? { avoidActions: effectiveAvoid } : {}),
     ...(avoidPreviousText ? { avoidRepeatingPreviousTip: avoidPreviousText } : {}),
     user: snap
+  };
+
+  const aiRes = await generateAnyaStructured({
+    feature: 'map_tip',
+    systemPrompt: SYSTEM_PROMPT,
+    payload,
+    schema: IskraSonnetOutput,
+    maxOutputTokens: 260,
+    timeoutMs: 13_000
   });
-  for (const model of [MODEL, FALLBACK_MODEL]) {
-    try {
-      const response = await getClient().messages.parse({
-        model,
-        max_tokens: 240,
-        output_config: { effort: 'low', format: zodOutputFormat(IskraSonnetOutput) },
-        system: [
-          {
-            type: 'text',
-            text: SYSTEM_PROMPT,
-            cache_control: { type: 'ephemeral' }
-          }
-        ],
-        messages: [{ role: 'user', content: userContent }]
-      });
-      const parsed = response.parsed_output;
-      if (parsed && parsed.text) {
-        if (effectiveAvoid.includes(parsed.action)) {
-          // Не тратим деньги на повторный вызов второй модели, если первая уже ответила - отдадим точный свежий fallback
-          return null;
-        }
-        const cleanedCta = sanitizeText(parsed.ctaLabel || '').replace(/[›→>]+$/g, '').trim().slice(0, 36);
-        return {
-          pose: parsed.pose,
-          text: sanitizeText(parsed.text).slice(0, 200),
-          ctaLabel: cleanedCta || (parsed.action === 'open_people' ? 'Посмотреть анкеты' : 'Открыть'),
-          action: parsed.action,
-          ...(parsed.targetId ? { targetId: parsed.targetId.slice(0, 64) } : {})
-        };
-      }
+
+  const parsed = aiRes?.data;
+  if (parsed && parsed.text) {
+    if (effectiveAvoid.includes(parsed.action)) {
       return null;
-    } catch (err: any) {
-      console.warn(`[iskraTip] ${model} error:`, err?.message || err);
     }
+    const cleanedCta = sanitizeText(parsed.ctaLabel || '').replace(/[›→>]+$/g, '').trim().slice(0, 36);
+    return {
+      pose: parsed.pose,
+      text: sanitizeText(parsed.text).slice(0, 200),
+      ctaLabel: cleanedCta || (parsed.action === 'open_people' ? 'Посмотреть анкеты' : 'Открыть'),
+      action: parsed.action,
+      ...(parsed.targetId ? { targetId: parsed.targetId.slice(0, 64) } : {})
+    };
   }
   return null;
 }
@@ -981,7 +1043,14 @@ export function registerIskraRoutes(
   rateLimitMiddleware: RequestHandler
 ) {
   app.get('/api/iskra/health', (_req, res: Response) => {
-    res.json({ ok: true, anyaSmartCache: 1, anyaTwoStageChat: 1 });
+    res.json({
+      ok: true,
+      primaryModel: GEMINI_PRIMARY_MODEL,
+      geminiReady: Boolean(process.env.GEMINI_API_KEY),
+      claudeFallbackReady: Boolean(process.env.ANTHROPIC_API_KEY),
+      anyaSmartCache: 2,
+      anyaTwoStageChat: 1
+    });
   });
 
   app.get('/api/iskra/tip', authMiddleware, rateLimitMiddleware, async (req: any, res: Response) => {
@@ -1061,7 +1130,7 @@ export function registerIskraRoutes(
           ? [cached.action]
           : [];
         const avoidText = cached?.text;
-        const sonnetTip = await generateWithSonnet(snap, avoidActions, avoidText);
+        const sonnetTip = await generateWithAnyaAi(snap, avoidActions, avoidText, myId + nextRefreshCount);
         const chosen = sonnetTip || buildFallbackTip(snap, nextRefreshCount, avoidActions, avoidText);
         const source: 'sonnet' | 'fallback' = sonnetTip ? 'sonnet' : 'fallback';
         const expiresAt = new Date(now.getTime() + CACHE_TTL_MS);
@@ -1250,7 +1319,7 @@ export function registerIskraRoutes(
         avoidCount: avoidTexts.length + used
       };
 
-      if (!process.env.ANTHROPIC_API_KEY || used >= limit) {
+      if (!hasAnyAnyaAiKey() || used >= limit) {
         const fb = fallbackThreadsPost(fbParams);
         return res.json({ ...fb, source: 'fallback', remaining: Math.max(0, limit - used) });
       }
@@ -1270,14 +1339,16 @@ export function registerIskraRoutes(
           ...(eventTitle ? { meetup: { title: eventTitle, when: eventWhen, location: eventLocation } } : {}),
           ...(avoidTexts.length ? { previousPosts: avoidTexts } : {})
         };
-        const response = await getClient().messages.parse({
-          model: FALLBACK_MODEL,
-          max_tokens: 320,
-          output_config: { effort: 'low', format: zodOutputFormat(ThreadsPostOutput) },
-          system: [{ type: 'text', text: THREADS_POST_SYSTEM, cache_control: { type: 'ephemeral' } }],
-          messages: [{ role: 'user', content: JSON.stringify(promptData) }]
+        const aiRes = await generateAnyaStructured({
+          feature: 'threads_post',
+          systemPrompt: THREADS_POST_SYSTEM,
+          payload: promptData,
+          schema: ThreadsPostOutput,
+          maxOutputTokens: 360,
+          timeoutMs: 14_000,
+          claudeHaikuFallbackOnly: true
         });
-        const parsed = response.parsed_output;
+        const parsed = aiRes?.data;
         if (parsed?.post) {
           threadsQuota.set(dayKey, used + 1);
           const cleanPost = sanitizeText(parsed.post).replace(/https?:\/\/\S+/gi, '').replace(/t\.me\/\S+/gi, '').trim();

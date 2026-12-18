@@ -1,5 +1,3 @@
-import Anthropic from '@anthropic-ai/sdk';
-import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import {
   DirectChatNote,
@@ -14,19 +12,15 @@ import type { ActivityGoal, IUser } from './models/User';
 import { Wish } from './models/Wish';
 import { phraseFor } from './wishes';
 import { WISH_TEXTS } from './texts';
+import { anyaAiCostStatsLines, generateAnyaStructured, hasAnyAnyaAiKey } from './anyaAi';
 import { cityStatusForUser } from './utils/cityScope';
 import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
 import { isMinskUser } from './utils/userLocation';
 
-const MODEL = process.env.ISKRA_MODEL || 'claude-sonnet-5-5';
-const FALLBACK_MODEL = 'claude-haiku-5-5';
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const PEER_ACTIVE_IN_CHAT_MS = 20_000;
 const NOTIFY_MIN_GAP_MS = 25_000;
-
-let anthropicClient: Anthropic | null = null;
-const getClient = () => (anthropicClient ||= new Anthropic({ timeout: 11000, maxRetries: 0 }));
 
 // Защита от двойной генерации, если оба собеседника открыли пустой чат или нажали «Ещё вопрос» в одну секунду
 const inFlightByPair = new Map<string, Promise<IDirectChatNote>>();
@@ -484,7 +478,7 @@ async function buildPairContext(me: IUser, peer: IUser, now: Date) {
   return { firstUser, secondUser, cityInfo, mode, vibeEligible, digestA, digestB };
 }
 
-async function generateOpeningWithAnthropic(
+async function generateOpeningWithAnyaAi(
   personA: PersonDigest,
   personB: PersonDigest,
   cityInfo: CityPairInfo,
@@ -493,53 +487,38 @@ async function generateOpeningWithAnthropic(
   introNote: string;
   round1: IDirectChatNoteCard;
 } | null> {
-  if (!process.env.ANTHROPIC_API_KEY) return null;
-
-  const userPayload = JSON.stringify({
-    phase: 'opening',
-    mode,
-    cityContext: cityInfo,
-    personA,
-    personB
-  });
+  if (!hasAnyAnyaAiKey()) return null;
 
   const isRomanticDefault = mode === 'serious_romance';
+  const aiRes = await generateAnyaStructured({
+    feature: 'chat_opening',
+    systemPrompt: SYSTEM_PROMPT,
+    payload: {
+      phase: 'opening',
+      mode,
+      cityContext: cityInfo,
+      personA,
+      personB
+    },
+    schema: AnyaOpeningOutputSchema,
+    maxOutputTokens: 380,
+    timeoutMs: 14_000
+  });
 
-  for (const model of [MODEL, FALLBACK_MODEL]) {
-    try {
-      const response = await getClient().messages.parse({
-        model,
-        max_tokens: 360,
-        output_config: { effort: 'low', format: zodOutputFormat(AnyaOpeningOutputSchema) },
-        system: [
-          {
-            type: 'text',
-            text: SYSTEM_PROMPT,
-            cache_control: { type: 'ephemeral' }
-          }
-        ],
-        messages: [{ role: 'user', content: userPayload }]
-      });
-
-      const parsed = response.parsed_output;
-      if (parsed && parsed.round1) {
-        if (/искр/i.test(parsed.introNote)) {
-          parsed.introNote = parsed.introNote.replace(/Искра/gi, 'Аня');
-        }
-        return {
-          introNote: sanitizeText(parsed.introNote).slice(0, 220),
-          round1: cleanCard(parsed.round1, isRomanticDefault)
-        };
-      }
-      return null;
-    } catch (err: any) {
-      console.warn(`[directChatAnya:opening] ${model} error:`, err?.message || err);
-    }
+  const parsed = aiRes?.data;
+  if (parsed && parsed.round1) {
+    const intro = /искр/i.test(parsed.introNote)
+      ? parsed.introNote.replace(/Искра/gi, 'Аня')
+      : parsed.introNote;
+    return {
+      introNote: sanitizeText(intro).slice(0, 220),
+      round1: cleanCard(parsed.round1, isRomanticDefault)
+    };
   }
   return null;
 }
 
-async function generateFollowUpWithAnthropic(
+async function generateFollowUpWithAnyaAi(
   personA: PersonDigest,
   personB: PersonDigest,
   cityInfo: CityPairInfo,
@@ -551,48 +530,33 @@ async function generateFollowUpWithAnthropic(
   round3: IDirectChatNoteCard;
   romanticRound?: IDirectChatNoteCard;
 } | null> {
-  if (!process.env.ANTHROPIC_API_KEY) return null;
-
-  const userPayload = JSON.stringify({
-    phase: 'followup',
-    mode,
-    includeBackupRomanticRound,
-    cityContext: cityInfo,
-    round1Played,
-    personA,
-    personB
-  });
+  if (!hasAnyAnyaAiKey()) return null;
 
   const isRomanticDefault = mode === 'serious_romance';
+  const aiRes = await generateAnyaStructured({
+    feature: 'chat_followup',
+    systemPrompt: SYSTEM_PROMPT,
+    payload: {
+      phase: 'followup',
+      mode,
+      includeBackupRomanticRound,
+      cityContext: cityInfo,
+      round1Played,
+      personA,
+      personB
+    },
+    schema: AnyaFollowUpOutputSchema,
+    maxOutputTokens: 700,
+    timeoutMs: 20_000
+  });
 
-  for (const model of [MODEL, FALLBACK_MODEL]) {
-    try {
-      const response = await getClient().messages.parse({
-        model,
-        max_tokens: 680,
-        output_config: { effort: 'low', format: zodOutputFormat(AnyaFollowUpOutputSchema) },
-        system: [
-          {
-            type: 'text',
-            text: SYSTEM_PROMPT,
-            cache_control: { type: 'ephemeral' }
-          }
-        ],
-        messages: [{ role: 'user', content: userPayload }]
-      });
-
-      const parsed = response.parsed_output;
-      if (parsed && parsed.round2 && parsed.round3) {
-        return {
-          round2: cleanCard(parsed.round2, isRomanticDefault),
-          round3: cleanCard(parsed.round3, isRomanticDefault),
-          ...(parsed.romanticRound ? { romanticRound: cleanCard(parsed.romanticRound, true) } : {})
-        };
-      }
-      return null;
-    } catch (err: any) {
-      console.warn(`[directChatAnya:followup] ${model} error:`, err?.message || err);
-    }
+  const parsed = aiRes?.data;
+  if (parsed && parsed.round2 && parsed.round3) {
+    return {
+      round2: cleanCard(parsed.round2, isRomanticDefault),
+      round3: cleanCard(parsed.round3, isRomanticDefault),
+      ...(parsed.romanticRound ? { romanticRound: cleanCard(parsed.romanticRound, true) } : {})
+    };
   }
   return null;
 }
@@ -615,7 +579,7 @@ async function createDeckForPair(
 
   // Шаг 1: генерируем только приветствие и 1-ю записку (быстро и экономно).
   // Раунды 2 и 3 держим наготове из тёплого резерва и заменяем на живые персональные, когда пара реально сыграет 1-й раунд!
-  const aiOpening = await generateOpeningWithAnthropic(digestA, digestB, cityInfo, mode);
+  const aiOpening = await generateOpeningWithAnyaAi(digestA, digestB, cityInfo, mode);
   const fallbackDeck = buildFallbackDeck(firstUser, secondUser, cityInfo, mode, vibeEligible);
 
   const cards: IDirectChatNoteCard[] = [
@@ -891,7 +855,7 @@ export async function advanceAnyaNoteRound(
         sameChoice: Boolean(ansA && ansB && ansA.choice === ansB.choice)
       };
 
-      const aiFollowUp = await generateFollowUpWithAnthropic(
+      const aiFollowUp = await generateFollowUpWithAnyaAi(
         digestA,
         digestB,
         cityInfo,
@@ -1054,12 +1018,15 @@ export async function answerAnyaVibe(
 
 export async function anyaChatNoteStatsLines(): Promise<string[]> {
   const week = new Date(Date.now() - 7 * DAY);
-  const notes = await DirectChatNote.find(
-    { createdAt: { $gte: week } },
-    { pairKey: 1, rounds: 1, vibeAnswers: 1, romanticUnlocked: 1 }
-  ).lean();
+  const [notes, costLines] = await Promise.all([
+    DirectChatNote.find(
+      { createdAt: { $gte: week } },
+      { pairKey: 1, rounds: 1, vibeAnswers: 1, romanticUnlocked: 1 }
+    ).lean(),
+    anyaAiCostStatsLines().catch(() => [] as string[])
+  ]);
 
-  if (!notes.length) return [];
+  if (!notes.length) return costLines;
 
   let oneAnswered = 0;
   let bothRevealed = 0;
@@ -1091,6 +1058,7 @@ export async function anyaChatNoteStatsLines(): Promise<string[]> {
 
   const extraVibe = mutualVibeCount > 0 ? ` · взаимная симпатия в игре: ${mutualVibeCount}` : '';
   return [
-    `📝 Записки Ани в чатах (7 дн.): показаны ${notes.length} парам · нажал 1+: ${oneAnswered} · открыли оба ответа: ${bothRevealed} · завязался диалог (2+ сообщ.): ${dialogAfterReveal}${extraVibe}`
+    `📝 Записки Ани в чатах (7 дн.): показаны ${notes.length} парам · нажал 1+: ${oneAnswered} · открыли оба ответа: ${bothRevealed} · завязался диалог (2+ сообщ.): ${dialogAfterReveal}${extraVibe}`,
+    ...costLines
   ];
 }

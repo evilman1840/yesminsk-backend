@@ -335,8 +335,8 @@ export function setupDirectChatRoutes(app: Express) {
         const existingNote = await DirectChatNote.findOne({ pairKey, expiresAt: { $gt: now } }).lean();
         if (existingNote) {
           anyaNote = formatAnyaNoteView(existingNote, me.telegramId, firstMove);
-        } else if (messages.length === 0) {
-          // Только для чистых чатов (0 сообщений): Аня кладёт персональную записку «50 на 50»
+        } else if (messages.length === 0 && !quiet) {
+          // Только для чистых чатов (0 сообщений) при реальном открытии чата: Аня кладёт персональную записку «50 на 50»
           const createdNote = await getOrCreateAnyaChatNote(me, peer, pairKey, RETENTION_MS).catch((err) => {
             console.warn('[directChat] anya note error:', err?.message || err);
             return null;
