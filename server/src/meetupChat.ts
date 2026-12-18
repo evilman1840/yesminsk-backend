@@ -2,6 +2,7 @@ import type { Express, Response } from 'express';
 import { Types } from 'mongoose';
 import { Event, IEvent, participantPending } from './models/Event';
 import { IMeetupMessage, IMeetupMessageReaction, IMeetupMessageReply, MeetupMessage } from './models/MeetupMessage';
+import { MeetupChatRead } from './models/MeetupChatRead';
 import { User } from './models/User';
 import { AuthenticatedRequest, telegramAuthMiddleware } from './middleware/telegramAuth';
 import { rateLimit } from './middleware/security';
@@ -16,6 +17,10 @@ const MINUTE = 60_000;
 const DEFAULT_DURATION = 120;
 const RETENTION = 48 * 60 * MINUTE;
 const PAGE_SIZE = 40;
+const ACTIVE_IN_CHAT_MS = 20_000;
+const GROUP_NOTIFY_COOLDOWN_MS = 15 * MINUTE;
+const GROUP_NOTIFY_AFTER_READ_MS = 2 * MINUTE;
+const REPLY_NOTIFY_COOLDOWN_MS = 3 * MINUTE;
 const userFields = 'telegramId firstName avatarUrl photosHidden canMessage hasAgreedToRules isBanned blockedUsers gender age isEmpath';
 
 export const CHAT_REACTIONS = ['👍', '❤️', '😂', '🔥', '🙏'] as const;
@@ -160,12 +165,251 @@ async function hostInbox(ctx: ChatContext) {
   });
 }
 
+async function markGroupChatRead(eventId: Types.ObjectId, userId: number, expiresAt: Date, at: Date) {
+  await MeetupChatRead.updateOne(
+    { eventId, userId },
+    { $set: { readAt: at, expiresAt } },
+    { upsert: true }
+  ).catch(() => {});
+}
+
+async function notifyGroupChatRecipients(
+  ctx: ChatContext,
+  now: Date,
+  replyTo?: IMeetupMessageReply
+) {
+  try {
+    const eventId = ctx.event._id as Types.ObjectId;
+    const recipientIds = new Set<number>();
+    if (ctx.event.creator?.telegramId > 0) recipientIds.add(ctx.event.creator.telegramId);
+    for (const p of ctx.event.participants || []) {
+      if (p.telegramId > 0 && !participantPending(ctx.event, p)) {
+        recipientIds.add(p.telegramId);
+      }
+    }
+    const pastSenders = await MeetupMessage.distinct('senderId', {
+      eventId,
+      hostId: 0,
+      askerId: 0,
+      expiresAt: { $gt: now }
+    }).catch(() => [] as number[]);
+    for (const sid of pastSenders) {
+      if (typeof sid === 'number' && sid > 0) recipientIds.add(sid);
+    }
+    recipientIds.delete(ctx.me.telegramId);
+    if (!recipientIds.size) return;
+
+    const ids = [...recipientIds];
+    const [users, states] = await Promise.all([
+      User.find({ telegramId: { $in: ids } }, userFields).lean(),
+      MeetupChatRead.find({ eventId, userId: { $in: ids } }).lean()
+    ]);
+    const stateByUser = new Map(states.map((s) => [s.userId, s]));
+    const senderName = escapeHtml(ctx.me.firstName);
+    const title = escapeHtml(ctx.event.title);
+    const path = `?event=${ctx.event._id}&meetupChat=group`;
+
+    const notifiedIds: number[] = [];
+    for (const u of users) {
+      if (!enabled(u) || blocked(ctx.me, u) || u.canMessage === false) continue;
+      const state = stateByUser.get(u.telegramId);
+      const readAt = state?.readAt?.getTime() || 0;
+      const notifiedAt = state?.notifiedAt?.getTime() || 0;
+      if (readAt > 0 && now.getTime() - readAt < ACTIVE_IN_CHAT_MS) continue;
+
+      const isDirectReply = Boolean(replyTo && replyTo.senderId === u.telegramId);
+      const readSinceLastNotify = readAt > notifiedAt;
+      const shouldNotify = isDirectReply
+        ? now.getTime() - notifiedAt > REPLY_NOTIFY_COOLDOWN_MS || readSinceLastNotify
+        : !notifiedAt ||
+          now.getTime() - notifiedAt > GROUP_NOTIFY_COOLDOWN_MS ||
+          (readSinceLastNotify && now.getTime() - notifiedAt > GROUP_NOTIFY_AFTER_READ_MS);
+
+      if (!shouldNotify) continue;
+      notifiedIds.push(u.telegramId);
+      const text = isDirectReply
+        ? `↩️ <b>${senderName}</b> отвечает тебе в чате сходки «${title}»`
+        : `💬 <b>${senderName}</b> пишет в чате сходки «${title}»`;
+      void sendTelegramMessage(u.telegramId, text, 'Открыть чат', path);
+    }
+
+    if (notifiedIds.length) {
+      await MeetupChatRead.bulkWrite(
+        notifiedIds.map((uid) => ({
+          updateOne: {
+            filter: { eventId, userId: uid },
+            update: { $set: { notifiedAt: now, expiresAt: ctx.expiresAt } },
+            upsert: true
+          }
+        })),
+        { ordered: false }
+      ).catch(() => {});
+    }
+  } catch (err) {
+    console.warn('⚠️ Не удалось отправить уведомления чата сходки:', (err as Error)?.message || err);
+  }
+}
+
 export function setupMeetupChatRoutes(app: Express) {
   const auth = telegramAuthMiddleware as any;
   const readLimit = rateLimit({ name: 'переписка на сходках', windowMs: MINUTE, max: 60 });
   const sendLimit = rateLimit({ name: 'сообщения на сходках', windowMs: MINUTE, max: 8 });
   const reactLimit = rateLimit({ name: 'реакции в чате сходки', windowMs: MINUTE, max: 30 });
   const path = '/api/events/:id/chat';
+
+  // Сводка непрочитанных сообщений в групповых чатах сходок (для бейджей и тоста внутри приложения)
+  app.get('/api/meetup-chats/summary', auth, readLimit, async (req: AuthenticatedRequest, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const myId = req.telegramUser!.id;
+      const now = new Date();
+      const me = await User.findOne({ telegramId: myId }, 'telegramId hasAgreedToRules isBanned blockedUsers').lean();
+      if (!enabled(me)) return res.json({ totalUnread: 0, threads: {} });
+
+      // Сходки, где я организатор, подтверждённый участник или писал в чат (активные и не старше 56ч)
+      const since = new Date(now.getTime() - 56 * 60 * MINUTE);
+      const [myEvents, postedEventIds] = await Promise.all([
+        Event.find(
+          {
+            isActive: true,
+            dateTime: { $gte: since },
+            $or: [{ 'creator.telegramId': myId }, { 'participants.telegramId': myId }]
+          },
+          '_id title dateTime durationMinutes creator participants byRequest'
+        ).lean(),
+        MeetupMessage.distinct('eventId', { hostId: 0, askerId: 0, senderId: myId, expiresAt: { $gt: now } })
+      ]);
+
+      const eventMap = new Map<string, { _id: Types.ObjectId; title: string }>();
+      for (const ev of myEvents) {
+        if (meetupChatExpiresAt(ev).getTime() <= now.getTime()) continue;
+        if (canUseGroupChat(ev as unknown as IEvent, myId)) {
+          eventMap.set(String(ev._id), { _id: ev._id as Types.ObjectId, title: ev.title });
+        }
+      }
+      const missingIds = postedEventIds.filter((id) => !eventMap.has(String(id)));
+      if (missingIds.length) {
+        const extraEvents = await Event.find(
+          { _id: { $in: missingIds }, isActive: true },
+          '_id title dateTime durationMinutes creator participants byRequest'
+        ).lean();
+        for (const ev of extraEvents) {
+          if (meetupChatExpiresAt(ev).getTime() <= now.getTime()) continue;
+          if (canUseGroupChat(ev as unknown as IEvent, myId)) {
+            eventMap.set(String(ev._id), { _id: ev._id as Types.ObjectId, title: ev.title });
+          }
+        }
+      }
+
+      if (!eventMap.size) return res.json({ totalUnread: 0, threads: {} });
+
+      const eventObjectIds = [...eventMap.values()].map((e) => e._id);
+      const hiddenBy = await User.distinct('telegramId', {
+        $or: [{ blockedUsers: myId }, { isBanned: true }]
+      });
+      const hiddenIds = new Set<number>([...hiddenBy, ...(me.blockedUsers || [])]);
+
+      const [latestRows, readRows] = await Promise.all([
+        MeetupMessage.aggregate<{
+          _id: Types.ObjectId;
+          lastMessageAt: Date;
+          lastSenderId: number;
+          lastText: string;
+          lastReplyToSenderId?: number;
+        }>([
+          {
+            $match: {
+              eventId: { $in: eventObjectIds },
+              hostId: 0,
+              askerId: 0,
+              expiresAt: { $gt: now },
+              ...(hiddenIds.size ? { senderId: { $nin: [...hiddenIds] } } : {})
+            }
+          },
+          { $sort: { _id: -1 } },
+          {
+            $group: {
+              _id: '$eventId',
+              lastMessageAt: { $first: '$createdAt' },
+              lastSenderId: { $first: '$senderId' },
+              lastText: { $first: '$text' },
+              lastReplyToSenderId: { $first: '$replyTo.senderId' }
+            }
+          }
+        ]),
+        MeetupChatRead.find({ eventId: { $in: eventObjectIds }, userId: myId }).lean()
+      ]);
+
+      if (!latestRows.length) return res.json({ totalUnread: 0, threads: {} });
+
+      const readMap = new Map(readRows.map((r) => [String(r.eventId), r.readAt?.getTime() || 0]));
+      const senderIds = [...new Set(latestRows.map((r) => r.lastSenderId).filter((id) => id !== myId))];
+      const senders = senderIds.length
+        ? await User.find({ telegramId: { $in: senderIds } }, 'telegramId firstName').lean()
+        : [];
+      const senderNameMap = new Map(senders.map((u) => [u.telegramId, u.firstName]));
+
+      const threads: Record<
+        string,
+        {
+          eventId: string;
+          eventTitle: string;
+          unreadCount: number;
+          lastMessageAt: string;
+          lastMessageSenderName: string;
+          lastMessagePreview: string;
+          lastMessageMine: boolean;
+          replyToMe: boolean;
+        }
+      > = {};
+      let totalUnread = 0;
+
+      for (const row of latestRows) {
+        const key = String(row._id);
+        const ev = eventMap.get(key);
+        if (!ev) continue;
+        const readAt = readMap.get(key) || 0;
+        const lastMessageMine = row.lastSenderId === myId;
+        let unreadCount = 0;
+        let replyToMe = false;
+
+        if (!lastMessageMine && row.lastMessageAt.getTime() > readAt) {
+          const unreadMatch = {
+            eventId: row._id,
+            hostId: 0,
+            askerId: 0,
+            senderId: { $nin: [myId, ...hiddenIds] },
+            createdAt: { $gt: new Date(readAt) },
+            expiresAt: { $gt: now }
+          };
+          const [cnt, hasReply] = await Promise.all([
+            MeetupMessage.countDocuments(unreadMatch),
+            row.lastReplyToSenderId === myId
+              ? Promise.resolve(true)
+              : MeetupMessage.exists({ ...unreadMatch, 'replyTo.senderId': myId }).then(Boolean)
+          ]);
+          unreadCount = cnt;
+          replyToMe = hasReply;
+          totalUnread += unreadCount;
+        }
+
+        threads[key] = {
+          eventId: key,
+          eventTitle: ev.title,
+          unreadCount,
+          lastMessageAt: row.lastMessageAt.toISOString(),
+          lastMessageSenderName: lastMessageMine ? 'Ты' : senderNameMap.get(row.lastSenderId) || 'Участник',
+          lastMessagePreview: row.lastText.slice(0, 90),
+          lastMessageMine,
+          replyToMe
+        };
+      }
+
+      return res.json({ totalUnread, threads });
+    } catch (error) {
+      return replyError(res, error);
+    }
+  });
 
   app.get(path, auth, readLimit, async (req: AuthenticatedRequest, res: Response) => {
     res.set('Cache-Control', 'no-store');
@@ -207,6 +451,9 @@ export function setupMeetupChatRoutes(app: Express) {
         return sender ? [messageView(m, ctx.me, sender, hiddenIds)] : [];
       });
       const canSend = !chatPaused && (kind === 'group' || ctx.isHost || page.length > 0 || meetupEnd(ctx.event) > Date.now() || Boolean(before));
+      if (kind === 'group' && !before) {
+        void markGroupChatRead(ctx.event._id as Types.ObjectId, ctx.me.telegramId, ctx.expiresAt, new Date());
+      }
       return res.json({
         title, expiresAt: ctx.expiresAt, chatPaused, messages, canSend,
         peerName: peer?.firstName,
@@ -285,6 +532,12 @@ export function setupMeetupChatRoutes(app: Express) {
         if (error.code !== 11000) throw error;
         return null;
       });
+      if (kind === 'group') {
+        void markGroupChatRead(ctx.event._id as Types.ObjectId, ctx.me.telegramId, ctx.expiresAt, now);
+        if (result?.upsertedCount) {
+          void notifyGroupChatRecipients(ctx, now, replyTo);
+        }
+      }
       if (peer?.canMessage !== false && peer && result?.upsertedCount) {
         // Уведомление без текста сообщения. Если сообщения пришли подряд, достаточно первого.
         const previous = await MeetupMessage.exists({
