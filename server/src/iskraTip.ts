@@ -5,6 +5,7 @@ import type { Express, RequestHandler, Response } from 'express';
 import { User, type ActivityGoal } from './models/User';
 import { Reaction } from './models/Reaction';
 import { DirectMessage } from './models/DirectMessage';
+import { DirectChatNote } from './models/DirectChatNote';
 import { Event } from './models/Event';
 import { Wish } from './models/Wish';
 import { IskraTip, type IskraAction, type IskraPose } from './models/IskraTip';
@@ -126,16 +127,17 @@ const SYSTEM_PROMPT = `Ты - Аня (НЕ)Сводник, живой 3D-пер�
 Выбери ОДИН самый полезный совет прямо сейчас:
 Сначала всегда проверь горячее (для любой стадии):
 1. Если incomingWaves > 0 - тебя уже ждут! Позови посмотреть, кто махнул 👋 (action="open_waves", pose="wave").
-2. Если isProfileActive === false - анкета скрыта, люди на карте не видят её. Мягко напомни включить показ в профиле (action="open_profile", pose="idle").
+2. Если есть pendingAnyaNote - собеседник уже оставил свой ответ в конверте твоей записки в личном чате и ждёт твой ход! Тепло позови открыть записку и выбрать свой вариант (action="open_chat", targetId=String(pendingAnyaNote.peerId), ctaLabel="Открыть записку", pose="wink").
+3. Если isProfileActive === false - анкета скрыта, люди на карте не видят её. Мягко напомни включить показ в профиле (action="open_profile", pose="idle").
 
 Дальше выбирай совет строго под стадию пользователя (stage) и его город:
 - stage === "newcomer" (новичок: ещё никому не махал и не был на сходках):
   Помоги быстро освоиться и получить первый живой результат:
   • если !cityIgnited -> поддержи как одного из первых жителей {cityName} и предложи отметить «Хочу» (open_wishes), позвать земляков в Threads (open_share) или сыграть в «Игры» со всей Беларусью (open_games);
-  • подстрой фильтры под возраст, интересы и цель (дружба, компания или отношения) -> action="open_filters", pose="wink";
   • приди на готовую сходку из upcomingEvents (только если список не пустой! подчеркни, что туда спокойно приходят без компании) -> action="open_events", targetId=id сходки, pose="explain";
   • отметь в «Хочу», куда хочется сходить (кофе, прогулка, настолки), чтобы найти людей с тем же планом -> action="open_wishes", pose="explain";
-  • люди в твоём районе areaName (если areaUsersCount >= 3): скажи, что рядом ({areaName}) уже {areaUsersCount} чел. - можно посмотреть прямо здесь на карте, открыть любой кружочек и махнуть 👋 в анкете -> action="open_people", ctaLabel="" (пустая строка, БЕЗ кнопки перехода!), pose="wave".
+  • подстрой фильтры под возраст, интересы и цель (дружба, компания или отношения) -> action="open_filters", pose="wink";
+  • только если в городе нет подходящих сходок: люди рядом (areaName, если areaUsersCount >= 3) -> позови полистать анкеты людей рядом в ленте (action="open_people", ctaLabel="Посмотреть анкеты", pose="wave").
   (Новичка НЕ грузи длинной анкетой!)
 
 - stage === "waving_no_matches" (уже машет 👋, но пока 0-1 мэтч):
@@ -161,15 +163,14 @@ const SYSTEM_PROMPT = `Ты - Аня (НЕ)Сводник, живой 3D-пер�
   • свежая сходка под интересы/желание (upcomingEvents, можно упомянуть where) или идея собрать свою небольшую встречу -> action="open_events", targetId=id сходки (если конкретная), pose="explain";
   • если !hasActiveWish -> отметить желание в «Хочу» на ближайшие дни (можно опереться на myHighlights) -> action="open_wishes", pose="explain";
   • если hasLocalDiscounts === true -> места со скидками 10-50% для встречи со знакомыми -> action="open_places", pose="wink";
-  • если !cityIgnited -> позвать земляков в Threads, чтобы зажечь {cityName} -> action="open_share", pose="wink";
-  • люди рядом ({areaName}, если areaUsersCount >= 3): скажи, что рядом есть {areaUsersCount} чел. - можно посмотреть прямо здесь на карте, нажать на кружочек и махнуть 👋 в анкете -> action="open_people", ctaLabel="" (пустая строка, БЕЗ кнопки перехода!), pose="wave".
+  • если !cityIgnited -> позвать земляков в Threads, чтобы зажечь {cityName} -> action="open_share", pose="wink".
 
 Эталоны живого голоса Ани (ориентируйся на такую конкретику и тепло, не копируй дословно):
 - Вместо сухого «Вы с Катей махнули друг другу, у вас обоих прогулки» -> «Вы с Катей оба любите настолки и вечерние прогулки - напиши ей пару слов, вдруг соберётесь на партию на этой неделе 🤗»
 - Вместо общего «Посмотри сходки» -> «В субботу собирается сходка "Настолки и чай" - как раз под твоё желание в Хочу, и туда спокойно приходят без компании!»
 - Вместо общего «Дополни анкету» -> «Ты уже машешь людям 👋 Добавь пару ответов в короткие вопросы профиля - так людям будет за что зацепиться и ответить взаимно!»
 
-Подбери короткую простую кнопку ctaLabel (2-3 слова, без стрелок - стрелку добавит интерфейс). ИСКЛЮЧЕНИЕ: для совета про людей в районе на карте (action="open_people") ВСЕГДА оставляй ctaLabel="" (пустая строку), потому что карта уже открыта перед человеком!
+Подбери короткую простую кнопку ctaLabel (2-3 слова, без стрелок - стрелку добавит интерфейс). Кнопка ctaLabel ОБЯЗАТЕЛЬНА для каждого совета!
 КРИТИЧЕСКИ ВАЖНО: если во входных данных передан массив allowedActions - выбирай поле action СТРОГО ТОЛЬКО из списка allowedActions (и никогда не выбирай действия из avoidActions)!`;
 
 let anthropicClient: Anthropic | null = null;
@@ -232,6 +233,11 @@ interface UserSnapshot {
   joinedEventsCount: number;
   hasActiveWish: boolean;
   incomingWaves: number;
+  pendingAnyaNote?: {
+    peerId: number;
+    peerName: string;
+    question: string;
+  } | null;
   silentMatch: MatchInsight | null;
   warmMatchToMeet: MatchInsight | null;
   upcomingEvents: {
@@ -267,6 +273,50 @@ function collectProfileItems(u: any): string[] {
   return items;
 }
 
+async function findPendingAnyaNote(
+  myId: number,
+  now: Date,
+  blocked: Set<number>,
+  afterDate?: Date
+): Promise<{ peerId: number; peerName: string; question: string; answeredAt: Date } | null> {
+  const notes = await DirectChatNote.find({
+    $or: [{ userA: myId }, { userB: myId }],
+    expiresAt: { $gt: now }
+  })
+    .sort({ lastActionAt: -1, createdAt: -1 })
+    .limit(12)
+    .select('userA userB activeRound rounds lastActionAt')
+    .lean();
+
+  for (const note of notes) {
+    const idx = Math.min(Math.max(0, note.activeRound || 0), (note.rounds?.length || 1) - 1);
+    const round = note.rounds?.[idx];
+    const answers = Array.isArray(round?.answers) ? round.answers : [];
+    if (answers.length !== 1) continue;
+    const onlyAns = answers[0];
+    if (!onlyAns || Number(onlyAns.userId) === myId) continue;
+    const ansAt = onlyAns.answeredAt ? new Date(onlyAns.answeredAt) : new Date(0);
+    if (afterDate && ansAt <= afterDate) continue;
+
+    const peerId = Number(note.userA) === myId ? Number(note.userB) : Number(note.userA);
+    if (!peerId || blocked.has(peerId)) continue;
+
+    const peer = await User.findOne(
+      { telegramId: peerId, isBanned: { $ne: true }, blockedUsers: { $ne: myId } },
+      { firstName: 1 }
+    ).lean();
+    if (!peer) continue;
+
+    return {
+      peerId,
+      peerName: sanitizeText(peer.firstName || 'Собеседник').slice(0, 26),
+      question: sanitizeText(round.question || '').slice(0, 110),
+      answeredAt: ansAt
+    };
+  }
+  return null;
+}
+
 async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Promise<UserSnapshot | null> {
   const me = await User.findOne({ telegramId: myId }).lean();
   if (!me) return null;
@@ -287,7 +337,8 @@ async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Prom
     nearbyCityCount,
     upcomingRawAll,
     joinedEventsCount,
-    myActiveWishDoc
+    myActiveWishDoc,
+    pendingNoteRaw
   ] = await Promise.all([
     Reaction.find({ fromTelegramId: myId })
       .select('toTelegramId type')
@@ -329,7 +380,8 @@ async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Prom
     })
       .sort({ createdAt: -1 })
       .select('kind sport timeWindow')
-      .lean()
+      .lean(),
+    findPendingAnyaNote(myId, now, blocked)
   ]);
   const upcomingRaw = upcomingRawAll.filter((ev: any) =>
     isEventInUserReach(me, ev.location?.coordinates, ev.category, cityStatus.radiusKm)
@@ -574,6 +626,15 @@ async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Prom
     joinedEventsCount,
     hasActiveWish: Boolean(myActiveWishDoc),
     incomingWaves: incomingIds.length,
+    ...(pendingNoteRaw
+      ? {
+          pendingAnyaNote: {
+            peerId: pendingNoteRaw.peerId,
+            peerName: pendingNoteRaw.peerName,
+            question: pendingNoteRaw.question
+          }
+        }
+      : { pendingAnyaNote: null }),
     silentMatch,
     warmMatchToMeet,
     upcomingEvents: candidateEvents
@@ -595,6 +656,15 @@ function buildFallbackTip(
       text: `Тебе махнули 👋 (ждёт ${snap.incomingWaves} чел.)! Посмотри, кто это - если человек откликается, махни в ответ, и откроется чат`,
       ctaLabel: 'Кто мне махнул',
       action: 'open_waves'
+    });
+  }
+  if (snap.pendingAnyaNote) {
+    candidates.push({
+      pose: 'wink',
+      text: `У вас с ${snap.pendingAnyaNote.peerName} в чате ждёт моя записка - ответ уже в конверте! Загляни выбрать свой вариант, и я открою оба 🤗`,
+      ctaLabel: 'Открыть записку',
+      action: 'open_chat',
+      targetId: String(snap.pendingAnyaNote.peerId)
     });
   }
   if (!snap.isProfileActive) {
@@ -737,15 +807,12 @@ function buildFallbackTip(
     });
   }
 
-  // Люди рядом на карте (без кнопки перехода - человек уже смотрит на карту!)
-  if (snap.areaName && snap.areaUsersCount >= 3) {
+  // Люди рядом - только новичку как запасной вариант, и обязательно с кнопкой в ленту анкет
+  if (snap.stage === 'newcomer' && snap.areaName && snap.areaUsersCount >= 3) {
     candidates.push({
       pose: 'wave',
-      text:
-        snap.stage === 'newcomer'
-          ? `В твоём районе (${snap.areaName}) сейчас ${snap.areaUsersCount} чел. Можешь посмотреть прямо здесь на карте, зайти в анкету и махнуть 👋!`
-          : `В твоём районе (${snap.areaName}) сейчас ${snap.areaUsersCount} чел. - посмотри прямо здесь на карте, нажми на кружочек и махни 👋 в анкете!`,
-      ctaLabel: '',
+      text: `В твоём районе (${snap.areaName}) сейчас ${snap.areaUsersCount} чел. Загляни полистать анкеты рядом - если кто-то откликнется, махни 👋!`,
+      ctaLabel: 'Посмотреть анкеты',
       action: 'open_people'
     });
   }
@@ -809,6 +876,12 @@ async function isCachedTipStale(myId: number, cached: any, now: Date): Promise<b
     }
   }
 
+  // 1.5) Если собеседник ответил в записке Ани после генерации совета и ждёт наш ход - срочно обновляем совет!
+  const freshNote = await findPendingAnyaNote(myId, now, new Set<number>(), genAt).catch(() => null);
+  if (freshNote && !(cached.action === 'open_chat' && String(cached.targetId || '') === String(freshNote.peerId))) {
+    return true;
+  }
+
   // 2) Если советовали конкретную сходку, а она уже прошла, скрыта или человек уже записался - обновляем
   if (cached.action === 'open_events' && cached.targetId && /^[\da-f]{24}$/i.test(cached.targetId)) {
     const ev: any = await Event.findById(cached.targetId)
@@ -823,7 +896,7 @@ async function isCachedTipStale(myId: number, cached: any, now: Date): Promise<b
     if (alreadyIn) return true;
   }
 
-  // 3) Если советовали написать собеседнику, а они уже списались после генерации совета - обновляем
+  // 3) Если советовали написать собеседнику, а они уже списались или оба ответили в записке после генерации совета - обновляем
   if (cached.action === 'open_chat' && cached.targetId) {
     const peerId = Number(cached.targetId);
     if (peerId > 0) {
@@ -834,6 +907,12 @@ async function isCachedTipStale(myId: number, cached: any, now: Date): Promise<b
         ]
       });
       if (talked) return true;
+      const pairKey = `${Math.min(myId, peerId)}:${Math.max(myId, peerId)}`;
+      const answeredNote = await DirectChatNote.exists({
+        pairKey,
+        'rounds.answers': { $elemMatch: { userId: myId, answeredAt: { $gt: genAt } } }
+      });
+      if (answeredNote) return true;
     }
   }
 
@@ -846,7 +925,11 @@ async function generateWithSonnet(
   avoidPreviousText?: string
 ): Promise<Omit<IskraTipPayload, 'source' | 'canRefresh'> | null> {
   if (!process.env.ANTHROPIC_API_KEY) return null;
-  const effectiveAvoid = avoidActions;
+  // Общий совет open_people («посмотреть людей») показываем только новичку, если в городе нет сходок
+  const effectiveAvoid: IskraAction[] =
+    snap.stage !== 'newcomer' || snap.upcomingEvents.length > 0
+      ? [...new Set<IskraAction>([...avoidActions, 'open_people'])]
+      : avoidActions;
   const allowedActions = ALL_ISKRA_ACTIONS.filter((a) => !effectiveAvoid.includes(a));
   const userContent = JSON.stringify({
     ...(allowedActions.length < ALL_ISKRA_ACTIONS.length ? { allowedActions } : {}),
@@ -879,7 +962,7 @@ async function generateWithSonnet(
         return {
           pose: parsed.pose,
           text: sanitizeText(parsed.text).slice(0, 200),
-          ctaLabel: parsed.action === 'open_people' ? '' : cleanedCta || 'Открыть',
+          ctaLabel: cleanedCta || (parsed.action === 'open_people' ? 'Посмотреть анкеты' : 'Открыть'),
           action: parsed.action,
           ...(parsed.targetId ? { targetId: parsed.targetId.slice(0, 64) } : {})
         };
@@ -922,7 +1005,7 @@ export function registerIskraRoutes(
         cached &&
         cached.source === 'sonnet' &&
         !/искр/i.test(cached.text || '') &&
-        !(cached.action === 'open_people' && cached.ctaLabel) &&
+        !(cached.action === 'open_people' && !cached.ctaLabel) &&
         new Date(cached.expiresAt) > now &&
         (!wantRefresh || !canRefresh)
       ) {

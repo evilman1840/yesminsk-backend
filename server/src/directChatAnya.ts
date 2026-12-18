@@ -757,7 +757,8 @@ async function maybeNotifyPeerInBot(
   me: IUser,
   peer: IUser,
   textHtml: string,
-  now: Date
+  now: Date,
+  buttonText = 'Открыть чат'
 ) {
   if (peer.canMessage === false) return;
 
@@ -784,7 +785,7 @@ async function maybeNotifyPeerInBot(
   void sendTelegramMessage(
     peer.telegramId,
     textHtml,
-    'Открыть чат',
+    buttonText,
     `?user=${me.telegramId}&chat=1`
   );
 }
@@ -840,11 +841,13 @@ export async function answerAnyaNoteRound(
   );
 
   const safeName = escapeHtml(me.firstName);
+  const safeQuestion = escapeHtml(round.question);
   const botText = nowRevealed
-    ? `✨ <b>${safeName}</b> и ты открыли оба ответа в записке от Ани - загляни посмотреть!`
-    : `📝 <b>${safeName}</b> ждёт твой ответ в записке от Ани в ГУЛЯЙ!`;
+    ? `✨ Ответы в записке Ани для вас с <b>${safeName}</b> открылись!\n«${safeQuestion}»\n\nЗагляни посмотреть, совпали ли ваши варианты 🙂`
+    : `📝 У вас с <b>${safeName}</b> новая записка от Ани:\n«${safeQuestion}»\n\nОтвет уже в конверте - выбери свой вариант в одно нажатие, чтобы открыть оба!`;
+  const buttonText = nowRevealed ? '✨ Открыть ответы' : '✨ Выбрать свой вариант';
 
-  void maybeNotifyPeerInBot(note.toObject(), me, peer, botText, now);
+  void maybeNotifyPeerInBot(note.toObject(), me, peer, botText, now, buttonText);
   return note.toObject();
 }
 
@@ -929,12 +932,17 @@ export async function advanceAnyaNoteRound(
       );
 
       const safeName = escapeHtml(me.firstName);
+      const nextQuestion = escapeHtml(fresh.rounds[1]?.question || '');
+      const nextBotText = nextQuestion
+        ? `📝 <b>${safeName}</b> просит у Ани ещё один вопрос для вас:\n«${nextQuestion}»\n\nВыбери свой вариант в одно нажатие!`
+        : `📝 <b>${safeName}</b> просит у Ани ещё один вопрос для вас - загляни ответить!`;
       void maybeNotifyPeerInBot(
         fresh.toObject(),
         me,
         peer,
-        `📝 <b>${safeName}</b> просит у Ани ещё один вопрос для вас - загляни ответить!`,
-        finishNow
+        nextBotText,
+        finishNow,
+        '✨ Выбрать свой вариант'
       );
 
       return fresh.toObject();
@@ -975,12 +983,17 @@ export async function advanceAnyaNoteRound(
   );
 
   const safeName = escapeHtml(me.firstName);
+  const nextQuestion = escapeHtml(note.rounds[nextIdx]?.question || '');
+  const nextBotText = nextQuestion
+    ? `📝 <b>${safeName}</b> просит у Ани ещё один вопрос для вас:\n«${nextQuestion}»\n\nВыбери свой вариант в одно нажатие!`
+    : `📝 <b>${safeName}</b> просит у Ани ещё один вопрос для вас - загляни ответить!`;
   void maybeNotifyPeerInBot(
     note.toObject(),
     me,
     peer,
-    `📝 <b>${safeName}</b> просит у Ани ещё один вопрос для вас - загляни ответить!`,
-    now
+    nextBotText,
+    now,
+    '✨ Выбрать свой вариант'
   );
 
   return note.toObject();
