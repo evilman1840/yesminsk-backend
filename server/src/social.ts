@@ -116,7 +116,6 @@ export async function sendLike(
         const otherLabel = `<b>${escapeHtml(other.firstName)}</b>`;
         await sendWithButtons(to.telegramId, `${B.matched(otherLabel)}${coin ? `\n\n${coin}` : ''}\n\n${bridge || B.bridgeAny}`, [
           [{ text: '💬 Открыть чат', path: helloPath(other.telegramId) }],
-          [{ text: B.togetherBtn, path: `?user=${other.telegramId}&together=1` }],
           [{ text: B.profileBtn, path: `?user=${other.telegramId}` }],
           // Партия как повод начать разговор (пока игры открыты не всем — только тем, у кого есть раздел)
           ...(canStart(to.telegramId) ? [[{ text: D.duelBtn, path: `?user=${other.telegramId}&duel=1` }]] : [])
