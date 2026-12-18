@@ -113,16 +113,21 @@ export async function buildDigest(user: IUser, freq: DigestFrequency, now = Date
   const lines: string[] = [digestTitle(freq, inCity), ''];
 
   if (shownEvents.length) {
-    lines.push('<b>Сходки</b>');
-    shownEvents.forEach((ev: any) => {
+    lines.push('<b>Сходки</b>', '');
+    shownEvents.forEach((ev: any, idx: number) => {
       const joined = ev.participants.some((p: any) => p.telegramId === user.telegramId);
       const official = isAdmin(ev.creator?.telegramId) ? '⭐ ' : '';
+      const emoji = CATEGORY_EMOJI[ev.category] || '📍';
       lines.push(
-        `• ${official}<b>${escapeHtml(when(ev.dateTime))}</b> ${CATEGORY_EMOJI[ev.category] || '📍'} ${escapeHtml(ev.title)} · ${escapeHtml(ev.locationName)} · ${priceShort(ev)}` +
+        `${official}${emoji} <b>${escapeHtml(ev.title)}</b>\n` +
+          `${escapeHtml(when(ev.dateTime))} · ${escapeHtml(ev.locationName)} · ${priceShort(ev)}` +
           (joined ? ' · ✅ ты идёшь' : ` · идут ${seats(ev)}`)
       );
+      if (idx < shownEvents.length - 1) lines.push('');
     });
-    if (events.length > shownEvents.length) lines.push(`…и ещё ${events.length - shownEvents.length} в приложении`);
+    if (events.length > shownEvents.length) {
+      lines.push('', `…и ещё ${events.length - shownEvents.length} в приложении`);
+    }
   } else {
     lines.push('Сходок пока нет. Собери свою, это займёт минуту 🙂');
   }
