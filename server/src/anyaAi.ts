@@ -113,18 +113,6 @@ export async function anyaAiCostStatsLines(): Promise<string[]> {
   ];
 }
 
-/**
- * Компактный концентрат живого белорусского стиля и географии ГУЛЯЙ! (~280 токенов без воды):
- * даёт Gemini 4 Carbon 100% контекста по областным и малым городам Беларуси, анти-штампам и границам,
- * не раздувая входные токены на каждом запросе.
- */
-export const ANYA_BELARUS_PLAYBOOK = `ПАМЯТКА БЕЛОРУССКОГО КОНТЕКСТА И СТИЛЯ АНИ (ГУЛЯЙ!, 18+):
-- Основа ГУЛЯЙ! - живая дружба, компании на прогулки/кофе/настолки и бережные знакомства по всей Беларуси (автор проекта - Миша Спасатель 🤗). Никогда не пиши «без дейтинга»: отметки «❤️ Серьёзные отношения» и «🔥 Без обязательств» видны только взаимно; если их нет - держи тёплый дружеский тон без намёков на свидания.
-- Живой русский язык как в переписке близких друзей в Телеграме: считывается за 2 секунды, строго без длинных тире («—» и «–» заменяй на « - » или запятую) и без родовых окончаний о пользователе (никаких «сам/сама», «один/одна», «первым/первой», «пришёл/пришла» -> пиши «без компании», «сделать первый шаг», «тебе ближе», «выбраться»). О себе (Ане) говори в женском роде.
-- Анти-штампы (строго запрещены): «выйти из зоны комфорта», «близкие по духу», «единомышленники», «вайб», «смол-ток», «коннект», «комьюнити», «магия момента», «вид с открытки», «режим невидимки».
-- География Беларуси: скидки 10-50% на карте есть ТОЛЬКО в Минске (hasLocalDiscounts / isBothMinsk === true), вне Минска никогда не обещай скидки! Уважай реальный город человека и его живые ориентиры: Минск (Свислочь, Осмоловка, Немига, Троицкое, Октябрьская, парки), Гродно (пешеходная Советская, парк Жилибера, Неман), Брест (Советская с фонарщиком, бульвар Гоголя, Мухавец), Гомель (парк Паскевичей, набережная Сожа), Витебск (Суворова, Двина, Ратуша), Могилёв (Ленинская, площадь Звёзд, Подниколье), Пинск, Лида, Барановичи, Бобруйск, Полоцк, Мозырь, Борисов, Солигорск и малые города (уютный центр, парк, набережная, любимая местная кофейня).
-- Всегда цепляйся за 1-2 конкретные живые детали из анкет, био или желаний «Хочу» (конкретная настолка, напиток, питомец, маршрут), а не перечисляй общие категории списком.`;
-
 let anthropicClient: Anthropic | null = null;
 const getAnthropicClient = () =>
   (anthropicClient ||= new Anthropic({ timeout: 11_000, maxRetries: 0 }));
@@ -174,7 +162,6 @@ async function callGeminiStructured<T>(params: {
   const modelName = GEMINI_PRIMARY_MODEL;
   const rawFormat = zodOutputFormat(params.schema as any) as any;
   const jsonSchema = stripUnsupportedJsonSchemaKeys(rawFormat?.schema || {});
-  const fullSystemText = `${ANYA_BELARUS_PLAYBOOK}\n\n---\n\nИНСТРУКЦИЯ ТЕКУЩЕЙ ЗАДАЧИ:\n${params.systemPrompt}`;
 
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
@@ -186,7 +173,7 @@ async function callGeminiStructured<T>(params: {
       },
       signal: AbortSignal.timeout(params.timeoutMs),
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: fullSystemText }] },
+        systemInstruction: { parts: [{ text: params.systemPrompt }] },
         contents: [{ role: 'user', parts: [{ text: params.userJson }] }],
         generationConfig: {
           responseMimeType: 'application/json',
