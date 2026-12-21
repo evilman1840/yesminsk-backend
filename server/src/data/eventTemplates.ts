@@ -219,7 +219,7 @@ export const DEFAULT_TEMPLATES: TemplateSeed[] = [
     description: 'Собираем компанию покататься на лыжах или сноуборде. Заранее обсудим, на какой склон поедем и как доберёмся.',
     seats: 5,
     durationMinutes: 180,
-    placeTypes: [],
+    placeTypes: ['Горнолыжка'],
     paid: true
   },
   {

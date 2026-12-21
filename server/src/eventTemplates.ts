@@ -32,6 +32,8 @@ export async function seedEventTemplates() {
     await EventTemplate.updateOne({ key: 'cinema', paid: { $exists: false } }, { $set: { paid: true } });
     // Кофе: сначала кофейни, кафе — если кофеен нет (порядок типов = приоритет)
     await EventTemplate.updateOne({ key: 'coffee', placeTypes: ['Кафе', 'Кофейня'] }, { $set: { placeTypes: ['Кофейня', 'Кафе'] } });
+    // Горнолыжка: привязываем к типу места «Горнолыжка», если автор ещё не задавал типы вручную
+    await EventTemplate.updateOne({ key: 'skiing', placeTypes: [] }, { $set: { placeTypes: ['Горнолыжка'] } });
     // «Релакс»: первые название и фраза желания читались как флирт — меняем, если автор их ещё не правил
     await EventTemplate.updateOne(
       { key: 'relax', fallbackTitle: 'Расслабимся вместе' },

@@ -18,7 +18,7 @@ import { PROPOSAL_TEXTS as T, WISH_TEXTS as W, SUGGEST_TEXTS as SG } from './tex
 import { parsePlaceText, suggestPlace } from './placeSuggestions';
 import { isYandexMapsLink } from './places';
 import { parseRuTime } from './utils/parseRuTime';
-import { userAnchorLngLat } from './utils/cityScope';
+import { OUTDOOR_TRIP_RADIUS_M, userAnchorLngLat } from './utils/cityScope';
 import { isMinskUser, userCityCenter } from './utils/userLocation';
 
 /**
@@ -53,10 +53,11 @@ async function loadGroupUsers(group: IWishGroup) {
     : [];
 }
 
-// Место в пределах города группы (до 20 км), до которого всем участникам группы в сумме ближе всего
+// Место в пределах города группы (до 20 км, а для горнолыжки — до 65 км), до которого всем участникам группы в сумме ближе всего
 async function closestToGroup<T extends { location: { coordinates: number[] }; rating?: number | null }>(
   users: any[],
-  places: T[]
+  places: T[],
+  maxDistanceM = MAX_PROPOSAL_PLACE_DISTANCE_M
 ): Promise<T | null> {
   if (!places.length) return null;
   const points = users.map((u) => userAnchorLngLat(u)).filter((c): c is [number, number] => Array.isArray(c) && c.length === 2);
@@ -64,7 +65,7 @@ async function closestToGroup<T extends { location: { coordinates: number[] }; r
   const avgDistance = (pl: T) =>
     points.reduce((sum, [lng, lat]) => sum + calculateDistanceMeters(lat, lng, pl.location.coordinates[1], pl.location.coordinates[0]), 0) /
     points.length;
-  const localPlaces = places.filter((pl) => avgDistance(pl) <= MAX_PROPOSAL_PLACE_DISTANCE_M);
+  const localPlaces = places.filter((pl) => avgDistance(pl) <= maxDistanceM);
   if (!localPlaces.length) return null;
   return localPlaces.reduce((best, pl) => (avgDistance(pl) < avgDistance(best) ? pl : best));
 }
@@ -89,7 +90,8 @@ async function placeFor(group: IWishGroup): Promise<ProposalPlace | null> {
   // Типы мест по порядку — это приоритет: для кофе сначала кофейни, кафе — только если кофеен нет
   for (const type of tpl?.placeTypes || []) {
     const places = await Place.find({ category: type }).lean();
-    const p = await closestToGroup(users, places);
+    const maxDistanceM = group.kind === 'skiing' || type === 'Горнолыжка' ? OUTDOOR_TRIP_RADIUS_M : MAX_PROPOSAL_PLACE_DISTANCE_M;
+    const p = await closestToGroup(users, places, maxDistanceM);
     if (p) return { placeId: String(p._id), placeName: p.name, coords: [p.location.coordinates[1], p.location.coordinates[0]] as [number, number] };
   }
   const city = groupCityInfo(users);

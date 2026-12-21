@@ -9,7 +9,7 @@ import { User } from './models/User';
 import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
 import { sendTelegramPhoto, isCachedPhoto } from './utils/telegramFile';
 import { isAdmin, adminIds } from './news';
-import { arePointsWithinMeters, userAnchorLngLat } from './utils/cityScope';
+import { arePointsWithinMeters, OUTDOOR_TRIP_RADIUS_M, userAnchorLngLat } from './utils/cityScope';
 import { inBelarusBounds } from './data/belarusCities';
 
 /* ======================================================================
@@ -94,7 +94,7 @@ export function setupPlacesRoutes(app: Express) {
             if (saved.has(id)) return true;
             if (hidden.has(id)) return false;
             if (scopeAll) return true;
-            return arePointsWithinMeters(myAnchor, p.location?.coordinates);
+            return arePointsWithinMeters(myAnchor, p.location?.coordinates, p.category === 'Горнолыжка' ? OUTDOOR_TRIP_RADIUS_M : undefined);
           })
           .map((p) => {
             const id = p._id.toString();
