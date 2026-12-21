@@ -45,6 +45,7 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const MINSK = 3 * HOUR;
 
+export const SMART_GATHER_ENABLED = false;
 export const SMART_FREE_TRIALS = 2;
 const MATCH_DELAY = 15 * MIN;         // даём ведущему 15 минут поправить опечатку после публикации
 const MATCH_MAX_AGE = 48 * HOUR;
@@ -457,6 +458,12 @@ export async function prepareEventSmartGather(
   opts?: { fromWeeklyClone?: boolean }
 ): Promise<{ smartGather?: IEventSmartGather; suppressNearby: boolean; notifyAdminRequest?: boolean }> {
   const scope: 'city' | 'area' = body?.smartGatherScope === 'area' ? 'area' : 'city';
+  if (!SMART_GATHER_ENABLED) {
+    return {
+      smartGather: { mode: 'basic', scope },
+      suppressNearby: isCommercialHostFixed
+    };
+  }
   const requestedMode = body?.smartGatherMode === 'basic' ? 'basic' : 'smart';
 
   if (requestedMode === 'basic') {
@@ -502,6 +509,7 @@ export async function prepareEventSmartGather(
 }
 
 export async function notifySmartGatherAdminRequest(ev: IEvent, requesterId: number) {
+  if (!SMART_GATHER_ENABLED) return;
   const user = await User.findOne({ telegramId: requesterId }, { telegramId: 1, firstName: 1, username: 1 }).lean();
   const who = user
     ? userMentionHtml({ telegramId: user.telegramId, firstName: user.firstName, username: user.username })
@@ -1195,6 +1203,10 @@ export async function runSmartGatherLoop() {
   smartLoopBusy = true;
   try {
     const now = Date.now();
+    if (!SMART_GATHER_ENABLED) {
+      await deliverWishWatches(now).catch(err => console.warn('⚠️ Уведомления по «Хочу»:', err?.message));
+      return;
+    }
     const readyEvents = await Event.find({
       isActive: true,
       'smartGather.mode': 'smart',
@@ -1261,6 +1273,11 @@ export async function handleSmartGatherCallback(query: any): Promise<boolean> {
   const messageId = query.message?.message_id;
   const answer = (text = '', showAlert = false) =>
     tgCall('answerCallbackQuery', { callback_query_id: query.id, ...(text ? { text, show_alert: showAlert } : {}) });
+
+  if (!SMART_GATHER_ENABLED) {
+    await answer('Умный подбор сейчас выключен');
+    return true;
+  }
 
   if (data === 'sgm:snooze') {
     await SmartUserPref.updateOne(
@@ -1446,6 +1463,10 @@ export async function handleSmartGatherCommand(message: any): Promise<boolean> {
   const smartMatchCmd = text.match(/^\/smart(?:@\w+)?(?:\s+([\s\S]+))?$/i);
   if (smartMatchCmd) {
     if (!isAdmin(message.from?.id)) return true;
+    if (!SMART_GATHER_ENABLED) {
+      await sendTelegramMessage(message.chat.id, 'Умный подбор сейчас выключен.');
+      return true;
+    }
     const chatId = message.chat.id;
     const query = (smartMatchCmd[1] || '').trim().slice(0, 60);
     if (!query) {
@@ -1496,6 +1517,10 @@ export async function handleSmartGatherCommand(message: any): Promise<boolean> {
 
   if (!/^\/hostpush(@\w+)?(\s|$)/i.test(text)) return false;
   if (!isAdmin(message.from?.id)) return true;
+  if (!SMART_GATHER_ENABLED) {
+    await sendTelegramMessage(message.chat.id, 'Умный подбор сейчас выключен.');
+    return true;
+  }
 
   const chatId = message.chat.id;
   const { reachableAll, reachableHeld, reachablePaidCount, alreadySentCount, totalHostsInDb } = await collectOrganizerRecipients();
@@ -1533,6 +1558,20 @@ export async function handleSmartGatherCommand(message: any): Promise<boolean> {
 // ---------- Сводка для /stats ----------
 
 export async function smartGatherStatsLines(): Promise<string[]> {
+  if (!SMART_GATHER_ENABLED) {
+    const [followTotal, uniqueFollowers, followedHosts, watchDelivered, watchConfirmed] = await Promise.all([
+      HostFollow.countDocuments({}),
+      HostFollow.distinct('followerId'),
+      HostFollow.distinct('hostId'),
+      SmartMatch.countDocuments({ wishWatchId: { $exists: true }, botDeliveredAt: { $exists: true } }),
+      SmartMatch.countDocuments({ wishWatchId: { $exists: true }, botConfirmedAt: { $exists: true } })
+    ]);
+    return [
+      `🔔 <b>Подписки на авторов и «Хочу»</b>`,
+      `Подписок на авторов: ${followTotal} (подписчиков ${uniqueFollowers.length} · авторов ${followedHosts.length})`,
+      `Разовые оповещения по «Хочу»: отправлено ${watchDelivered} · подтверждено записей ${watchConfirmed}.`
+    ];
+  }
   const [
     followTotal,
     followedHosts,
@@ -1650,7 +1689,7 @@ export async function smartGatherStatsLines(): Promise<string[]> {
 // ---------- Причины подбора для ленты пользователя ----------
 
 export async function smartReasonsForViewer(viewerId: number): Promise<Map<string, string>> {
-  if (!viewerId || viewerId <= 0) return new Map();
+  if (!SMART_GATHER_ENABLED || !viewerId || viewerId <= 0) return new Map();
   const rows = await SmartMatch.find(
     { toId: Number(viewerId), status: { $ne: 'dismissed' } },
     { eventId: 1, reason: 1 }
@@ -2141,6 +2180,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
 
   // Ведущий просит включить Умный сбор на уже опубликованную бесплатную коммерческую сходку
   app.post('/api/smart-gather/:eventId/request', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    if (!SMART_GATHER_ENABLED) return res.status(410).json({ error: 'Умный подбор сейчас выключен' });
     try {
       const myId = req.telegramUser!.id;
       const eventId = String(req.params.eventId || '');
@@ -2186,6 +2226,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
 
   // Админ принудительно запускает Умный сбор для любой активной будущей сходки
   app.post('/api/smart-gather/:eventId/admin-run', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    if (!SMART_GATHER_ENABLED) return res.status(410).json({ error: 'Умный подбор сейчас выключен' });
     try {
       const myId = req.telegramUser!.id;
       if (!isAdmin(myId)) return res.status(403).json({ error: 'Только для администратора' });

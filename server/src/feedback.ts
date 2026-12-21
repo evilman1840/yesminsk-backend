@@ -8,6 +8,7 @@ import { adminIds, isAdmin } from './news';
 import { RECRUIT_TEXTS as RT } from './texts';
 import { countFollowersOfHost, isFollowingHost } from './hostFollow';
 import { resolveEventCityFromLatLng } from './data/belarusCities';
+import { SMART_GATHER_ENABLED } from './smartGather';
 
 /**
  * «Ну как вы там?» - после сходки бот спрашивает участников и организатора, как прошла встреча,
@@ -273,7 +274,7 @@ async function sendSummary(event: IEvent) {
     const followers = await countFollowersOfHost(event.creator.telegramId).catch(() => 0);
     if (followers > 0) lines.push(`🔔 Ждут твоих новых встреч: <b>${followers}</b>`);
   }
-  if (event.smartGather?.mode === 'smart' && event.smartGather.matchedCount) {
+  if (SMART_GATHER_ENABLED && event.smartGather?.mode === 'smart' && event.smartGather.matchedCount) {
     lines.push(
       `🎯 Умный сбор: подобрано <b>${event.smartGather.matchedCount}</b> · увидели <b>${event.smartGather.deliveredCount || 0}</b>`
     );
