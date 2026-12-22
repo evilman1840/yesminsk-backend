@@ -1216,7 +1216,7 @@ app.get('/api/wishes/kind/:kind/people', telegramAuthMiddleware as any, async (r
     // «Своё» желание — шаблона в базе нет, совпадает только тот же текст
     const tpl = kind === CUSTOM_WISH ? null : await EventTemplate.findOne({ key: kind }, { name: 1, emoji: 1 }).lean();
     if (!tpl && kind !== CUSTOM_WISH) return res.sendStatus(404);
-    const sport = kind === CUSTOM_WISH ? String(req.query.sport || '').slice(0, 40) : '';
+    const sport = String(req.query.sport || '').slice(0, kind === CUSTOM_WISH ? 40 : 100);
     if (kind === CUSTOM_WISH && !sport) return res.sendStatus(404);
     const sameWish = { kind, ...(sport ? { sport } : {}), status: { $in: ['active', 'matched'] }, windowEnd: { $gt: new Date() } };
     // Из счётчика «76 человек хотят на кофе на неделе» — только это окно (и место, если оно у желания есть)
@@ -1230,13 +1230,14 @@ app.get('/api/wishes/kind/:kind/people', telegramAuthMiddleware as any, async (r
       .sort({ lastActiveAt: -1 })
       .limit(150);
     const myAnchor = userAnchorLngLat(me);
-    const people = rawPeople.filter((u) => arePointsWithinMeters(myAnchor, userAnchorLngLat(u))).slice(0, 100);
-    const mine = await Wish.findOne({ ...sameWish, telegramId: myId }).lean();
+    const radius = (await cityStatusForUser(me)).radiusKm * 1000;
+    const people = rawPeople.filter((u) => arePointsWithinMeters(myAnchor, userAnchorLngLat(u), radius)).slice(0, 100);
+    const mine = await Wish.findOne({ ...sameWish, ...exact, telegramId: myId }).lean();
     const group = mine?.groupId ? await WishGroup.findById(mine.groupId, { status: 1, meetupId: 1 }).lean() : null;
     const flags = await getReactionFlags(myId, people.map((u) => u.telegramId));
     res.json({
       kind,
-      name: sport ? sport.replace(/^./, (c) => c.toUpperCase()) : tpl!.name,
+      name: kind === CUSTOM_WISH ? sport.replace(/^./, (c) => c.toUpperCase()) : tpl!.name,
       emoji: tpl?.emoji || '✍️',
       people: people.map((u) => formatPublicUser(u, me, flags.get(u.telegramId))),
       wishGroupId: group?.status === 'open' ? String(group._id) : null,
@@ -2863,7 +2864,7 @@ app.get('/api/users/seed', async (_req: Request, res: Response) => {
 
 // Проверка, что сервер жив (для «будильника», который не даёт серверу уснуть)
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, belarusCitiesVersion: 1, time: new Date().toISOString() });
+  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, belarusCitiesVersion: 1, wishWindowCountsVersion: 1, time: new Date().toISOString() });
 });
 
 // Product analytics: authenticated, allowlisted, and opt-in through the current privacy notice.

@@ -1,3 +1,4 @@
+import { wishWindowCounts } from './wishCounts';
 import { Express, Response } from 'express';
 import mongoose from 'mongoose';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
@@ -650,6 +651,7 @@ export function setupWishRoutes(app: Express) {
             new Set(summary.filter((s) => s.kind === kind).flatMap((s) => s.userIds.filter((id) => seen.has(id)))).size
           ])
         ),
+        windowCounts: wishWindowCounts(summary, seen),
         maxActive: MAX_ACTIVE,
         proposeAt: proposeAt(),
         stats: await getMeetupStats() // для подбадривания в карточках: только то, где данных достаточно
