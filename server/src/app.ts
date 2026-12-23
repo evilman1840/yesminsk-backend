@@ -109,7 +109,7 @@ import { setupGameRoutes, startGameStatsLoop } from './games';
 import { setupGameScoreRoutes } from './gameScores';
 import { setupSeaRoutes, startSeaStatsLoop } from './sea';
 import { setupDrawRoutes } from './draw';
-import { startReminderLoop, notifyParticipants, eventSummaryHtml, eventAppPath, formatWhen, seatsTaken, companyNote, rsvpButtons } from './eventNotify';
+import { startReminderLoop, notifyParticipants, sendEventButtons, eventSummaryHtml, eventAppPath, formatWhen, seatsTaken, companyNote, rsvpButtons } from './eventNotify';
 
 dotenv.config();
 
@@ -2063,8 +2063,11 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
     }
     res.status(201).json({ ...formatEvent(newEvent, tgUser.id), donateBannerEligible });
 
-    // Организатору: по желанию свой чат для участников и приветствие через «Написать участникам»
-    sendTelegramMessage(tgUser.id, EVENT_MESSAGE_TEXTS.createdTip(eventSummaryHtml(newEvent)), 'Открыть сходку', eventAppPath(newEvent));
+    // Организатору: напоминание про самостоятельный сбор (в 3,7 раза выше шанс) и кнопка на готовые шаблоны для Threads
+    sendEventButtons(tgUser.id, EVENT_MESSAGE_TEXTS.createdTip(eventSummaryHtml(newEvent)), [
+      [{ text: EVENT_MESSAGE_TEXTS.createdThreadsBtn, path: `${eventAppPath(newEvent)}&threads=1` }],
+      [{ text: EVENT_MESSAGE_TEXTS.openBtn, path: eventAppPath(newEvent) }]
+    ]);
     if (smartPrep.notifyAdminRequest) {
       notifySmartGatherAdminRequest(newEvent, tgUser.id).catch((err) => console.warn('⚠️ Запрос Умного сбора:', err?.message || err));
     }
