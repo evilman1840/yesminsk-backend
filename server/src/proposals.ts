@@ -685,15 +685,21 @@ export function setupProposalRoutes(app: Express) {
   });
 }
 
-// Один раз: у встреч, собранных из «Хочу сходить» раньше, организатором стоял автор проекта — передаём первому участнику
+// Один раз: у старых встреч из «Хочу сходить», где бот ставил автора проекта организатором без его участия, передаём первому участнику
 export async function fixAutoMeetupHosts() {
   try {
+    const KEY = 'fix-auto-meetup-hosts-2026-12-23';
+    const migrations = mongoose.connection.db?.collection('migrations');
+    if (migrations && (await migrations.findOne({ key: KEY }))) return;
+
     const groups = await WishGroup.find({ meetupId: { $exists: true } }, { meetupId: 1 }).lean();
     const admins = adminIds();
     for (const g of groups) {
       if (!g.meetupId || !mongoose.Types.ObjectId.isValid(g.meetupId)) continue;
       const ev = await Event.findById(g.meetupId);
       if (!ev || !admins.includes(Number(ev.creator.telegramId))) continue;
+      // Если админ сам записан участником этой встречи (сам идёт по «Хочу сходить»), он настоящий организатор — не трогаем
+      if (ev.participants.some((p) => Number(p.telegramId) === Number(ev.creator.telegramId))) continue;
       const first = ev.participants.find((p) => !participantPending(ev, p) && !admins.includes(p.telegramId));
       if (!first) continue;
       ev.creator = { telegramId: first.telegramId, name: first.name, username: first.username, avatarUrl: first.avatarUrl || '' } as any;
@@ -701,6 +707,7 @@ export async function fixAutoMeetupHosts() {
       sendWithButtons(first.telegramId, T.createdForHost(escapeHtml(ev.title), formatWhen(ev.dateTime), escapeHtml(ev.locationName)), [[{ text: T.openEvent, path: `?event=${ev._id}` }]]).catch(() => {});
       console.log(`✅ Хозяин встречи «${ev.title}» — ${first.name}`);
     }
+    if (migrations) await migrations.insertOne({ key: KEY, at: new Date() });
   } catch (err: any) {
     console.warn('⚠️ Хозяева встреч:', err?.message || err);
   }
