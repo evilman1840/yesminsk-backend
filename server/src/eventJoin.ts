@@ -4,8 +4,8 @@ import { Event, IEvent } from './models/Event';
 import { User } from './models/User';
 import { reserveRecentAction } from './middleware/participantLimits';
 import { audienceError } from './eventAudience';
-import { seatsTaken, companyNote, eventSummaryHtml, eventAppPath } from './eventNotify';
-import { sendTelegramMessage, escapeHtml } from './utils/telegramNotify';
+import { seatsTaken, companyNote, eventSummaryHtml, eventAppPath, sendEventButtons } from './eventNotify';
+import { escapeHtml } from './utils/telegramNotify';
 
 /**
  * Запись на сходку: проверки (для кого сходка, отказ организатора, «только эмпаты», места) и сообщение организатору.
@@ -152,16 +152,19 @@ export async function joinEvent(
 
   // Организатору — кто идёт и с кем (у внешних незабранных находок creator.telegramId = 0)
   if (changed && !isEventCreator(event, tg.id) && event.creator.telegramId > 0) {
-    const name = escapeHtml(user?.firstName || tg.first_name || '');
+    const name = escapeHtml(user?.firstName || tg.first_name || 'Участник');
     const note = companyNote(guests, withKids);
-    sendTelegramMessage(
-      event.creator.telegramId,
-      (event.byRequest || (approvalRequired && !mine?.approvedAt))
-        ? `📝 <b>${name}</b> ${mine ? 'изменил(а) заявку' : 'хочет записаться'}${note ? ` (${escapeHtml(note)})` : ''}.\n\nПодтверди запись в приложении: там же можно поменять, сколько человек, или убрать.\n\n${eventSummaryHtml(event)}`
-        : `${mine ? '✏️' : '🙌'} <b>${name}</b> ${mine ? 'теперь идёт' : 'идёт на твою сходку'}${note ? ` (${escapeHtml(note)})` : ''}!\n\n${eventSummaryHtml(event)}`,
-      'Открыть сходку',
-      eventAppPath(event)
-    );
+    const needsConfirm = Boolean(event.byRequest || (approvalRequired && !mine?.approvedAt));
+    const html = needsConfirm
+      ? `📝 <b>${name}</b> ${mine ? 'обновляет заявку' : 'хочет присоединиться к твоей сходке'}${note ? ` (${escapeHtml(note)})` : ''}.\n\nПодтверди запись в приложении, там же можно посмотреть анкету.\n\n${eventSummaryHtml(event)}`
+      : `${mine ? '✏️' : '🙌'} <b>${name}</b> ${mine ? 'теперь идёт' : 'присоединяется к твоей сходке'}${note ? ` (${escapeHtml(note)})` : ''}!\n\nМожешь поприветствовать нового участника в общем чате встречи 👋\n\n${eventSummaryHtml(event)}`;
+    const buttons = needsConfirm
+      ? [[{ text: '📝 Открыть и подтвердить', path: eventAppPath(event) }]]
+      : [
+          [{ text: '💬 Открыть чат сходки', path: `${eventAppPath(event)}&meetupChat=group` }],
+          [{ text: 'Открыть сходку', path: eventAppPath(event) }]
+        ];
+    void sendEventButtons(event.creator.telegramId, html, buttons);
   }
   return { ok: true, changed };
 }

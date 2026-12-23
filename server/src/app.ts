@@ -1672,6 +1672,7 @@ const formatEvent = (ev: IEvent, viewerId: number) => {
       confirmed: Boolean(p.confirmedAt), // «✅ Точно приду» — значок у аватарки
       approved: Boolean(p.approvedAt),
       pending: Boolean(viewerIsHost && participantPending(ev, p)),
+      ...(viewerIsHost && p.joinedAt ? { joinedAt: p.joinedAt.toISOString() } : {}),
       ...(buddies.ids.has(p.telegramId) ? { buddy: true } : {}),
       ...(viewerIsHost && p.noShowAt ? { noShow: true } : {})
     })),
