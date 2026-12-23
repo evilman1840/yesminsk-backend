@@ -79,28 +79,51 @@ export const PHOTO_TEXTS = {
   failed: 'Не получилось сохранить фото, попробуй ещё раз'
 };
 
-// Цена сходки: бесплатно, кассе или кафе (билет, чек на месте) или организатору (фикс или донат)
+// Цена сходки: бесплатно, заведению/кассе (по категории встречи) или организатору (фикс или донат)
 const byn = (n: number) => `${String(n).replace('.', ',')} BYN`;
-type PriceEv = { isPaid?: boolean; price?: number; payTo?: string; donation?: boolean; payFor?: string };
+type PriceEv = { category?: string; isPaid?: boolean; price?: number; payTo?: string; donation?: boolean; payFor?: string };
 export const PRICE_TEXTS = {
   free: '💚 Бесплатно',
-  venue: '🎟 Билет или чек на месте',
-  venueAmount: (n: number) => `🎟 Билет или чек на месте, ~${byn(n)}`,
+  venue: '🧾 Каждый платит сам на месте',
+  venueAmount: (n: number) => `🧾 На месте, ~${byn(n)}`,
+  venueFood: (icon: string) => `${icon} Каждый платит за себя`,
+  venueFoodAmount: (icon: string, n: number) => `${icon} Каждый за себя, ~${byn(n)}`,
+  venueTicket: '🎟 Билет каждый берёт сам',
+  venueTicketAmount: (n: number) => `🎟 Билет ~${byn(n)}`,
   host: '🙋 Платят организатору',
   hostAmount: (n: number) => `🙋 Организатору ${byn(n)}`,
   donation: '🙋 Донат организатору, сколько не жалко',
   donationAmount: (n: number) => `🙋 Донат организатору, обычно ${byn(n)}`,
   freeShort: 'бесплатно',
   venueShort: 'на месте',
+  venueFoodShort: 'каждый за себя',
+  venueTicketShort: 'билет',
   hostShort: 'организатору',
   donationShort: 'донат'
+};
+
+const venuePriceLabel = (category?: string, price?: number) => {
+  if (category === 'cafe' || category === 'cafe_bar' || category === 'bar' || category === 'restaurant') {
+    const icon = category === 'bar' ? '🍹' : category === 'restaurant' ? '🍽' : '☕️';
+    return price ? PRICE_TEXTS.venueFoodAmount(icon, price) : PRICE_TEXTS.venueFood(icon);
+  }
+  if (category === 'cinema' || category === 'museum' || category === 'exhibition' || category === 'expo_cinema') {
+    return price ? PRICE_TEXTS.venueTicketAmount(price) : PRICE_TEXTS.venueTicket;
+  }
+  return price ? PRICE_TEXTS.venueAmount(price) : PRICE_TEXTS.venue;
+};
+
+const venueShortKind = (category?: string) => {
+  if (category === 'cafe' || category === 'cafe_bar' || category === 'bar' || category === 'restaurant') return PRICE_TEXTS.venueFoodShort;
+  if (category === 'cinema' || category === 'museum' || category === 'exhibition' || category === 'expo_cinema') return PRICE_TEXTS.venueTicketShort;
+  return PRICE_TEXTS.venueShort;
 };
 
 export const priceLabel = (ev: PriceEv) => {
   if (!ev.isPaid) return PRICE_TEXTS.free;
   const base =
     ev.payTo !== 'host'
-      ? ev.price ? PRICE_TEXTS.venueAmount(ev.price) : PRICE_TEXTS.venue
+      ? venuePriceLabel(ev.category, ev.price)
       : ev.donation
         ? ev.price ? PRICE_TEXTS.donationAmount(ev.price) : PRICE_TEXTS.donation
         : ev.price ? PRICE_TEXTS.hostAmount(ev.price) : PRICE_TEXTS.host;
@@ -108,8 +131,8 @@ export const priceLabel = (ev: PriceEv) => {
 };
 export const priceShort = (ev: PriceEv) => {
   if (!ev.isPaid) return PRICE_TEXTS.freeShort;
-  const kind = ev.payTo !== 'host' ? PRICE_TEXTS.venueShort : ev.donation ? PRICE_TEXTS.donationShort : PRICE_TEXTS.hostShort;
-  return ev.price ? `${kind} ~${byn(ev.price)}` : kind;
+  const kind = ev.payTo !== 'host' ? venueShortKind(ev.category) : ev.donation ? PRICE_TEXTS.donationShort : PRICE_TEXTS.hostShort;
+  return ev.price ? `${kind}${kind === PRICE_TEXTS.venueFoodShort ? ',' : ''} ~${byn(ev.price)}` : kind;
 };
 
 // «Хочу сходить»
