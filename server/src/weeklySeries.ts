@@ -292,6 +292,7 @@ export async function handleWeeklySeriesCallback(query: any): Promise<boolean> {
       donation: ev.donation,
       payFor: ev.payFor,
       byRequest: Boolean(ev.byRequest),
+      welcome: ev.welcome,
       welcomesSolo: Boolean(ev.welcomesSolo),
       ...(smartPrep.smartGather ? { smartGather: smartPrep.smartGather } : {}),
       ...(smartPrep.suppressNearby ? { nearbyInvitedAt: new Date() } : {}),

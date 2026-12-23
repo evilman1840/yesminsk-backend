@@ -130,6 +130,7 @@ export async function joinEvent(
   }
 
   // Две одновременные записи не должны занять одно место или добавить участника дважды.
+  if (event.watchers?.some(w=>w.id===tg.id)) event.watchers = event.watchers.filter(w=>w.id!==tg.id);
   event.increment();
   try {
     await event.save();

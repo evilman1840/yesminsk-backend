@@ -74,7 +74,7 @@ export function setupAccountRoutes(app: Express) {
         Event.updateMany({ 'participants.telegramId': myId }, { $pull: { participants: { telegramId: myId } } }),
         Event.updateMany({ 'feedback.telegramId': myId }, { $pull: { feedback: { telegramId: myId } } }),
         Event.updateMany({ 'cancellations.telegramId': myId }, { $pull: { cancellations: { telegramId: myId } } }),
-        Event.updateMany({ likedBy: myId }, { $pull: { likedBy: myId } }),
+        Event.updateMany({ $or:[{likedBy:myId},{'watchers.id':myId}] }, { $pull: { likedBy: myId, watchers:{id:myId} } }),
         WishGroup.updateMany(
           {
             $or: [

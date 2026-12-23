@@ -60,7 +60,7 @@ export const eventSummaryHtml = (event: IEvent) => {
     `🕒 ${formatWhen(event.dateTime)}\n` +
     `📍 ${escapeHtml(where)}\n` +
     `${priceLabel(event)}\n` +
-    `👥 Идут: ${seatsTaken(event)}`
+    `👥 Идут: ${seatsTaken(event)}` + (event.welcome ? '\n🤝 От организатора: «'+escapeHtml(event.welcome)+'»' : '')
   );
 };
 

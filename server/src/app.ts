@@ -1,4 +1,5 @@
 import { setupDonationSupportRoutes, startDonationSupportLoop } from './donationSupport';
+import { setupMeetupHelp, startMeetupHelp, hostStats, welcome, reminderTime } from './meetupHelp';
 import { setupEventLikeRoutes } from './eventLikes';
 import { setupAnalyticsRoutes, analyticsConfigured, analyticsAvailableFor, invalidateAnalyticsUser, captureAnalytics } from './analytics';
 import { questionnaireCount } from './profile/questionnaire';
@@ -1684,6 +1685,9 @@ const formatEvent = (ev: IEvent, viewerId: number) => {
     price: ev.isPaid && ev.price ? ev.price : undefined,
     ...(ev.isPaid && ev.payTo === 'host' ? { payTo: 'host', donation: Boolean(ev.donation) || undefined, payFor: ev.payFor || undefined } : {}),
     ...(ev.weekly?.enabled ? { weekly: true, weeklyLabel: weeklyLabelOf(ev.dateTime), weeklySeriesId: ev.weekly.seriesId || String(ev._id) } : {}),
+    ...(viewerIsHost ? { hostStats:hostStats(ev) } : {}),
+    watch: ev.watchers?.find(w=>w.id===viewerId)?.kind || null,
+    ...(ev.welcome ? {welcome:ev.welcome} : {}),
     ...(ev.welcomesSolo ? { welcomesSolo: true } : {}),
     // «Помощь в наборе»: до начала меньше 48 часов, а идут меньше трёх — выше в ленте и в подсказках
     ...(needsRecruitHelp(ev) ? { recruiting: true } : {}),
@@ -2004,6 +2008,7 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
       ...(smartPrep.suppressNearby ? { nearbyInvitedAt: new Date() } : {}),
       ...(req.body?.weekly ? { weekly: { enabled: true, seriesId: incomingSeriesId } } : {}),
       byRequest: Boolean(req.body?.byRequest),
+      welcome: welcome(req.body?.welcome),
       welcomesSolo: Boolean(req.body?.welcomesSolo),
       locationName: cleanLocation,
       cityId: newEventCity.cityId,
@@ -2213,6 +2218,7 @@ app.post('/api/events/:id/message', telegramAuthMiddleware as any, async (req: A
   }
 });
 
+setupMeetupHelp(app);
 setupEventLikeRoutes(app, formatEvent, isAdmin);
 setupThreadsCuratorRoutes(app, formatEvent);
 setupHostFollowRoutes(app);
@@ -2520,6 +2526,7 @@ const handleUpdateEventLogic = async (req: AuthenticatedRequest, res: Response) 
       if (on && !event.byRequest) for (const p of event.participants) if (!p.approvedAt && !p.approvalRequired) p.approvedAt = new Date();
       event.byRequest = on;
     }
+    if (req.body?.welcome !== undefined) event.welcome = welcome(req.body.welcome);
     if (req.body?.welcomesSolo !== undefined) {
       event.welcomesSolo = Boolean(req.body.welcomesSolo);
     }
@@ -2569,6 +2576,11 @@ const handleUpdateEventLogic = async (req: AuthenticatedRequest, res: Response) 
       if (!when) return res.status(400).json({ error: 'Проверь дату и время сходки' });
       event.dateTime = when;
     }
+    if (event.isModified('dateTime') && event.watchers?.length) {
+      const next = reminderTime(+event.dateTime,Date.now());
+      event.watchers = event.watchers.filter(w=>w.kind==='seat'||next).map(w=>w.kind==='seat'?w:{id:w.id,kind:w.kind,at:new Date(next)});
+    }
+
     if (maxParticipants !== undefined) event.maxParticipants = seatsLimit(maxParticipants);
     const latLng = cleanLatLng(coordinates);
     if (latLng) {
@@ -2864,7 +2876,7 @@ app.get('/api/users/seed', async (_req: Request, res: Response) => {
 
 // Проверка, что сервер жив (для «будильника», который не даёт серверу уснуть)
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, belarusCitiesVersion: 1, wishWindowCountsVersion: 1, time: new Date().toISOString() });
+  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, belarusCitiesVersion: 1, meetupHelpVersion: 1, wishWindowCountsVersion: 1, time: new Date().toISOString() });
 });
 
 // Product analytics: authenticated, allowlisted, and opt-in through the current privacy notice.
@@ -2963,6 +2975,7 @@ app.listen(PORT, () => {
   startFeedbackLoop();
   startDonationSupportLoop();
   startWishLoop();
+  startMeetupHelp();
   ensureHostStats();
   startBuddyLoop();
   startHelloLoop();

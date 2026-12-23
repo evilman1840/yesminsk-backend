@@ -48,7 +48,7 @@ test('unlike remains possible after audience changes and uses atomic removal', a
   assert.deepEqual((await request(route, { liked: false })).body, { isLiked: false, likesCount: 1 });
   const [filter, update] = write.mock.calls[0].arguments;
   assert.equal(filter.$or, undefined);
-  assert.deepEqual(update, { $pull: { likedBy: 42 } });
+  assert.deepEqual(update, { $pull: { likedBy: 42, watchers:{id:42,kind:'remind'} } });
 });
 test('unavailable events and storage failures do not report a successful like', async t => {
   t.mock.method(User, 'findOne', () => ({ lean: async () => ({}) }));

@@ -1,3 +1,4 @@
+import { heartTaste } from './heartTaste';
 import { Express, Response } from 'express';
 import mongoose, { Schema, model, Types } from 'mongoose';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
@@ -1866,9 +1867,9 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
         captureAnalytics(myId, 'gulyai_for_you_more');
       }
 
-      const [me, myPref, matches, followedHostIds, activeWishes] = await Promise.all([
+      const [me, myPref, matches, followedHostIds, activeWishes, hearts, unavailable] = await Promise.all([
         User.findOne(
-          { telegramId: myId },
+          { telegramId: myId,isBanned:{$ne:true},hasAgreedToRules:true },
           {
             telegramId: 1,
             gender: 1,
@@ -1892,8 +1893,21 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
         SmartUserPref.findOne({ telegramId: myId }).lean(),
         SmartMatch.find({ toId: myId, status: { $ne: 'dismissed' } }).sort({ score: -1, createdAt: -1 }).limit(30).lean(),
         HostFollow.distinct('hostId', { followerId: myId }),
-        Wish.find({ telegramId: myId, ...matchableWish, windowEnd: { $gt: new Date(now) } }).limit(5)
+        Wish.find({ telegramId: myId, ...matchableWish, windowEnd: { $gt: new Date(now) } }).limit(5),
+        Event.find({likedBy:myId,category:{$ne:'support'},tags:{$ne:'empaths'},stopWordsHold:{$ne:true}})
+          .select('category customCategory templateId extras.sport extras.sportCustom creator.telegramId').sort({dateTime:-1}).limit(100).lean(),
+        User.distinct('telegramId',{$or:[{blockedUsers:myId},{isBanned:true}]})
       ]);
+      if (!me) return res.status(403).json({error:'Подборка недоступна'});
+      const excludedHosts = new Set([...unavailable,...(me?.blockedUsers || []),myId]);
+      // По чеку без указанной цены тоже не подходит тем, кто ищет бесплатные встречи.
+      const budgetMatch = (ev:IEvent) =>
+        !(ev.isPaid && !ev.donation && me.questionnaire?.budget?.[0]==='Предпочитаю бесплатные встречи')
+        && fitsBudget(me,ev.isPaid,ev.price,ev.donation);
+      const eligible = (ev:IEvent) => me && !excludedHosts.has(ev.creator.telegramId)
+        && ev.category!=='support' && !ev.tags?.includes('empaths') && !me.hiddenEvents?.includes(String(ev._id)) && !ev.participants.some(p=>p.telegramId===myId)
+        && +ev.dateTime>now && freeSeats(ev)>0 && !joinBlockReason(ev,me as any,myId)
+        && budgetMatch(ev) && isEventInUserReach(me,ev.location.coordinates,ev.category);
 
       const hidden = new Set(me?.hiddenEvents || []);
       const includedIds = new Set<string>(excludeSet);
@@ -1905,7 +1919,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
         for (const { wish, events } of wishEvents) {
           for (const event of events) {
             const id = String(event._id);
-            if (items.length >= maxItems || includedIds.has(id) || event.likedBy?.includes(myId)) continue;
+            if (!eligible(event) || items.length >= maxItems || includedIds.has(id) || event.likedBy?.includes(myId)) continue;
             includedIds.add(id);
             items.push({ event: formatEvent(event, myId), reason: wishReason, seen: true, personal: true, wishId: String(wish._id) });
           }
@@ -1924,7 +1938,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
           const idStr = String(m.eventId);
           if (hidden.has(idStr)) continue;
           const ev = evMap.get(idStr);
-          if (!ev) continue;
+          if (!ev || !eligible(ev)) continue;
           if (ev.likedBy?.includes(myId)) continue;
           if (ev.participants.some((p) => p.telegramId === myId)) continue;
           const seen = Boolean(m.seenInAppAt || m.status === 'bundled' || m.status === 'opened');
@@ -1936,14 +1950,14 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
             event: { ...formatEvent(ev, myId), smartReason: m.reason },
             reason: m.reason,
             seen,
-            personal: !m.reason.includes('Ищешь компанию на сходки')
+            personal: scheduleBonus(me,ev.dateTime)>=0 && !m.reason.includes('Ищешь компанию на сходки')
           });
         }
       }
 
       // Дополняем живыми подходящими встречами по анкете и истории свайпов/лайков
       if (me && items.length < maxItems) {
-        const blockedSet = new Set((me.blockedUsers || []).map(Number));
+        const blockedSet = excludedHosts;
         const followedSet = new Set(followedHostIds.map(Number));
         const pt = invitePoint(me);
         const horizonDays = isMore ? 30 : 21;
@@ -1951,14 +1965,19 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
         const candidates = await Event.find({
           isActive: true,
           stopWordsHold: { $ne: true },
-          dateTime: { $gt: new Date(now - 15 * MIN), $lte: new Date(now + horizonDays * DAY) },
-          'creator.telegramId': { $ne: myId },
+          dateTime: { $gt: new Date(now), $lte: new Date(now + horizonDays * DAY) },
+          category:{$ne:'support'},tags:{$ne:'empaths'},
+          'creator.telegramId': { $nin:[...excludedHosts] },
           'participants.telegramId': { $ne: myId },
           likedBy: { $ne: myId }
         })
           .sort({ dateTime: 1 })
           .limit(120);
 
+        const veteranHosts = new Set((await Event.aggregate([
+          {$match:{'creator.telegramId':{$in:candidates.map(e=>e.creator.telegramId)}}},
+          {$group:{_id:'$creator.telegramId',n:{$sum:1}}},{$match:{n:{$gt:1}}}
+        ])).map(h=>h._id));
         const scored: Array<{ ev: IEvent; reason: string; totalScore: number }> = [];
         const exploratory: Array<{ ev: IEvent; reason: string; totalScore: number }> = [];
 
@@ -1969,10 +1988,9 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
           if (hostId && blockedSet.has(hostId)) continue;
           if (freeSeats(ev) <= 0) continue;
           if (joinBlockReason(ev, me as any, myId)) continue;
-          if (!fitsBudget(me, ev.isPaid, ev.price, ev.donation)) continue;
+          if (!budgetMatch(ev)) continue;
 
-          const likedCatCount = Number(myPref?.likedCategories?.[ev.category] || 0);
-          const likedHostCount = Number(hostId ? myPref?.likedHosts?.[String(hostId)] || 0 : 0);
+          const {likedCatCount,likedHostCount,sameType}=heartTaste(hearts,ev);
           const hiddenCatCount = Number(myPref?.hiddenCategories?.[ev.category] || 0);
 
           const [evLng, evLat] = ev.location.coordinates;
@@ -1992,9 +2010,14 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
           });
 
           if (interest.matched) {
-            const totalScore = interest.score + sched * 12 + areaBonus;
+            const few = ev.participants.length<=1;
+            const boost = (few?12:0)+(!veteranHosts.has(hostId)?9:0)+(few && +ev.dateTime-now<DAY?10:0)+(freeSeats(ev)===1?6:0);
+            const totalScore = interest.score + sched * 12 + areaBonus + boost + (sameType ? 65 : 0);
             if (totalScore >= 110) {
-              scored.push({ ev, reason: interest.reason, totalScore });
+              const reason = [sameType?'❤️ В избранном есть похожая встреча':interest.reason,
+                inMyAreas?'📍 Район из твоей анкеты':isNear?'📍 Рядом с тобой':'',
+                sched===3?'🕒 В удобное для тебя время':''].filter(Boolean).join(' · ');
+              scored.push({ ev, reason, totalScore });
               continue;
             }
           }
@@ -2023,7 +2046,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
             event: { ...formatEvent(s.ev, myId), smartReason: s.reason },
             reason: s.reason,
             seen: true,
-            personal: scored.includes(s) && !s.reason.includes('Ищешь компанию на сходки')
+            personal: scheduleBonus(me,s.ev.dateTime)>=0 && scored.includes(s) && !s.reason.includes('Ищешь компанию на сходки')
           });
         }
       }

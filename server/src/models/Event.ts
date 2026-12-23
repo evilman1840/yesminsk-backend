@@ -108,6 +108,11 @@ export interface IEvent extends Document {
   external?: IEventExternal;
   smartGather?: IEventSmartGather;
   weekly?: IEventWeekly;
+  welcome?: string;
+  watchers?: {id:number; kind:'seat'|'remind'; at:Date}[];
+  seatPingAt?: Date;
+  inviteViews?: string[];
+  inviteOpens?: string[];
   likedBy?: number[];
   title: string;
   description: string;
@@ -232,6 +237,11 @@ const EventSchema = new Schema<IEvent>(
       ),
       default: undefined
     },
+    welcome: String,
+    watchers: {type:[{_id:false,id:Number,kind:String,at:Date}],default:undefined},
+    seatPingAt: Date,
+    inviteViews: {type:[String],default:undefined},
+    inviteOpens: {type:[String],default:undefined},
     likedBy: { type: [Number], default: [], index: true },
     title: { type: String, required: true, trim: true, maxlength: 100 },
     description: { type: String, required: true, trim: true, maxlength: 600 },
@@ -341,6 +351,7 @@ EventSchema.index({ location: '2dsphere' });
 EventSchema.index({ 'cancellations.telegramId': 1, 'cancellations.cancelledAt': 1 });
 EventSchema.index({ photos: 1 });
 EventSchema.index({ isActive: 1, dateTime: 1 });
+EventSchema.index({ 'watchers.at': 1 }, { sparse:true });
 
 export const Event = model<IEvent>('Event', EventSchema);
 

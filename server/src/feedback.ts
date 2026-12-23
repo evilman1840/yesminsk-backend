@@ -254,7 +254,9 @@ async function handleAttendanceCallback(query: any): Promise<boolean> {
 async function sendSummary(event: IEvent) {
   // Сводка - что думают участники; своя оценка организатора в неё не входит
   const feedback = (event.feedback || []).filter((f) => f.telegramId !== event.creator.telegramId);
-  if (!feedback.length) return;
+  const payingHost = event.isPaid && event.payTo==='host';
+  const attended = event.attendanceAnsweredAt ? event.participants.filter(p=>p.telegramId!==event.creator.telegramId && !participantPending(event,p) && !p.noShowAt).length : 0;
+  if (!feedback.length && !(payingHost && attended)) return;
 
   const countBy = (key: FeedbackOutcome) => feedback.filter((f) => outcomeOfEntry(f) === key).length;
   const cancelledCount = countBy('cancelled');
@@ -279,9 +281,13 @@ async function sendSummary(event: IEvent) {
       `🎯 Умный сбор: подобрано <b>${event.smartGather.matchedCount}</b> · увидели <b>${event.smartGather.deliveredCount || 0}</b>`
     );
   }
+  const prompt = await reserveSupportPrompt(event.creator.telegramId);
+  if (payingHost && attended && prompt) {
+    lines.push('', 'По твоим отметкам пришли: '+attended+' (без гостей и тебя). Если ГУЛЯЙ! помог собрать компанию, поддержи проект небольшой частью взносов. Это по желанию 💛');
+  }
   lines.push('', 'Спасибо, что собираешь людей! Соберёшь ещё одну? 🙌');
   await sendTelegramMessage(event.creator.telegramId, lines.join('\n'), 'Создать сходку', '?tab=events',
-    await reserveSupportPrompt(event.creator.telegramId) ? { text: 'Поддержать ГУЛЯЙ! 🍩', url: supportUrl('host_summary') } : undefined);
+    prompt ? { text: 'Поддержать ГУЛЯЙ! 🍩', url: supportUrl('host_summary') } : undefined);
 }
 
 async function flushUnconfirmedStories(now: number) {

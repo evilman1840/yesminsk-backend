@@ -39,7 +39,7 @@ export function setupEventLikeRoutes(app: Express, formatEvent: (event: IEvent, 
           { 'creator.telegramId': viewerId }, { 'participants.telegramId': viewerId },
           { $and: [...audienceFeedQuery(me), ...(me.isEmpath ? [] : [{ tags: { $ne: 'empaths' } }])] }
         ] })
-      }, req.body.liked ? { $addToSet: { likedBy: viewerId } } : { $pull: { likedBy: viewerId } }, { new: true });
+      }, req.body.liked ? { $addToSet: { likedBy: viewerId } } : { $pull: { likedBy: viewerId, watchers:{ id:viewerId,kind:'remind' } } }, { new: true });
       if (!event) return res.status(404).json({ error: 'Сходка больше недоступна' });
       res.json({ isLiked: Boolean(event.likedBy?.includes(viewerId)), likesCount: event.likedBy?.length || 0 });
     } catch {
