@@ -176,7 +176,8 @@ async function markGroupChatRead(eventId: Types.ObjectId, userId: number, expire
 async function notifyGroupChatRecipients(
   ctx: ChatContext,
   now: Date,
-  replyTo?: IMeetupMessageReply
+  replyTo?: IMeetupMessageReply,
+  messageText = ''
 ) {
   try {
     const eventId = ctx.event._id as Types.ObjectId;
@@ -227,10 +228,13 @@ async function notifyGroupChatRecipients(
 
       if (!shouldNotify) continue;
       notifiedIds.push(u.telegramId);
+      const cleanPreview = messageText.trim().replace(/\s+/g, ' ');
+      const snippet = cleanPreview.length > 120 ? `${cleanPreview.slice(0, 119).trimEnd()}…` : cleanPreview;
+      const body = snippet ? `\n«${escapeHtml(snippet)}»` : '';
       const text = isDirectReply
-        ? `↩️ <b>${senderName}</b> отвечает тебе в чате сходки «${title}»`
-        : `💬 <b>${senderName}</b> пишет в чате сходки «${title}»`;
-      void sendTelegramMessage(u.telegramId, text, 'Открыть чат', path);
+        ? `↩️ <b>${senderName}</b> отвечает тебе в чате сходки «${title}»:${body}`
+        : `💬 <b>${senderName}</b> пишет в чате сходки «${title}»:${body}`;
+      void sendTelegramMessage(u.telegramId, text, '💬 Открыть чат сходки', path);
     }
 
     if (notifiedIds.length) {
@@ -535,7 +539,7 @@ export function setupMeetupChatRoutes(app: Express) {
       if (kind === 'group') {
         void markGroupChatRead(ctx.event._id as Types.ObjectId, ctx.me.telegramId, ctx.expiresAt, now);
         if (result?.upsertedCount) {
-          void notifyGroupChatRecipients(ctx, now, replyTo);
+          void notifyGroupChatRecipients(ctx, now, replyTo, text);
         }
       }
       if (peer?.canMessage !== false && peer && result?.upsertedCount) {
