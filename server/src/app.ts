@@ -83,6 +83,7 @@ import { setupDirectChatRoutes } from './directChat';
 import { MeetupMessage } from './models/MeetupMessage';
 import { setupPlacesRoutes } from './places';
 import { seedEventTemplates, setupEventTemplateRoutes, findTemplate, buildExtras } from './eventTemplates';
+import { setupInvitationMetrics, recordInvitationCreated } from './invitationMetrics';
 import { setupMeetupMetricsRoutes } from './meetupMetrics';
 import { rankEvent, distanceTo, Viewer } from './eventRanking';
 import { buildRankContext, scoreUser, whyShown, sharedKinds, orderForFeed, sharedPeopleAnswers } from './peopleRanking';
@@ -2048,6 +2049,7 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
     }
 
     captureAnalytics(tgUser.id,'gulyai_meetup_created');
+    recordInvitationCreated(tgUser.id, req.body?.invitation, String(newEvent._id));
     // Вторая и следующие сходки — повод поблагодарить организатора и предложить донат.
     // Старым организаторам учитываем сохранённые сходки; дальше счётчик переживает удаление и передачу.
     let donateBannerEligible = false;
@@ -2886,7 +2888,7 @@ app.get('/api/users/seed', async (_req: Request, res: Response) => {
 
 // Проверка, что сервер жив (для «будильника», который не даёт серверу уснуть)
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, belarusCitiesVersion: 1, meetupHelpVersion: 1, wishWindowCountsVersion: 1, time: new Date().toISOString() });
+  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, invitationMetricsVersion: 1, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, belarusCitiesVersion: 1, meetupHelpVersion: 1, wishWindowCountsVersion: 1, time: new Date().toISOString() });
 });
 
 // Product analytics: authenticated, allowlisted, and opt-in through the current privacy notice.
@@ -2939,6 +2941,7 @@ setupPlacesRoutes(app);
 // Шаблоны сходок и воронка формы
 setupEventTemplateRoutes(app);
 setupMeetupMetricsRoutes(app);
+setupInvitationMetrics(app);
 
 // Фото сходок и анкет (хранятся в Telegram)
 setupPhotoRoutes(app);

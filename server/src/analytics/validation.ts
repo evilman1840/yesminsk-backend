@@ -1,4 +1,4 @@
-import { AnalyticsProperties, CHAT_DONATE_KINDS, CHAT_DONATE_VARIANTS, ClientAnalyticsEvent, CLIENT_EVENTS, DONATION_METHODS, DONATION_SOURCES, ELEMENTS, ISKRA_ACTIONS, ISKRA_MODES, ISKRA_SOURCES, PARTNER_IDS, PARTNER_LINK_KINDS, SCREENS, UUID, NOTICE_KINDS } from './contract';
+import { INVITATION_CARDS, AnalyticsProperties, CHAT_DONATE_KINDS, CHAT_DONATE_VARIANTS, ClientAnalyticsEvent, CLIENT_EVENTS, DONATION_METHODS, DONATION_SOURCES, ELEMENTS, ISKRA_ACTIONS, ISKRA_MODES, ISKRA_SOURCES, PARTNER_IDS, PARTNER_LINK_KINDS, SCREENS, UUID, NOTICE_KINDS } from './contract';
 import { LEGAL_VERSION } from '../legalVersion';
 export function analyticsAllowed(configured: boolean, user: { hasAgreedToRules?: boolean; legalVersion?: string; isBanned?: boolean } | null, excluded: boolean): boolean {
   return Boolean(configured && !excluded && user?.hasAgreedToRules && !user.isBanned && user.legalVersion === LEGAL_VERSION);
@@ -6,6 +6,12 @@ export function analyticsAllowed(configured: boolean, user: { hasAgreedToRules?:
 export function cleanProperties(value: unknown, event?: string): AnalyticsProperties {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const output: AnalyticsProperties = {};
+  if (event?.startsWith('gulyai_invitation_')) {
+    const card = INVITATION_CARDS.find(value => value === raw.invitation_card);
+    if (card) output.invitation_card = card;
+    if (raw.screen === 'people' || raw.screen === 'meetups') output.screen = raw.screen;
+    return output;
+  }
   if (raw.navigation_layout === 'drawer_v1') output.navigation_layout = raw.navigation_layout;
   if (typeof raw.has_badge === 'boolean') output.has_badge = raw.has_badge;
   if (SCREENS.includes(raw.screen as any)) output.screen = raw.screen as any;

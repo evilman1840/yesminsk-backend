@@ -12,6 +12,7 @@ import { PlaceTip } from './models/Place';
 import { PeopleSeen } from './models/PeopleSeen';
 import { Donation } from './models/Donation';
 import { Report } from './moderation';
+import { InvitationMetric } from './invitationMetrics';
 import { MeetupFormEvent } from './meetupMetrics';
 import { NudgeLog } from './nudges';
 import { HostFollow, HostFollowPing } from './hostFollow';
@@ -115,6 +116,7 @@ export function setupAccountRoutes(app: Express) {
         PeopleSeen.deleteMany({ $or: [{ viewerId: myId }, { userId: myId }] }),
         Donation.deleteMany({ telegramId: myId }),
         Report.deleteMany({ $or: [{ fromTelegramId: myId }, { targetType: 'user', targetId: String(myId) }] }),
+        InvitationMetric.deleteMany({ telegramId: myId }),
         MeetupFormEvent.deleteMany({ telegramId: myId }),
         NudgeLog.deleteMany({ telegramId: myId }),
         HostFollow.deleteMany({ $or: [{ followerId: myId }, { hostId: myId }] }),

@@ -9,6 +9,7 @@ import { sendTelegramMessage, escapeHtml } from './utils/telegramNotify';
 import { Invite } from './invites';
 import { CITY_IGNITE_GOAL, igniteGoalForCityId } from './utils/cityScope';
 import { isAdmin } from './news';
+import { invitationStats } from './invitationMetrics';
 import { meetupStatsLines } from './meetupMetrics';
 import { BOT_ACCESS_TEXTS, USERNAME_TEXTS } from './texts';
 import { wishStatsLines } from './wishes';
@@ -219,7 +220,9 @@ export async function buildStats(): Promise<string> {
   const invitedJoined = await User.countDocuments({ ...real, invitedBy: { $exists: true } });
   const [placesCount, tipsCount] = await Promise.all([Place.countDocuments({}), PlaceTip.countDocuments({})]);
 
-  const meetupLines = await meetupStatsLines(ago(30));
+  const [meetupLines, invitationLines] = await Promise.all([
+    meetupStatsLines(ago(30)), invitationStats(ago(30)).catch(() => ['Статистика приглашений временно недоступна'])
+  ]);
   // Скольким людям бот может писать (остальные открыли приложение по ссылке и не разрешили сообщения)
   const noUsername = await User.countDocuments({ ...real, username: { $in: [null, ''] } });
   // Напоминали завести @username — и сколько из них завели (username подхватывается при входе)
@@ -296,6 +299,8 @@ export async function buildStats(): Promise<string> {
     ...(buddyLines.length ? [``, ...buddyLines] : []),
     ``,
     ...meetupLines,
+    ``,
+    ...invitationLines,
     ``,
     ...wishLines,
     ``,

@@ -67,7 +67,9 @@ export const CLIENT_EVENTS = [
   'gulyai_invite_link_copied','gulyai_invite_telegram_clicked','gulyai_invite_hint_seen',
   'gulyai_map_locate_gps_ok','gulyai_map_locate_gps_denied','gulyai_map_locate_manual'
 ] as const;
+export const INVITATION_CARDS = ['note','own','coffee','cinema'] as const;
 export const SERVER_EVENTS = [
+  'gulyai_invitation_seen','gulyai_invitation_clicked','gulyai_invitation_form_opened','gulyai_invitation_created',
   'gulyai_donation_message_sent','gulyai_donation_stars_paid','gulyai_donation_opted_out',
   'gulyai_profile_saved','gulyai_questionnaire_saved','gulyai_questionnaire_completed',
   'gulyai_meetup_created','gulyai_meetup_signup_saved','gulyai_meetup_joined','gulyai_meetup_join_requested','gulyai_wave_sent','gulyai_connection_created',
@@ -79,6 +81,7 @@ export const SERVER_EVENTS = [
 export type ClientEventName = typeof CLIENT_EVENTS[number];
 export type ServerEventName = typeof SERVER_EVENTS[number];
 export interface AnalyticsProperties {
+  invitation_card?: typeof INVITATION_CARDS[number];
   navigation_layout?: 'drawer_v1';
   has_badge?: boolean;
   screen?: AnalyticsScreen;

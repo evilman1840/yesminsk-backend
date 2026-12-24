@@ -12,6 +12,7 @@ const { Wish, WishGroup } = require('../dist/models/Wish');
 const { PlaceTip } = require('../dist/models/Place');
 const { PeopleSeen } = require('../dist/models/PeopleSeen');
 const { Donation } = require('../dist/models/Donation');
+const { InvitationMetric } = require('../dist/invitationMetrics');
 const { MeetupFormEvent } = require('../dist/meetupMetrics');
 const { NudgeLog } = require('../dist/nudges');
 const { HostFollow, HostFollowPing } = require('../dist/hostFollow');
@@ -65,6 +66,7 @@ test('deletion erases the profile without lifting an active ban', async (t) => {
   const updateEvents = t.mock.method(Event, 'updateMany', async () => ({}));
   const updateWishGroups = t.mock.method(WishGroup, 'updateMany', async () => ({}));
   t.mock.method(moderation.Report, 'find', () => ({ lean: async () => [] }));
+  const invitationDelete = t.mock.method(InvitationMetric, 'deleteMany', async () => ({}));
   const donationDelete = t.mock.method(Donation, 'deleteMany', async () => ({}));
   const suggestionDelete = t.mock.method(PlaceSuggestion, 'deleteMany', async () => ({}));
   for (const model of [
@@ -106,6 +108,7 @@ test('deletion erases the profile without lifting an active ban', async (t) => {
   assert.equal(res.code, 204);
   assert.deepEqual(deleteAvatar.mock.calls[0].arguments, [telegramId]);
   assert.deepEqual(purgePhoto.mock.calls.map(call => call.arguments[0]), ['photo-profile-1', 'photo-event-1']);
+  assert.deepEqual(invitationDelete.mock.calls[0].arguments, [{ telegramId }]);
   assert.deepEqual(donationDelete.mock.calls[0].arguments, [{ telegramId }]);
   assert.deepEqual(suggestionDelete.mock.calls[0].arguments, [{ telegramId }]);
   assert.equal(updateEvents.mock.callCount(), 4);
