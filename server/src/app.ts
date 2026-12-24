@@ -1,5 +1,5 @@
 import { setupDonationSupportRoutes, startDonationSupportLoop } from './donationSupport';
-import { setupMeetupHelp, startMeetupHelp, hostStats, welcome, reminderTime } from './meetupHelp';
+import { setupMeetupHelp, startMeetupHelp, hostStats, welcome, reminderTime, timeRequestsSummary, myTimeRequestOf, notifyTimeRequestersOnReschedule, notifyTimeRequestersOnRepeat } from './meetupHelp';
 import { setupEventLikeRoutes } from './eventLikes';
 import { setupAnalyticsRoutes, analyticsConfigured, analyticsAvailableFor, invalidateAnalyticsUser, captureAnalytics } from './analytics';
 import { questionnaireCount } from './profile/questionnaire';
@@ -1687,7 +1687,8 @@ const formatEvent = (ev: IEvent, viewerId: number) => {
     price: ev.isPaid && ev.price ? ev.price : undefined,
     ...(ev.isPaid && ev.payTo === 'host' ? { payTo: 'host', donation: Boolean(ev.donation) || undefined, payFor: ev.payFor || undefined } : {}),
     ...(ev.weekly?.enabled ? { weekly: true, weeklyLabel: weeklyLabelOf(ev.dateTime), weeklySeriesId: ev.weekly.seriesId || String(ev._id) } : {}),
-    ...(viewerIsHost ? { hostStats:hostStats(ev) } : {}),
+    ...(viewerIsHost ? { hostStats:hostStats(ev), ...(timeRequestsSummary(ev) ? { timeRequests: timeRequestsSummary(ev) } : {}) } : {}),
+    myTimeRequest: viewerIsHost ? null : myTimeRequestOf(ev, viewerId),
     watch: ev.watchers?.find(w=>w.id===viewerId)?.kind || null,
     ...(ev.welcome ? {welcome:ev.welcome} : {}),
     ...(ev.welcomesSolo ? { welcomesSolo: true } : {}),
@@ -2085,6 +2086,7 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
     if (req.body?.buddyId && user) inviteBuddyToNewEvent(newEvent, user, Number(req.body.buddyId)).catch((err) => console.warn('⚠️ «Пойдём вместе» после сходки:', err?.message || err));
     if (req.body?.notifyWishers) notifyWishersOfMeetup(newEvent, wishGroupId, inviteIds).catch((err) => console.warn('⚠️ «Тоже хотят» после сходки:', err?.message || err));
     if (newEvent.placeId) notifyPlaceSavers(newEvent).catch((err) => console.warn('⚠️ Уведомление сохранившим место:', err?.message || err));
+    notifyTimeRequestersOnRepeat(newEvent).catch((err) => console.warn('⚠️ Уведомление по повтору сходки:', err?.message || err));
     // Модераторам — о каждой новой сходке: посмотреть и при нужде удалить
     const author = `${escapeHtml(newEvent.creator.name || 'Без имени')}${newEvent.creator.username ? ` (@${escapeHtml(newEvent.creator.username)})` : ''}`;
     for (const id of adminIds()) {
@@ -2636,6 +2638,9 @@ const handleUpdateEventLogic = async (req: AuthenticatedRequest, res: Response) 
         placeChanged ? `📍 Новое место: <b>${escapeHtml(event.locationName)}</b>` : ''
       ].filter(Boolean).join('\n');
       notifyParticipants(event, `✏️ <b>Сходка изменилась</b>\n\n${changes}\n\n${eventSummaryHtml(event)}`, tgUser.id);
+      if (timeChanged) {
+        notifyTimeRequestersOnReschedule(event).catch((err) => console.warn('⚠️ Уведомление о переносе времени:', err?.message || err));
+      }
     }
 
     res.json(formatEvent(event, tgUser.id));

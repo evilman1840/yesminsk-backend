@@ -104,12 +104,24 @@ export interface IEventWeekly {
   skippedUntil?: Date;
 }
 
+export type TimeRequestSlot = 'late' | 'later_same_day' | 'weekday_evening' | 'weekend';
+
+export interface IEventTimeRequest {
+  telegramId: number;
+  slot: TimeRequestSlot;
+  note?: string;
+  notify?: boolean;
+  notifiedAt?: Date;
+  createdAt: Date;
+}
+
 export interface IEvent extends Document {
   external?: IEventExternal;
   smartGather?: IEventSmartGather;
   weekly?: IEventWeekly;
   welcome?: string;
   watchers?: {id:number; kind:'seat'|'remind'; at:Date}[];
+  timeRequests?: IEventTimeRequest[];
   seatPingAt?: Date;
   inviteViews?: string[];
   inviteOpens?: string[];
@@ -239,6 +251,20 @@ const EventSchema = new Schema<IEvent>(
     },
     welcome: String,
     watchers: {type:[{_id:false,id:Number,kind:String,at:Date}],default:undefined},
+    timeRequests: {
+      type: [
+        {
+          _id: false,
+          telegramId: { type: Number, required: true },
+          slot: { type: String, enum: ['late', 'later_same_day', 'weekday_evening', 'weekend'], required: true },
+          note: { type: String, trim: true, maxlength: 120, default: '' },
+          notify: { type: Boolean, default: true },
+          notifiedAt: { type: Date },
+          createdAt: { type: Date, default: Date.now }
+        }
+      ],
+      default: undefined
+    },
     seatPingAt: Date,
     inviteViews: {type:[String],default:undefined},
     inviteOpens: {type:[String],default:undefined},

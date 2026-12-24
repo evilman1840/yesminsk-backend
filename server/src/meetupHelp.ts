@@ -2,9 +2,9 @@ import { createHash } from 'crypto';
 import { Express, Response } from 'express';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
 import { User } from './models/User';
-import { Event, IEvent, participantPending } from './models/Event';
+import { Event, IEvent, TimeRequestSlot, participantPending } from './models/Event';
 import { freeSeats, joinAccountError, joinBlockReason } from './eventJoin';
-import { eventAppPath, eventSummaryHtml } from './eventNotify';
+import { eventAppPath, eventSummaryHtml, formatWhen } from './eventNotify';
 import { sendWithButtons } from './wishes';
 import { escapeHtml } from './utils/telegramNotify';
 import { isAdmin } from './news';
@@ -40,6 +40,82 @@ async function allowed(ev: IEvent, id: number) {
   return me;
 }
 export const exposureKey = (ev:IEvent,id:number) => (id%10===0?'bundle:':'single:')+createHash('sha256').update(String(ev._id)+':'+id).digest('hex');
+export const TIME_REQUEST_SLOTS: readonly TimeRequestSlot[] = ['late', 'later_same_day', 'weekday_evening', 'weekend'] as const;
+
+export function timeRequestsSummary(ev: IEvent) {
+  const list = ev.timeRequests || [];
+  if (!list.length) return undefined;
+  const counts = new Map<TimeRequestSlot, number>();
+  for (const r of list) {
+    if (TIME_REQUEST_SLOTS.includes(r.slot)) {
+      counts.set(r.slot, (counts.get(r.slot) || 0) + 1);
+    }
+  }
+  const slots = Array.from(counts.entries())
+    .map(([slot, count]) => ({ slot, count }))
+    .sort((a, b) => b.count - a.count);
+  const notes = [...list]
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .map((r) => String(r.note || '').trim())
+    .filter(Boolean)
+    .slice(0, 5);
+  return { total: list.length, slots, notes };
+}
+
+export function myTimeRequestOf(ev: IEvent, viewerId: number) {
+  const mine = (ev.timeRequests || []).find((r) => r.telegramId === viewerId);
+  if (!mine) return null;
+  return {
+    slot: mine.slot,
+    note: mine.note || '',
+    notify: mine.notify !== false
+  };
+}
+
+async function pingTimeRequesters(sourceEvent: IEvent, targetEvent: IEvent, mode: 'rescheduled' | 'repeated') {
+  const joinedIds = new Set((targetEvent.participants || []).map((p) => p.telegramId));
+  joinedIds.add(targetEvent.creator.telegramId);
+  const candidates = (sourceEvent.timeRequests || []).filter(
+    (r) => r.notify !== false && !r.notifiedAt && !joinedIds.has(r.telegramId)
+  );
+  if (!candidates.length) return;
+  const now = new Date();
+  for (const req of candidates) {
+    // Атомарно помечаем отправку до вызова Telegram, чтобы при параллельных запросах не было дублей
+    const claimed = await Event.updateOne(
+      { _id: sourceEvent._id, timeRequests: { $elemMatch: { telegramId: req.telegramId, notifiedAt: { $exists: false } } } },
+      { $set: { 'timeRequests.$.notifiedAt': now } }
+    );
+    if (!claimed.modifiedCount) continue;
+    const me = await allowed(targetEvent, req.telegramId);
+    if (!me || me.canMessage === false) continue;
+    const title = escapeHtml(targetEvent.title);
+    const when = formatWhen(targetEvent.dateTime);
+    const text =
+      mode === 'rescheduled'
+        ? `🕒 <b>Время сходки изменилось!</b>\n\n«${title}» теперь пройдёт <b>${when}</b>.\nПосмотри, вдруг новое время тебе подходит!\n\n${eventSummaryHtml(targetEvent)}`
+        : `🔁 <b>Повтор сходки на новое время!</b>\n\n«${title}» снова собирается: <b>${when}</b>.\nТы отмечаешь, что прошлое время не подошло. Загляни, вдруг эта дата удобнее!\n\n${eventSummaryHtml(targetEvent)}`;
+    await sendWithButtons(req.telegramId, text, [[{ text: 'Посмотреть сходку', path: eventAppPath(targetEvent) }]]).catch(() => {});
+  }
+}
+
+export async function notifyTimeRequestersOnReschedule(ev: IEvent) {
+  if (!ev.timeRequests?.length) return;
+  await pingTimeRequesters(ev, ev, 'rescheduled');
+}
+
+export async function notifyTimeRequestersOnRepeat(newEvent: IEvent) {
+  const prev = await Event.findOne({
+    'creator.telegramId': newEvent.creator.telegramId,
+    _id: { $ne: newEvent._id },
+    title: newEvent.title,
+    isActive: true,
+    'timeRequests.0': { $exists: true }
+  }).sort({ dateTime: -1 });
+  if (!prev) return;
+  await pingTimeRequesters(prev, newEvent, 'repeated');
+}
+
 export function setupMeetupHelp(app: Express) {
   // Only aggregated results leave the server. Compare attendance only on events where hosts answered.
   app.get('/api/admin/meetup-invitations',telegramAuthMiddleware as any,async(req:AuthenticatedRequest,res:Response)=>{
@@ -103,6 +179,58 @@ export function setupMeetupHelp(app: Express) {
       if (!result.modifiedCount) return res.sendStatus(409);
       res.json({watch:action,at});
     } catch { res.status(500).json({error:'Не удалось сохранить выбор'}); }
+  });
+
+  // «Хочется, но время не подходит?»: участник выбирает удобный слот, организатор видит сводку
+  app.post('/api/events/:id/time-request', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const id = req.telegramUser!.id;
+      const eventId = String(req.params.id);
+      if (!/^[a-f0-9]{24}$/i.test(eventId)) return res.status(400).json({ error: 'Сходка не найдена' });
+      const { slot, note = '', notify = true } = req.body || {};
+
+      if (slot === null) {
+        const updated = await Event.findOneAndUpdate(
+          { _id: eventId, isActive: true },
+          { $pull: { timeRequests: { telegramId: id } } },
+          { new: true }
+        );
+        if (!updated) return res.status(404).json({ error: 'Сходка не найдена' });
+        return res.json({ myTimeRequest: null, timeRequestsCount: updated.timeRequests?.length || 0 });
+      }
+
+      if (typeof slot !== 'string' || !TIME_REQUEST_SLOTS.includes(slot as TimeRequestSlot)) {
+        return res.status(400).json({ error: 'Выбери один из вариантов времени' });
+      }
+
+      const ev = await Event.findOne({ _id: eventId, isActive: true, stopWordsHold: { $ne: true }, dateTime: { $gt: new Date() } });
+      if (!ev) return res.status(404).json({ error: 'Сходка уже началась или недоступна' });
+      const me = await allowed(ev, id);
+      if (!me) return res.status(403).json({ error: 'Сейчас нельзя оставить пожелание к этой сходке' });
+
+      const cleanNote = String(note || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      const wantNotify = notify !== false;
+      const entry = {
+        telegramId: id,
+        slot: slot as TimeRequestSlot,
+        note: cleanNote,
+        notify: wantNotify,
+        createdAt: new Date()
+      };
+
+      await Event.updateOne({ _id: ev._id }, { $pull: { timeRequests: { telegramId: id } } });
+      const updated = await Event.findOneAndUpdate(
+        { _id: ev._id },
+        { $push: { timeRequests: entry } },
+        { new: true }
+      );
+      return res.json({
+        myTimeRequest: { slot: entry.slot, note: entry.note, notify: entry.notify },
+        timeRequestsCount: updated?.timeRequests?.length || 1
+      });
+    } catch {
+      return res.status(500).json({ error: 'Не получилось сохранить пожелание. Попробуй ещё раз' });
+    }
   });
 }
 let running = false;

@@ -131,6 +131,7 @@ export async function joinEvent(
 
   // Две одновременные записи не должны занять одно место или добавить участника дважды.
   if (event.watchers?.some(w=>w.id===tg.id)) event.watchers = event.watchers.filter(w=>w.id!==tg.id);
+  if (event.timeRequests?.some(r=>r.telegramId===tg.id)) event.timeRequests = event.timeRequests.filter(r=>r.telegramId!==tg.id);
   event.increment();
   try {
     await event.save();
