@@ -945,6 +945,7 @@ app.post('/api/users/available', telegramAuthMiddleware as any, async (req: Auth
       { telegramId: tgUser.id },
       availableUntil ? { $set: { availableUntil, lastActiveAt: new Date() } } : { $unset: { availableUntil: 1 } }
     );
+    captureAnalytics(tgUser.id, availableUntil ? 'gulyai_want_now_enabled' : 'gulyai_want_now_disabled');
     res.json({ success: true, availableUntil });
   } catch (err) {
     res.status(500).json({ error: 'Не удалось изменить статус' });
