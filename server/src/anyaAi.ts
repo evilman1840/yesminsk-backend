@@ -16,7 +16,7 @@ export const GEMINI_PRIMARY_MODEL = process.env.ANYA_GEMINI_MODEL || 'gemini-4-c
 export const CLAUDE_SONNET_MODEL = process.env.ISKRA_MODEL || 'claude-sonnet-5-5';
 export const CLAUDE_HAIKU_MODEL = 'claude-haiku-5-5';
 
-export type AnyaAiFeature = 'map_tip' | 'chat_opening' | 'chat_followup' | 'threads_post';
+export type AnyaAiFeature = 'map_tip' | 'chat_opening' | 'chat_followup' | 'threads_post' | 'anya_plaster' | 'anya_plaster_ask' | 'anya_plaster_synergy';
 
 interface IAnyaAiDailyStat {
   day: string; // YYYY-MM-DD (UTC)

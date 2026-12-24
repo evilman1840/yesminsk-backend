@@ -54,6 +54,7 @@ import { setupPollRoutes } from './polls';
 import { setupMeetupSurveyRoutes } from './meetupSurvey';
 import { setupSerialRoutes } from './serial';
 import { registerIskraRoutes } from './iskraTip';
+import { anyaPlasterOpenFor, formatOwnAnyaPlaster, formatPublicAnyaPlaster, setupAnyaPlasterRoutes } from './anyaPlaster';
 import { banGuard, setupModerationRoutes, reportStopWords, BANNED_ERROR, notifyAdmins, notifyLiveStatusReview, pastAccountLine } from './moderation';
 import { liveStatusReviewReason } from './liveStatusModeration';
 import { pastAccount } from './deletedAccounts';
@@ -444,6 +445,16 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
     userObj.analyticsAvailable = analyticsAvailableFor(user.telegramId);
     userObj.isAdmin = isAdmin(user.telegramId); // модератор: может удалять любые сходки
     userObj.gamesOpen = process.env.GAMES_OPEN === '1' || userObj.isAdmin; // вкладка «Игры» и человечки на карте
+    userObj.anyaPlasterOpen = anyaPlasterOpenFor(user.telegramId); // Пластырь от Ани, закладки и значок открытости (пока только для админа, пока ANYA_PLASTER_OPEN !== '1')
+    if (userObj.anyaPlasterOpen) {
+      userObj.anyaPlaster = formatOwnAnyaPlaster(user.anyaPlaster);
+      userObj.plasterWelcomeSeenAt = user.plasterWelcomeSeenAt || undefined;
+      userObj.boundariesAckAt = user.boundariesAckAt || undefined;
+    } else {
+      delete userObj.anyaPlaster;
+      delete userObj.plasterWelcomeSeenAt;
+      delete userObj.boundariesAckAt;
+    }
     if (!isDraft) userObj.waves = await waveQuota(user).catch(() => undefined); // дневной лимит 👋: сколько осталось
     userObj.liveStatus = activeLiveStatus(user);
     userObj.nearby = nearbySettingsOf(user); // блок «Сходки рядом» в анкете
@@ -1122,7 +1133,12 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
       }
     }
 
-    const fields = peopleFeed ? { ...FEED_USER_FIELDS, openToCasual: 1 } : FEED_USER_FIELDS;
+    const plasterVisible = anyaPlasterOpenFor(tgUser.id);
+    const fields = {
+      ...FEED_USER_FIELDS,
+      ...(peopleFeed ? { openToCasual: 1 } : {}),
+      ...(plasterVisible ? { anyaPlaster: 1 } : {})
+    };
     let candidates: any[];
     if (scopeAll) {
       // Для карты «🇧🇾 Вся Беларусь» обязательно берём жителей всех регионов + активных минчан, чтобы ни одно село не потерялось
@@ -1365,7 +1381,10 @@ function formatPublicUser(u: any, currentUser: any, flags?: ReactionFlags) {
     // Для фильтра «Были недавно» — без точного времени, только «заходил за последние 3 дня»
     activeRecently: Boolean(u.lastActiveAt && Date.now() - new Date(u.lastActiveAt).getTime() < 3 * DAY),
     guideAbout: u.isGuide && !u.isTourist ? u.guideAbout || '' : undefined,
-    photos: u.photosHidden ? [] : (u.photos || []).map(photoUrl)
+    photos: u.photosHidden ? [] : (u.photos || []).map(photoUrl),
+    anyaPlaster: anyaPlasterOpenFor(currentUser?.telegramId)
+      ? formatPublicAnyaPlaster(u.anyaPlaster, Boolean(currentUser?.openToSerious && u.openToSerious))
+      : undefined
   };
 }
 
@@ -2973,6 +2992,7 @@ setupSeaRoutes(app); // «Морской бой»
 setupDrawRoutes(app); // «Нарисуй!» (сломанный телефон с рисунками)
 setupHelloRoutes(app); // «✍️ Что написать» после жребия «кто пишет первым»
 setupNearbyRoutes(app); // «Сходки рядом»: настройки из анкеты и отметка «открыл приглашение»
+setupAnyaPlasterRoutes(app, telegramAuthMiddleware as any); // Пластырь от Ани, цветные закладки, интервью на значок с крылом
 
 // Telegram-бот (/start с кнопкой открытия приложения)
 setupTelegramBot(app);

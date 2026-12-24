@@ -16,6 +16,42 @@ export const CASUAL_PACES: CasualPace[] = ['chat_first', 'coffee_first', 'direct
 
 type LiveStatus = { want: string; offer: string; expiresAt: Date };
 
+export interface IAnyaPlaster {
+  plasterPhrase: string;
+  phraseAlternates: string[];
+  vibe: {
+    title: string;
+    body: string;
+    traits: string[];
+    ticketStamp: string;
+    visible?: boolean;
+  };
+  unmasked: {
+    include: boolean;
+    title: string;
+    facet1Label: string;
+    facet1Text: string;
+    facet2Label: string;
+    facet2Text: string;
+    warmTruth: string;
+    visible?: boolean;
+  };
+  key: {
+    title: string;
+    body: string;
+    starterTip: string;
+    illustrationTheme: string;
+    visible?: boolean;
+  };
+  seriousFacet?: string;
+  casualFacet?: string;
+  source: 'auto_seed' | 'auto_live' | 'interview';
+  hiddenByOwner?: boolean;
+  interviewCompletedAt?: Date;
+  generatedAt?: Date;
+  updatedAt?: Date;
+}
+
 export interface IUser extends Document {
   telegramId: number;
   username?: string;
@@ -122,6 +158,9 @@ export interface IUser extends Document {
   // Уведомления о входящих 👋: день (по Минску), сколько написали сразу, сколько ждут вечерней сводки
   waveNotify?: { day?: string; sent?: number; pending?: number; lastQueuedAt?: Date; digestDay?: string };
   waveLimitDays?: string[]; // дни (по Минску, 'YYYY-MM-DD'), когда человек упёрся в дневной лимит 👋 — для /stats
+  anyaPlaster?: IAnyaPlaster;
+  plasterWelcomeSeenAt?: Date;
+  boundariesAckAt?: Date;
   lastActiveAt: Date;
 }
 
@@ -258,6 +297,49 @@ const UserSchema = new Schema<IUser>(
       lastQueuedAt: { type: Date },
       digestDay: { type: String }
     },
+    anyaPlaster: {
+      type: new Schema(
+        {
+          plasterPhrase: { type: String, default: '' },
+          phraseAlternates: { type: [String], default: [] },
+          vibe: {
+            title: { type: String, default: '' },
+            body: { type: String, default: '' },
+            traits: { type: [String], default: [] },
+            ticketStamp: { type: String, default: '' },
+            visible: { type: Boolean, default: true }
+          },
+          unmasked: {
+            include: { type: Boolean, default: false },
+            title: { type: String, default: '' },
+            facet1Label: { type: String, default: '' },
+            facet1Text: { type: String, default: '' },
+            facet2Label: { type: String, default: '' },
+            facet2Text: { type: String, default: '' },
+            warmTruth: { type: String, default: '' },
+            visible: { type: Boolean, default: true }
+          },
+          key: {
+            title: { type: String, default: '' },
+            body: { type: String, default: '' },
+            starterTip: { type: String, default: '' },
+            illustrationTheme: { type: String, default: 'coffee_window' },
+            visible: { type: Boolean, default: true }
+          },
+          seriousFacet: { type: String, default: '' },
+          casualFacet: { type: String, default: '', select: false },
+          source: { type: String, enum: ['auto_seed', 'auto_live', 'interview'], default: 'auto_seed' },
+          hiddenByOwner: { type: Boolean, default: false },
+          interviewCompletedAt: { type: Date },
+          generatedAt: { type: Date },
+          updatedAt: { type: Date }
+        },
+        { _id: false }
+      ),
+      default: undefined
+    },
+    plasterWelcomeSeenAt: { type: Date },
+    boundariesAckAt: { type: Date },
     lastActiveAt: { type: Date, default: Date.now }
   },
   { timestamps: true }
