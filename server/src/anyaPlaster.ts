@@ -189,60 +189,65 @@ const ASK_SYSTEM_PROMPT = `Ты Аня - дружелюбная помощниц
 Не выдумывай факты. Никаких длинных тире («—» запрещён) и слова «робею» (только «стесняюсь»).`;
 
 function buildDeterministicSynergy(viewer: any, target: any): { line: string; youGive: string; theyGive: string } {
-  const targetName = target.firstName || 'человек';
+  const targetName = target.firstName || 'собеседник';
   const myActs = new Set<string>(viewer?.questionnaire?.activities || []);
   const theirActs: string[] = target?.questionnaire?.activities || [];
   const sharedActs = theirActs.filter((a) => myActs.has(a));
-  const fav = target?.questionnaire?.favouriteActivity || theirActs[0] || '';
-  const area = target?.areaName && target.areaName !== target.cityName ? target.areaName : target?.cityName || 'городу';
 
-  if (sharedActs.length > 0) {
-    const first = sharedActs[0].toLowerCase();
-    if (first.includes('кофе')) {
-      return {
-        line: 'Оба за кофе и живой разговор',
-        youGive: 'Тёплая компания без неловких пауз и общий интерес к хорошему кофе.',
-        theyGive: `${targetName} легко поддержит спокойную встречу и живую беседу.`
-      };
-    }
-    if (first.includes('прогул')) {
-      return {
-        line: 'С тебя маршрут, кофе по дороге',
-        youGive: 'Готовность выбраться из дома и пройтись в приятном темпе.',
-        theyGive: `${targetName} любит гулять и с радостью разделит дорогу по ${area}.`
-      };
-    }
-    if (first.includes('настол')) {
-      return {
-        line: 'С тебя азарт, настолки уже ждут',
-        youGive: 'Живая компания, с которой весело собрать партию за столом.',
-        theyGive: `${targetName} любит настолки и поможет легко влиться в игру.`
-      };
-    }
-    if (first.includes('кино') || first.includes('театр') || first.includes('выставк')) {
-      return {
-        line: 'Сходите вместе и обсудите после',
-        youGive: 'Общий вкус к культурным выходам и живое обсуждение впечатлений.',
-        theyGive: `${targetName} ценит такие выходы и не даст скучать после сеанса.`
-      };
-    }
+  const myTopics = new Set<string>(viewer?.questionnaire?.topics || []);
+  const sharedTopics = (target?.questionnaire?.topics || []).filter((t: string) => myTopics.has(t));
+
+  const myComp = new Set<string>(viewer?.questionnaire?.companySizes || []);
+  const sharedComp = (target?.questionnaire?.companySizes || []).filter((c: string) => myComp.has(c));
+
+  const sameArea =
+    viewer?.areaName &&
+    target?.areaName &&
+    viewer.areaName === target.areaName &&
+    viewer.areaName !== viewer?.cityName;
+
+  if (sameArea) {
+    return {
+      line: `Живёте рядом (${viewer.areaName}) - легко пересечься`,
+      youGive: `Вы из одного района (${viewer.areaName}), так что не придётся ехать через весь город.`,
+      theyGive: sharedActs.length
+        ? `А ещё у вас совпало: ${sharedActs.slice(0, 3).join(', ').toLowerCase()}.`
+        : `${targetName} тоже рядом и ищет живую компанию.`
+    };
   }
 
-  if (fav) {
-    const cleanFav = fav.toLowerCase();
-    if (cleanFav.includes('спорт') || cleanFav.includes('вело')) {
-      return {
-        line: 'Лёгкий повод выбраться в движение',
-        youGive: 'Живой отклик и компания, чтобы не собираться в одиночку.',
-        theyGive: `${targetName} заряжает активным ритмом и любит вылазки.`
-      };
-    }
+  if (sharedActs.length >= 2) {
+    return {
+      line: `Оба любите ${sharedActs[0].toLowerCase()} и ${sharedActs[1].toLowerCase()}`,
+      youGive: `У вас совпали занятия в анкете: ${sharedActs.slice(0, 4).join(', ').toLowerCase()}.`,
+      theyGive: 'Можно просто написать и предложить выбраться на одно из этих дел.'
+    };
+  }
+
+  if (sharedActs.length === 1) {
+    return {
+      line: `У вас общее: оба любите ${sharedActs[0].toLowerCase()}`,
+      youGive: `В анкетах у вас совпал пункт «${sharedActs[0]}».`,
+      theyGive: sharedTopics.length
+        ? `Плюс вам обоим близка тема: ${sharedTopics[0].toLowerCase()}.`
+        : 'Это уже готовый простой повод написать и предложить встретиться.'
+    };
+  }
+
+  if (sharedTopics.length > 0) {
+    return {
+      line: 'Совпали темы разговора - будет о чём поболтать',
+      youGive: `Обоим интересно поговорить про ${sharedTopics[0].toLowerCase()}.`,
+      theyGive: sharedComp.length
+        ? `И формат компании вам подходит одинаковый: ${sharedComp[0].toLowerCase()}.`
+        : 'С общих тем проще всего начать обычный живой разговор.'
+    };
   }
 
   return {
-    line: 'Повод на кофе вместо сухого «привет»',
-    youGive: 'Первый шаг без пафоса и открытость к новому знакомству.',
-    theyGive: `${targetName} ценит живое общение и с радостью поддержит тёплую идею.`
+    line: 'Оба из одного города и ищете живую компанию',
+    youGive: 'Вы оба здесь ради живого общения и новых знакомств.',
+    theyGive: `${targetName} тоже ищет компанию - загляни в закладки и предложи простой повод встретиться.`
   };
 }
 

@@ -1029,7 +1029,7 @@ function nearbyQuery(tgUser: { id: number }, currentUser: any, goal: any) {
  * Параметры те же, что в шторке фильтров: gender, ages (через запятую), maxKm, who, available, recent, goesWith, myPrefs
  */
 const AGE_BUCKETS: Record<string, [number, number]> = { '18-25': [0, 25], '26-35': [26, 35], '36-50': [36, 50], '50+': [51, 200] };
-function peopleFilters(q: any, me: any): { and: any[]; maxKm: number } {
+function peopleFilters(q: any, me: any, viewerId?: number): { and: any[]; maxKm: number } {
   const and: any[] = [];
   const str = (v: any) => (typeof v === 'string' ? v : '');
   if (['male', 'female'].includes(str(q.gender))) and.push({ gender: q.gender });
@@ -1043,7 +1043,44 @@ function peopleFilters(q: any, me: any): { and: any[]; maxKm: number } {
   if (q.recent === '1') and.push({ lastActiveAt: { $gte: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000) } });
   const goesWith = str(q.goesWith).split(',').filter((g) => (GOES_WITH as string[]).includes(g));
   if (goesWith.length) and.push({ goesWith: { $in: goesWith } });
-  // «С кем хочу общаться» из моей анкеты (возраст 18–45 раньше сохранялся сам — не считаем его выбором)
+  // Фильтр по Пластырю от Ани и его закладкам («Мой вайб», «Я без маски», «Ключ ко мне»)
+  if (anyaPlasterOpenFor(viewerId ?? me?.telegramId)) {
+    const plasterTabs = str(q.plasterTabs)
+      .split(',')
+      .filter((t) => ['vibe', 'unmasked', 'key'].includes(t));
+    if (q.plaster === '1' || plasterTabs.length > 0) {
+      and.push({
+        'anyaPlaster.plasterPhrase': { $exists: true, $ne: '' },
+        'anyaPlaster.hiddenByOwner': { $ne: true }
+      });
+      if (plasterTabs.includes('vibe')) {
+        and.push({
+          'anyaPlaster.vibe.visible': { $ne: false },
+          $or: [
+            { 'anyaPlaster.vibe.title': { $exists: true, $ne: '' } },
+            { 'anyaPlaster.vibe.body': { $exists: true, $ne: '' } }
+          ]
+        });
+      }
+      if (plasterTabs.includes('unmasked')) {
+        and.push({
+          'anyaPlaster.unmasked.include': true,
+          'anyaPlaster.unmasked.visible': { $ne: false },
+          'anyaPlaster.unmasked.title': { $exists: true, $ne: '' }
+        });
+      }
+      if (plasterTabs.includes('key')) {
+        and.push({
+          'anyaPlaster.key.visible': { $ne: false },
+          $or: [
+            { 'anyaPlaster.key.title': { $exists: true, $ne: '' } },
+            { 'anyaPlaster.key.body': { $exists: true, $ne: '' } }
+          ]
+        });
+      }
+    }
+  }
+  // «С кем хочу общаться» из моей анкеты (возраст 18-45 раньше сохранялся сам - не считаем его выбором)
   if (q.myPrefs === '1' && me) {
     if (['male', 'female'].includes(me.preferredGender)) and.push({ gender: me.preferredGender });
     const r = me.preferredAgeRange;
@@ -1089,7 +1126,7 @@ app.get('/api/users/nearby-count', telegramAuthMiddleware as any, async (req: Au
         query.telegramId = { ...query.telegramId, $nin: [...existingNin, ...liked.map((r) => r.toTelegramId)] };
       }
     }
-    const { and, maxKm } = peopleFilters(req.query, currentUser);
+    const { and, maxKm } = peopleFilters(req.query, currentUser, tgUser.id);
     if (and.length) query.$and = [...(query.$and || []), ...and];
     const myAnchor = userAnchorLngLat(currentUser);
     const cityMaxM = cityStatus.radiusKm * 1000;
@@ -1119,7 +1156,7 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
     const currentUser = await User.findOne({ telegramId: tgUser.id });
     const cityStatus = await cityStatusForUser(currentUser);
     const query = nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined);
-    const { and, maxKm } = peopleFilters(req.query, currentUser);
+    const { and, maxKm } = peopleFilters(req.query, currentUser, tgUser.id);
     if (and.length) query.$and = [...(query.$and || []), ...and];
     const offset = Math.max(0, Math.min(3000, Math.floor(Number(req.query.offset)) || 0));
     const peopleFeed = req.query.surface === 'people';
