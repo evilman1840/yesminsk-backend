@@ -963,7 +963,10 @@ export async function runAnyaWeeklyNotifyTick() {
         eventSummaryHtml(evDoc),
         `✨ <i>${escapeHtml(candidate.reason)}</i>`,
         '',
-        'Обещала позвать, если появится что-то интересное для тебя. Заглянешь?'
+        'Обещала позвать, если появится что-то интересное для тебя. Заглянешь?',
+        '',
+        'твоя помощница,',
+        'Аня (НЕ)Сводник 🤗'
       ].join('\n');
 
       await sendWithButtons(user.telegramId, text, [
@@ -1080,7 +1083,10 @@ export async function handleAnyaPlanCommand(message: any): Promise<boolean> {
       eventSummaryHtml(target.ev),
       `✨ <i>${escapeHtml(target.reason)}</i>`,
       '',
-      'Обещала позвать, если появится что-то интересное для тебя. Заглянешь?'
+      'Обещала позвать, если появится что-то интересное для тебя. Заглянешь?',
+      '',
+      'твоя помощница,',
+      'Аня (НЕ)Сводник 🤗'
     ].join('\n');
 
     await sendWithButtons(chatId, html, [
