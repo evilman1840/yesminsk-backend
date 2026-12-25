@@ -32,7 +32,7 @@ import { handleThreadsCommand, handleThreadsCallback, handleThreadsEditMessage, 
 import { handleHostFollowCallback } from './hostFollow';
 import { handleSmartGatherCallback, handleSmartGatherCommand, handleSmartGatherHostReply } from './smartGather';
 import { handleWeeklySeriesCallback } from './weeklySeries';
-import { handleAnyaPlanCallback } from './anyaWeeklyPlan';
+import { handleAnyaPlanCallback, handleAnyaPlanCommand } from './anyaWeeklyPlan';
 import { handleInviteStart } from './invites';
 import { markCanMessage } from './utils/telegramNotify';
 import { handlePlaceMessage, handlePlaceCallback } from './places';
@@ -142,6 +142,7 @@ async function handleMessage(message: any, chatId: number) {
   if (await handleDigestCommand(message)) return;
   if (await handleThreadsCommand(message)) return;
   if (await handleSmartGatherCommand(message)) return;
+  if (await handleAnyaPlanCommand(message)) return;
   if (await handleAfishaCommand(message)) return;
   if (await handleFeedbackCommand(message)) return;
   if (await handleTemplatesCommand(message)) return;

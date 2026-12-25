@@ -11,7 +11,8 @@ import { createWish, sendWithButtons, wishWindow } from './wishes';
 import { freeSeats, joinBlockReason } from './eventJoin';
 import { eventAppPath, eventSummaryHtml } from './eventNotify';
 import { isEventInUserReach } from './utils/cityScope';
-import { escapeHtml } from './utils/telegramNotify';
+import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
+import { isAdmin } from './news';
 
 const MIN_MS = 60 * 1000;
 const HOUR_MS = 60 * MIN_MS;
@@ -983,6 +984,117 @@ export async function runAnyaWeeklyNotifyTick() {
 export function startAnyaWeeklyNotifyLoop() {
   setTimeout(() => void runAnyaWeeklyNotifyTick(), 2 * MIN_MS);
   setInterval(() => void runAnyaWeeklyNotifyTick(), NOTIFY_LOOP_MS);
+}
+
+/* ---------- Админ-команда /anyatest для живой проверки уведомлений ---------- */
+
+export async function handleAnyaPlanCommand(message: any): Promise<boolean> {
+  const text = String(message?.text || '').trim();
+  if (!/^\/anyatest(?:@\w+)?$/i.test(text)) return false;
+
+  const fromId = Number(message?.from?.id);
+  const chatId = Number(message?.chat?.id);
+  if (message?.chat?.type !== 'private' || !isAdmin(fromId)) return true;
+
+  try {
+    const user = await User.findOne({ telegramId: fromId });
+    if (!user) {
+      await sendTelegramMessage(chatId, 'Анкета не найдена.');
+      return true;
+    }
+
+    const now = new Date();
+    let plan = user.anyaWeeklyPlan;
+    let scored =
+      plan && plan.when !== 'unsure'
+        ? await computeScoredMatches(user.toObject() as IUser, plan, { maxResults: 3, now })
+        : [];
+
+    // Если под текущий узкий план сходок нет — берём ближайшую активную сходку, чтобы показать образец
+    let fallbackEvent: IEvent | null = null;
+    if (!scored.length) {
+      fallbackEvent = await Event.findOne({
+        isActive: true,
+        stopWordsHold: { $ne: true },
+        moderationStatus: { $ne: 'rejected' },
+        dateTime: { $gt: new Date(now.getTime() + 30 * MIN_MS) },
+        'creator.telegramId': { $ne: fromId }
+      })
+        .sort({ dateTime: 1 })
+        .lean<IEvent>();
+
+      if (!fallbackEvent) {
+        await sendTelegramMessage(chatId, 'Сейчас в базе нет подходящей будущей сходки от другого автора для теста.');
+        return true;
+      }
+
+      // Если план не активен, временно выставляем активный план на дату тестовой сходки, чтобы в приложении загорелось «Новое»
+      const evDateKey = minskDateKey(new Date(fallbackEvent.dateTime));
+      user.anyaWeeklyPlan = {
+        when: 'dates',
+        customDates: [evDateKey],
+        mood: 'anything',
+        notifyWhenFound: true,
+        seenEventIds: [],
+        updatedAt: now,
+        nextAskAt: new Date(now.getTime() + WEEKLY_INTERVAL_MS)
+      };
+      await user.save();
+      plan = user.anyaWeeklyPlan;
+      scored = [
+        {
+          ev: fallbackEvent,
+          score: 20,
+          reason: 'Тестовое совпадение под твоё время',
+          participantsCount: (fallbackEvent.participants || []).length
+        }
+      ];
+    }
+
+    const target = scored[0];
+    const targetId = String(target.ev._id);
+
+    // Сбрасываем «просмотрено» для тестовой сходки, чтобы в приложении загорелись точка у Ани, плашка и «Новое»
+    await Promise.all([
+      AnyaPlanMatch.updateOne(
+        { telegramId: fromId, eventId: target.ev._id },
+        {
+          $set: { reason: target.reason, score: target.score },
+          $unset: { seenInAppAt: 1, dismissedAt: 1 }
+        },
+        { upsert: true }
+      ),
+      User.updateOne(
+        { telegramId: fromId },
+        { $pull: { 'anyaWeeklyPlan.seenEventIds': targetId } }
+      )
+    ]);
+
+    const name = escapeHtml(user.firstName || 'Миша');
+    const whenPhrase = escapeHtml(plan ? describeWhenForTelegram(plan) : 'на эту неделю');
+    const html = [
+      `🧪 <i>Тест /anyatest · в приложении сейчас тоже загорелось «Новое (+1)»</i>`,
+      '',
+      `🤗 <b>${name}, нашла сходку как раз под твоё время ${whenPhrase}!</b>`,
+      '',
+      eventSummaryHtml(target.ev),
+      `✨ <i>${escapeHtml(target.reason)}</i>`,
+      '',
+      'Обещала позвать, если появится что-то интересное для тебя. Заглянешь?'
+    ].join('\n');
+
+    await sendWithButtons(chatId, html, [
+      [{ text: 'Посмотреть сходку', path: `${eventAppPath(target.ev)}&ap=1` }],
+      [
+        { text: '🙈 Не моё', data: `ap:skip:${targetId}` },
+        { text: '🔕 Пауза на неделю', data: 'ap:mute' }
+      ]
+    ]);
+  } catch (err) {
+    console.warn('⚠️ /anyatest:', (err as Error)?.message || err);
+    await sendTelegramMessage(chatId, 'Не получилось собрать тест. Попробуй ещё раз.');
+  }
+  return true;
 }
 
 /* ---------- Статистика для /stats ---------- */
