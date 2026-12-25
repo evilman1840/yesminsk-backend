@@ -971,6 +971,7 @@ export async function runAnyaWeeklyNotifyTick() {
 
       await sendWithButtons(user.telegramId, text, [
         [{ text: 'Посмотреть сходку', path: `${eventAppPath(evDoc)}&ap=1` }],
+        [{ text: '🗓 Изменить своё время', path: '?tab=events&want=1&anyaEdit=1' }],
         [
           { text: '🙈 Не моё', data: `ap:skip:${evIdStr}` },
           { text: '🔕 Пауза на неделю', data: 'ap:mute' }
@@ -1091,6 +1092,7 @@ export async function handleAnyaPlanCommand(message: any): Promise<boolean> {
 
     await sendWithButtons(chatId, html, [
       [{ text: 'Посмотреть сходку', path: `${eventAppPath(target.ev)}&ap=1` }],
+      [{ text: '🗓 Изменить своё время', path: '?tab=events&want=1&anyaEdit=1' }],
       [
         { text: '🙈 Не моё', data: `ap:skip:${targetId}` },
         { text: '🔕 Пауза на неделю', data: 'ap:mute' }
