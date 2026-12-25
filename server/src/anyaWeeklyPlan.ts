@@ -332,6 +332,18 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
       const matchingEvents =
         plan && plan.when !== 'unsure' && !show ? await findMatchingEventsForPlan(user, plan) : [];
 
+      // Запоминаем сходки, которые человек уже увидел в приложении, чтобы не дублировать их в боте
+      if (matchingEvents.length > 0 && plan && !show) {
+        const seen = new Set(plan.seenEventIds || []);
+        const freshIds = matchingEvents.map((e) => e.id).filter((id) => !seen.has(id));
+        if (freshIds.length > 0) {
+          await User.updateOne(
+            { telegramId },
+            { $addToSet: { 'anyaWeeklyPlan.seenEventIds': { $each: freshIds } } }
+          ).catch(() => {});
+        }
+      }
+
       res.json({
         plan: formatPlanDto(plan),
         shouldShowCard: show,
@@ -402,26 +414,30 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
           }
         }
 
-        const nextPlan: IAnyaWeeklyPlan = {
+        const draftPlan: IAnyaWeeklyPlan = {
           when,
           ...(customDates.length ? { customDates } : {}),
           ...(timeSlots.length ? { timeSlots } : {}),
           ...(when !== 'unsure' && mood ? { mood } : {}),
           ...(when !== 'unsure' && comfort ? { comfort } : {}),
           ...(wishId ? { wishId } : {}),
-          notifyWhenFound: false,
+          notifyWhenFound: when !== 'unsure',
           updatedAt: now,
           nextAskAt
         };
 
-        user.anyaWeeklyPlan = nextPlan;
+        const matchingEvents =
+          when !== 'unsure' ? await findMatchingEventsForPlan(user.toObject() as IUser, draftPlan) : [];
+
+        if (matchingEvents.length > 0) {
+          draftPlan.seenEventIds = matchingEvents.map((e) => e.id);
+        }
+
+        user.anyaWeeklyPlan = draftPlan;
         await user.save();
 
-        const matchingEvents =
-          when !== 'unsure' ? await findMatchingEventsForPlan(user.toObject() as IUser, nextPlan) : [];
-
         res.json({
-          plan: formatPlanDto(nextPlan),
+          plan: formatPlanDto(draftPlan),
           shouldShowCard: false,
           matchingEvents,
           wishCreated
@@ -510,8 +526,11 @@ export async function runAnyaWeeklyNotifyTick() {
       const plan = user.anyaWeeklyPlan;
       if (!plan || plan.when === 'unsure') continue;
 
+      const seenIds = new Set(plan.seenEventIds || []);
       const matches = await findMatchingEventsForPlan(user, plan);
-      const best = matches.find((ev) => new Date(ev.dateTime).getTime() - now.getTime() >= NOTIFY_MIN_LEAD_MS);
+      const best = matches.find(
+        (ev) => !seenIds.has(ev.id) && new Date(ev.dateTime).getTime() - now.getTime() >= NOTIFY_MIN_LEAD_MS
+      );
       if (!best) continue;
 
       const claimed = await User.updateOne(
@@ -542,7 +561,7 @@ export async function runAnyaWeeklyNotifyTick() {
         `<b>${title}</b>`,
         `🗓 ${whenText}${place}`,
         '',
-        'Помнишь, мы договорились, что я напишу, когда появится что-то подходящее? Заглянешь?'
+        'Если помнишь, я обещала позвать, когда появится что-то интересное под твоё время. Заглянешь?'
       ].join('\n');
 
       await sendWithButtons(user.telegramId, text, [[{ text: 'Посмотреть сходку', path: eventAppPath(evDoc) }]]).catch(

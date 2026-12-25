@@ -59,6 +59,7 @@ export interface IAnyaWeeklyPlan {
   mood?: 'coffee' | 'walk' | 'games' | 'people' | 'anything';
   comfort?: 'duo' | 'small' | 'big' | 'meet_at_door';
   wishId?: string;
+  seenEventIds?: string[];
   notifyWhenFound?: boolean;
   notifiedAt?: Date;
   notifiedEventId?: string;
@@ -365,6 +366,7 @@ const UserSchema = new Schema<IUser>(
           mood: { type: String, enum: ['coffee', 'walk', 'games', 'people', 'anything'] },
           comfort: { type: String, enum: ['duo', 'small', 'big', 'meet_at_door'] },
           wishId: { type: String },
+          seenEventIds: { type: [String], default: undefined },
           notifyWhenFound: { type: Boolean, default: false },
           notifiedAt: { type: Date },
           notifiedEventId: { type: String },
