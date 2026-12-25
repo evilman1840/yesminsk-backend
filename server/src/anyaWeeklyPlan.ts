@@ -17,17 +17,24 @@ const MINSK_OFFSET_MS = 3 * HOUR_MS;
 const WEEKLY_INTERVAL_MS = 7 * DAY_MS;
 const NOTIFY_MIN_LEAD_MS = 3 * HOUR_MS;
 const NOTIFY_LOOP_MS = 15 * 60 * 1000;
+const MAX_CUSTOM_DAYS_AHEAD = 14;
 
-export const WEEKLY_WHEN_VALUES = ['today', 'tomorrow', 'weekend', 'unsure'] as const;
+export const WEEKLY_WHEN_VALUES = ['today', 'tomorrow', 'weekend', 'dates', 'unsure'] as const;
+export const WEEKLY_TIME_SLOTS = ['morning', 'day', 'evening', 'night'] as const;
 export const WEEKLY_MOOD_VALUES = ['coffee', 'walk', 'games', 'people', 'anything'] as const;
 export const WEEKLY_COMFORT_VALUES = ['duo', 'small', 'big', 'meet_at_door'] as const;
 
 export type WeeklyWhen = (typeof WEEKLY_WHEN_VALUES)[number];
+export type WeeklyTimeSlot = (typeof WEEKLY_TIME_SLOTS)[number];
 export type WeeklyMood = (typeof WEEKLY_MOOD_VALUES)[number];
 export type WeeklyComfort = (typeof WEEKLY_COMFORT_VALUES)[number];
 
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
 const SavePlanSchema = z.object({
   when: z.enum(WEEKLY_WHEN_VALUES),
+  customDates: z.array(z.string().regex(DATE_KEY_RE)).max(14).optional(),
+  timeSlots: z.array(z.enum(WEEKLY_TIME_SLOTS)).max(4).optional(),
   mood: z.enum(WEEKLY_MOOD_VALUES).optional(),
   comfort: z.enum(WEEKLY_COMFORT_VALUES).optional()
 });
@@ -45,7 +52,22 @@ const MOOD_CATEGORIES: Record<WeeklyMood, string[]> = {
   walk: ['walk', 'trip_outdoors'],
   games: ['boardgames', 'sport'],
   people: ['cafe', 'cafe_bar', 'walk', 'boardgames', 'support', 'other'],
-  anything: ['cafe', 'cafe_bar', 'restaurant', 'walk', 'boardgames', 'cinema', 'exhibition', 'museum', 'expo_cinema', 'sport', 'trip_outdoors', 'relax', 'learn', 'other']
+  anything: [
+    'cafe',
+    'cafe_bar',
+    'restaurant',
+    'walk',
+    'boardgames',
+    'cinema',
+    'exhibition',
+    'museum',
+    'expo_cinema',
+    'sport',
+    'trip_outdoors',
+    'relax',
+    'learn',
+    'other'
+  ]
 };
 
 const MOOD_REASON_LABEL: Record<WeeklyMood, string> = {
@@ -70,10 +92,70 @@ export interface WeeklyPlanMatchDto {
   reason: string;
 }
 
+/* ---------- Минские даты и слоты суток (UTC+3) ---------- */
+
+function toMinskDate(date: Date): Date {
+  return new Date(date.getTime() + MINSK_OFFSET_MS);
+}
+
+function minskDateKey(date: Date): string {
+  const m = toMinskDate(date);
+  const y = m.getUTCFullYear();
+  const mo = String(m.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(m.getUTCDate()).padStart(2, '0');
+  return `${y}-${mo}-${d}`;
+}
+
+function minskPrevDateKey(date: Date): string {
+  return minskDateKey(new Date(date.getTime() - DAY_MS));
+}
+
+function minskHourOf(date: Date): number {
+  return toMinskDate(date).getUTCHours();
+}
+
+function parseMinskDateStart(dateKey: string): Date | null {
+  if (!DATE_KEY_RE.test(dateKey)) return null;
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const utcMs = Date.UTC(y, m - 1, d, 0, 0, 0, 0) - MINSK_OFFSET_MS;
+  const dt = new Date(utcMs);
+  return Number.isNaN(dt.getTime()) ? null : dt;
+}
+
+function sanitizeCustomDates(raw?: string[], now = new Date()): string[] {
+  if (!raw?.length) return [];
+  const todayKey = minskDateKey(now);
+  const maxKey = minskDateKey(new Date(now.getTime() + MAX_CUSTOM_DAYS_AHEAD * DAY_MS));
+  const unique = [...new Set(raw.filter((k) => DATE_KEY_RE.test(k) && k >= todayKey && k <= maxKey))];
+  unique.sort();
+  return unique;
+}
+
+function sanitizeTimeSlots(raw?: WeeklyTimeSlot[]): WeeklyTimeSlot[] {
+  if (!raw?.length) return [];
+  const unique = WEEKLY_TIME_SLOTS.filter((slot) => raw.includes(slot));
+  // Если отмечены все 4 части суток — это то же самое, что «В любое время»
+  return unique.length === WEEKLY_TIME_SLOTS.length ? [] : unique;
+}
+
+function matchesTimeSlots(date: Date, slots?: WeeklyTimeSlot[] | null): boolean {
+  if (!slots || slots.length === 0 || slots.length >= WEEKLY_TIME_SLOTS.length) return true;
+  const h = minskHourOf(date);
+  for (const slot of slots) {
+    if (slot === 'morning' && h >= 8 && h < 12) return true;
+    if (slot === 'day' && h >= 12 && h < 17) return true;
+    if (slot === 'evening' && h >= 17 && h < 22) return true;
+    if (slot === 'night' && (h >= 22 || h < 5)) return true;
+  }
+  return false;
+}
+
 function formatPlanDto(plan?: IAnyaWeeklyPlan | null) {
   if (!plan) return null;
   return {
     when: plan.when,
+    customDates: plan.customDates?.length ? plan.customDates : [],
+    timeSlots: plan.timeSlots?.length ? plan.timeSlots : [],
     mood: plan.mood || null,
     comfort: plan.comfort || null,
     wishId: plan.wishId || null,
@@ -89,16 +171,50 @@ function shouldShowWeeklyCard(plan?: IAnyaWeeklyPlan | null, now = new Date()): 
   return new Date(plan.nextAskAt).getTime() <= now.getTime();
 }
 
+function computeSearchRange(
+  when: Exclude<WeeklyWhen, 'unsure'>,
+  customDates: string[] | undefined,
+  timeSlots: WeeklyTimeSlot[] | undefined,
+  now: Date
+): { start: Date; end: Date; dateSet: Set<string> | null; allowLateNightSpill: boolean } | null {
+  const allowLateNightSpill = !timeSlots?.length || timeSlots.includes('night');
+
+  if (when === 'dates') {
+    const valid = sanitizeCustomDates(customDates, now);
+    if (!valid.length) return null;
+    const firstStart = parseMinskDateStart(valid[0]);
+    const lastStart = parseMinskDateStart(valid[valid.length - 1]);
+    if (!firstStart || !lastStart) return null;
+    const spillMs = allowLateNightSpill ? 5 * HOUR_MS : 0;
+    return {
+      start: firstStart,
+      end: new Date(lastStart.getTime() + DAY_MS - 1 + spillMs),
+      dateSet: new Set(valid),
+      allowLateNightSpill
+    };
+  }
+
+  const [windowStart, windowEnd] = wishWindow(when as WishWindow, now);
+  const spillMs = allowLateNightSpill ? 5 * HOUR_MS : 0;
+  return {
+    start: windowStart,
+    end: new Date(windowEnd.getTime() + spillMs),
+    dateSet: null,
+    allowLateNightSpill
+  };
+}
+
 async function findMatchingEventsForPlan(
   user: IUser,
-  when: Exclude<WeeklyWhen, 'unsure'>,
-  mood?: WeeklyMood | null,
-  comfort?: WeeklyComfort | null
+  plan: Pick<IAnyaWeeklyPlan, 'when' | 'customDates' | 'timeSlots' | 'mood' | 'comfort'>
 ): Promise<WeeklyPlanMatchDto[]> {
+  if (plan.when === 'unsure') return [];
   const now = new Date();
-  const [windowStart, windowEnd] = wishWindow(when as WishWindow, now);
-  const effectiveStart = new Date(Math.max(windowStart.getTime(), now.getTime() + 30 * 60 * 1000));
-  if (effectiveStart >= windowEnd) return [];
+  const range = computeSearchRange(plan.when, plan.customDates, plan.timeSlots, now);
+  if (!range) return [];
+
+  const effectiveStart = new Date(Math.max(range.start.getTime(), now.getTime() + 30 * 60 * 1000));
+  if (effectiveStart >= range.end) return [];
 
   const hiddenSet = new Set((user.hiddenEvents || []).map(String));
   const blockedSet = new Set((user.blockedUsers || []).map(Number));
@@ -106,15 +222,17 @@ async function findMatchingEventsForPlan(
   const candidates = await Event.find({
     isActive: true,
     moderationStatus: { $ne: 'rejected' },
-    dateTime: { $gte: effectiveStart, $lte: windowEnd }
+    dateTime: { $gte: effectiveStart, $lte: range.end }
   })
     .sort({ dateTime: 1 })
-    .limit(60)
+    .limit(80)
     .lean<IEvent[]>();
 
   if (!candidates.length) return [];
 
-  const hostIds = [...new Set(candidates.map((ev) => ev.creator?.telegramId).filter((id): id is number => typeof id === 'number'))];
+  const hostIds = [
+    ...new Set(candidates.map((ev) => ev.creator?.telegramId).filter((id): id is number => typeof id === 'number'))
+  ];
   const blockedHosts = hostIds.length
     ? new Set(
         (
@@ -126,12 +244,26 @@ async function findMatchingEventsForPlan(
       )
     : new Set<number>();
 
+  const mood = plan.mood;
+  const comfort = plan.comfort;
   const targetCategories = mood ? MOOD_CATEGORIES[mood] : MOOD_CATEGORIES.anything;
   const scored: Array<{ ev: IEvent; score: number; reason: string; participantsCount: number }> = [];
 
   for (const ev of candidates) {
     const idStr = String(ev._id);
     if (hiddenSet.has(idStr)) continue;
+
+    const evDate = new Date(ev.dateTime);
+    if (range.dateSet) {
+      const key = minskDateKey(evDate);
+      const h = minskHourOf(evDate);
+      const matchesDay =
+        range.dateSet.has(key) || (range.allowLateNightSpill && h < 5 && range.dateSet.has(minskPrevDateKey(evDate)));
+      if (!matchesDay) continue;
+    }
+
+    if (!matchesTimeSlots(evDate, plan.timeSlots)) continue;
+
     const hostId = ev.creator?.telegramId;
     if (hostId === user.telegramId) continue;
     if (typeof hostId === 'number' && (blockedSet.has(hostId) || blockedHosts.has(hostId))) continue;
@@ -166,7 +298,6 @@ async function findMatchingEventsForPlan(
       score += 3;
     }
 
-    // Небольшой плюс тем встречам, где уже есть люди, но места свободны
     if (confirmedCount >= 1) score += 2;
 
     scored.push({ ev, score, reason, participantsCount: confirmedCount });
@@ -199,9 +330,7 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
       const plan = user.anyaWeeklyPlan || null;
       const show = shouldShowWeeklyCard(plan);
       const matchingEvents =
-        plan && plan.when !== 'unsure' && !show
-          ? await findMatchingEventsForPlan(user, plan.when, plan.mood, plan.comfort)
-          : [];
+        plan && plan.when !== 'unsure' && !show ? await findMatchingEventsForPlan(user, plan) : [];
 
       res.json({
         plan: formatPlanDto(plan),
@@ -225,25 +354,31 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
           return res.status(400).json({ error: 'Выбери, когда тебе удобно погулять' });
         }
 
+        const now = new Date();
+        const { when, mood, comfort } = parsed.data;
+        const customDates = when === 'dates' ? sanitizeCustomDates(parsed.data.customDates, now) : [];
+        if (when === 'dates' && customDates.length === 0) {
+          return res.status(400).json({ error: 'Отметь хотя бы один день в календаре' });
+        }
+        const timeSlots = when !== 'unsure' ? sanitizeTimeSlots(parsed.data.timeSlots) : [];
+
         const telegramId = req.telegramUser!.id;
         const user = await User.findOne({ telegramId });
         if (!user) return res.status(404).json({ error: 'Анкета не найдена' });
 
-        const { when, mood, comfort } = parsed.data;
-        const now = new Date();
         const nextAskAt = new Date(now.getTime() + WEEKLY_INTERVAL_MS);
-
         let wishId: string | undefined;
         let wishCreated = false;
 
         // Объединяем с существующим «Хочу», если выбран конкретный шаблон (кофе / прогулка / игры)
         if (when !== 'unsure' && mood) {
           const wishKind = MOOD_TO_WISH_KIND[mood];
+          const wishTimeWindow: WishWindow = when === 'dates' ? 'week' : when;
           if (wishKind) {
             const existing = await Wish.findOne({
               telegramId,
               kind: wishKind,
-              timeWindow: when,
+              timeWindow: wishTimeWindow,
               status: { $in: ['active', 'matched'] },
               windowEnd: { $gt: now }
             });
@@ -256,7 +391,7 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
             } else {
               const created = await createWish(
                 telegramId,
-                { kind: wishKind, timeWindow: when, comfort },
+                { kind: wishKind, timeWindow: wishTimeWindow, comfort },
                 'app'
               );
               if (created.wish) {
@@ -269,6 +404,8 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
 
         const nextPlan: IAnyaWeeklyPlan = {
           when,
+          ...(customDates.length ? { customDates } : {}),
+          ...(timeSlots.length ? { timeSlots } : {}),
           ...(when !== 'unsure' && mood ? { mood } : {}),
           ...(when !== 'unsure' && comfort ? { comfort } : {}),
           ...(wishId ? { wishId } : {}),
@@ -281,9 +418,7 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
         await user.save();
 
         const matchingEvents =
-          when !== 'unsure'
-            ? await findMatchingEventsForPlan(user.toObject() as IUser, when, mood, comfort)
-            : [];
+          when !== 'unsure' ? await findMatchingEventsForPlan(user.toObject() as IUser, nextPlan) : [];
 
         res.json({
           plan: formatPlanDto(nextPlan),
@@ -330,11 +465,21 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
 
 /* ---------- Бережное разовое уведомление от Ани в Telegram ---------- */
 
-const WHEN_LABEL: Record<Exclude<WeeklyWhen, 'unsure'>, string> = {
-  today: 'на сегодня вечером',
-  tomorrow: 'на завтра',
-  weekend: 'на выходные'
-};
+const SHORT_MONTHS_RU = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+
+function describeWhenForTelegram(plan: IAnyaWeeklyPlan): string {
+  if (plan.when === 'today') return 'на сегодня';
+  if (plan.when === 'tomorrow') return 'на завтра';
+  if (plan.when === 'weekend') return 'на выходные';
+  if (plan.when === 'dates' && plan.customDates?.length) {
+    const labels = plan.customDates.slice(0, 3).map((k) => {
+      const [, m, d] = k.split('-').map(Number);
+      return `${d} ${SHORT_MONTHS_RU[(m || 1) - 1]}`;
+    });
+    return `на ${labels.join(', ')}${plan.customDates.length > 3 ? ` (+${plan.customDates.length - 3})` : ''}`;
+  }
+  return 'на эту неделю';
+}
 
 function isMinskDaytime(now = new Date()): boolean {
   const hour = new Date(now.getTime() + MINSK_OFFSET_MS).getUTCHours();
@@ -353,7 +498,7 @@ export async function runAnyaWeeklyNotifyTick() {
     const waitingUsers = await User.find({
       'anyaWeeklyPlan.notifyWhenFound': true,
       'anyaWeeklyPlan.notifiedAt': { $exists: false },
-      'anyaWeeklyPlan.when': { $in: ['today', 'tomorrow', 'weekend'] },
+      'anyaWeeklyPlan.when': { $in: ['today', 'tomorrow', 'weekend', 'dates'] },
       'anyaWeeklyPlan.nextAskAt': { $gt: now },
       canMessage: { $ne: false },
       isBanned: { $ne: true }
@@ -365,11 +510,10 @@ export async function runAnyaWeeklyNotifyTick() {
       const plan = user.anyaWeeklyPlan;
       if (!plan || plan.when === 'unsure') continue;
 
-      const matches = await findMatchingEventsForPlan(user, plan.when, plan.mood, plan.comfort);
+      const matches = await findMatchingEventsForPlan(user, plan);
       const best = matches.find((ev) => new Date(ev.dateTime).getTime() - now.getTime() >= NOTIFY_MIN_LEAD_MS);
       if (!best) continue;
 
-      // Атомарно фиксируем отправку до вызова Telegram, чтобы не было дублей
       const claimed = await User.updateOne(
         {
           telegramId: user.telegramId,
@@ -393,7 +537,7 @@ export async function runAnyaWeeklyNotifyTick() {
       const whenText = formatWhen(evDoc.dateTime);
       const place = evDoc.locationName ? `\n📍 ${escapeHtml(evDoc.locationName)}` : '';
       const text = [
-        `🤗 <b>${name}, появилась сходка под твои планы ${WHEN_LABEL[plan.when]}!</b>`,
+        `🤗 <b>${name}, появилась сходка под твои планы ${escapeHtml(describeWhenForTelegram(plan))}!</b>`,
         '',
         `<b>${title}</b>`,
         `🗓 ${whenText}${place}`,

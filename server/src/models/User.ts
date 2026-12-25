@@ -53,7 +53,9 @@ export interface IAnyaPlaster {
 }
 
 export interface IAnyaWeeklyPlan {
-  when: 'today' | 'tomorrow' | 'weekend' | 'unsure';
+  when: 'today' | 'tomorrow' | 'weekend' | 'dates' | 'unsure';
+  customDates?: string[];
+  timeSlots?: Array<'morning' | 'day' | 'evening' | 'night'>;
   mood?: 'coffee' | 'walk' | 'games' | 'people' | 'anything';
   comfort?: 'duo' | 'small' | 'big' | 'meet_at_door';
   wishId?: string;
@@ -354,7 +356,12 @@ const UserSchema = new Schema<IUser>(
     anyaWeeklyPlan: {
       type: new Schema(
         {
-          when: { type: String, enum: ['today', 'tomorrow', 'weekend', 'unsure'], required: true },
+          when: { type: String, enum: ['today', 'tomorrow', 'weekend', 'dates', 'unsure'], required: true },
+          customDates: { type: [String], default: undefined },
+          timeSlots: {
+            type: [{ type: String, enum: ['morning', 'day', 'evening', 'night'] }],
+            default: undefined
+          },
           mood: { type: String, enum: ['coffee', 'walk', 'games', 'people', 'anything'] },
           comfort: { type: String, enum: ['duo', 'small', 'big', 'meet_at_door'] },
           wishId: { type: String },
