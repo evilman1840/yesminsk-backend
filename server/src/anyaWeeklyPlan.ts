@@ -1,22 +1,28 @@
 import type { Express, Response } from 'express';
+import mongoose, { Schema, model, type Types } from 'mongoose';
 import { z } from 'zod';
 import { telegramAuthMiddleware, type AuthenticatedRequest } from './middleware/telegramAuth';
 import { rateLimit } from './middleware/security';
 import { User, type IAnyaWeeklyPlan, type IUser } from './models/User';
 import { Event, type IEvent, participantPending } from './models/Event';
 import { Wish, type WishWindow } from './models/Wish';
+import { HostFollow } from './hostFollow';
 import { createWish, sendWithButtons, wishWindow } from './wishes';
 import { freeSeats, joinBlockReason } from './eventJoin';
-import { eventAppPath, formatWhen } from './eventNotify';
+import { eventAppPath, eventSummaryHtml } from './eventNotify';
 import { isEventInUserReach } from './utils/cityScope';
 import { escapeHtml } from './utils/telegramNotify';
 
-const HOUR_MS = 60 * 60 * 1000;
+const MIN_MS = 60 * 1000;
+const HOUR_MS = 60 * MIN_MS;
 const DAY_MS = 24 * HOUR_MS;
 const MINSK_OFFSET_MS = 3 * HOUR_MS;
 const WEEKLY_INTERVAL_MS = 7 * DAY_MS;
-const NOTIFY_MIN_LEAD_MS = 3 * HOUR_MS;
-const NOTIFY_LOOP_MS = 15 * 60 * 1000;
+
+const BOT_MATURE_EVENT_MS = 15 * MIN_MS; // ждём 15 минут после публикации, чтобы ведущий успел поправить опечатки
+const NOTIFY_MIN_LEAD_MS = 3 * HOUR_MS;  // не зовём в боте, если до начала осталось меньше 3 часов
+const BOT_USER_COOLDOWN_MS = 24 * HOUR_MS; // не чаще 1 сообщения от Ани в сутки одному человеку
+const NOTIFY_LOOP_MS = 10 * MIN_MS;
 const MAX_CUSTOM_DAYS_AHEAD = 14;
 
 export const WEEKLY_WHEN_VALUES = ['today', 'tomorrow', 'weekend', 'dates', 'unsure'] as const;
@@ -29,6 +35,41 @@ export type WeeklyTimeSlot = (typeof WEEKLY_TIME_SLOTS)[number];
 export type WeeklyMood = (typeof WEEKLY_MOOD_VALUES)[number];
 export type WeeklyComfort = (typeof WEEKLY_COMFORT_VALUES)[number];
 
+/* ---------- Журнал совпадений человека и сходки по плану Ани ---------- */
+
+export interface IAnyaPlanMatch {
+  _id: Types.ObjectId;
+  telegramId: number;
+  eventId: Types.ObjectId;
+  reason: string;
+  score: number;
+  seenInAppAt?: Date;
+  botSentAt?: Date;
+  botClickedAt?: Date;
+  dismissedAt?: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const AnyaPlanMatchSchema = new Schema<IAnyaPlanMatch>(
+  {
+    telegramId: { type: Number, required: true, index: true },
+    eventId: { type: Schema.Types.ObjectId, required: true, index: true },
+    reason: { type: String, default: '' },
+    score: { type: Number, default: 0 },
+    seenInAppAt: { type: Date },
+    botSentAt: { type: Date, index: { sparse: true } },
+    botClickedAt: { type: Date },
+    dismissedAt: { type: Date }
+  },
+  { timestamps: true }
+);
+AnyaPlanMatchSchema.index({ telegramId: 1, eventId: 1 }, { unique: true });
+
+export const AnyaPlanMatch = model<IAnyaPlanMatch>('AnyaPlanMatch', AnyaPlanMatchSchema);
+
+/* ---------- Схемы входных данных ---------- */
+
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const SavePlanSchema = z.object({
@@ -37,6 +78,14 @@ const SavePlanSchema = z.object({
   timeSlots: z.array(z.enum(WEEKLY_TIME_SLOTS)).max(4).optional(),
   mood: z.enum(WEEKLY_MOOD_VALUES).optional(),
   comfort: z.enum(WEEKLY_COMFORT_VALUES).optional()
+});
+
+const MarkSeenSchema = z.object({
+  eventIds: z.array(z.string()).min(1).max(30)
+});
+
+const BotOpenSchema = z.object({
+  eventId: z.string().min(1)
 });
 
 // Какой шаблон «Хочу» соответствует выбранному настроению
@@ -51,7 +100,7 @@ const MOOD_CATEGORIES: Record<WeeklyMood, string[]> = {
   coffee: ['cafe', 'cafe_bar', 'restaurant'],
   walk: ['walk', 'trip_outdoors'],
   games: ['boardgames', 'sport'],
-  people: ['cafe', 'cafe_bar', 'walk', 'boardgames', 'support', 'other'],
+  people: ['cafe', 'cafe_bar', 'walk', 'boardgames', 'other'],
   anything: [
     'cafe',
     'cafe_bar',
@@ -71,11 +120,29 @@ const MOOD_CATEGORIES: Record<WeeklyMood, string[]> = {
 };
 
 const MOOD_REASON_LABEL: Record<WeeklyMood, string> = {
-  coffee: 'Подходит под «посидеть за кофе»',
-  walk: 'Подходит под «прогуляться»',
-  games: 'Подходит под «во что-нибудь поиграть»',
-  people: 'Живая компания для знакомства',
-  anything: 'Подходит под твоё время'
+  coffee: 'Под твоё время · посидеть за кофе',
+  walk: 'Под твоё время · прогуляться',
+  games: 'Под твоё время · поиграть вместе',
+  people: 'Под твоё время · живая компания для знакомства',
+  anything: 'Подходит под выбранное тобой время'
+};
+
+// Сопоставление категорий сходок с интересами из анкеты для умной сортировки
+const CATEGORY_INTEREST_MAP: Record<string, { options: string[]; label: string }> = {
+  walk: { options: ['Прогулки по городу', 'Прогулки с собаками'], label: 'прогулки' },
+  cafe: { options: ['Кофе и разговоры', 'Кафе и рестораны'], label: 'кофе и разговоры' },
+  restaurant: { options: ['Кафе и рестораны', 'Кофе и разговоры'], label: 'кафе и ужины' },
+  bar: { options: ['Бары', 'Вечеринки и танцы'], label: 'вечера в баре' },
+  cafe_bar: { options: ['Кофе и разговоры', 'Кафе и рестораны', 'Бары'], label: 'кофе и разговоры' },
+  boardgames: { options: ['Настольные игры'], label: 'настольные игры' },
+  cinema: { options: ['Кино', 'Театр и выступления'], label: 'кино' },
+  exhibition: { options: ['Выставки и музеи', 'Театр и выступления', 'Концерты'], label: 'выставки и культуру' },
+  museum: { options: ['Выставки и музеи'], label: 'музеи' },
+  expo_cinema: { options: ['Кино', 'Выставки и музеи', 'Театр и выступления'], label: 'кино и выставки' },
+  sport: { options: ['Спорт и тренировки', 'Горнолыжка', 'Велосипед'], label: 'спорт и движение' },
+  trip_outdoors: { options: ['Походы и прогулки на природе', 'Поездки за город'], label: 'вылазки на природу' },
+  relax: { options: ['Творческие занятия и мастер-классы', 'Новые и необычные занятия'], label: 'творчество и отдых' },
+  learn: { options: ['Творческие занятия и мастер-классы', 'Новые и необычные занятия'], label: 'мастер-классы' }
 };
 
 export interface WeeklyPlanMatchDto {
@@ -90,6 +157,8 @@ export interface WeeklyPlanMatchDto {
   maxParticipants?: number;
   welcomeNote?: string;
   reason: string;
+  isNew: boolean;
+  score: number;
 }
 
 /* ---------- Минские даты и слоты суток (UTC+3) ---------- */
@@ -134,7 +203,6 @@ function sanitizeCustomDates(raw?: string[], now = new Date()): string[] {
 function sanitizeTimeSlots(raw?: WeeklyTimeSlot[]): WeeklyTimeSlot[] {
   if (!raw?.length) return [];
   const unique = WEEKLY_TIME_SLOTS.filter((slot) => raw.includes(slot));
-  // Если отмечены все 4 части суток — это то же самое, что «В любое время»
   return unique.length === WEEKLY_TIME_SLOTS.length ? [] : unique;
 }
 
@@ -148,6 +216,18 @@ function matchesTimeSlots(date: Date, slots?: WeeklyTimeSlot[] | null): boolean 
     if (slot === 'night' && (h >= 22 || h < 5)) return true;
   }
   return false;
+}
+
+function fitsUserBudget(user: any, ev: IEvent): boolean {
+  if (!ev.isPaid || ev.donation) return true;
+  const budgetPref: string | undefined = user?.questionnaire?.budget?.[0];
+  if (!budgetPref) return true;
+  if (budgetPref === 'Предпочитаю бесплатные встречи') return false;
+  const price = typeof ev.price === 'number' ? ev.price : 0;
+  if (price <= 0) return true;
+  if (budgetPref === 'До 15 BYN' && price > 15) return false;
+  if (budgetPref === 'Больше 15, но не больше 35 BYN' && price > 35) return false;
+  return true;
 }
 
 function formatPlanDto(plan?: IAnyaWeeklyPlan | null) {
@@ -204,31 +284,53 @@ function computeSearchRange(
   };
 }
 
-async function findMatchingEventsForPlan(
-  user: IUser,
-  plan: Pick<IAnyaWeeklyPlan, 'when' | 'customDates' | 'timeSlots' | 'mood' | 'comfort'>
-): Promise<WeeklyPlanMatchDto[]> {
-  if (plan.when === 'unsure') return [];
-  const now = new Date();
+interface RawScoredMatch {
+  ev: IEvent;
+  score: number;
+  reason: string;
+  participantsCount: number;
+}
+
+async function computeScoredMatches(
+  user: any,
+  plan: Pick<IAnyaWeeklyPlan, 'when' | 'customDates' | 'timeSlots' | 'mood' | 'comfort'>,
+  opts: { forBot?: boolean; maxResults?: number; now?: Date } = {}
+): Promise<RawScoredMatch[]> {
+  if (!plan || plan.when === 'unsure') return [];
+  const now = opts.now || new Date();
   const range = computeSearchRange(plan.when, plan.customDates, plan.timeSlots, now);
   if (!range) return [];
 
-  const effectiveStart = new Date(Math.max(range.start.getTime(), now.getTime() + 30 * 60 * 1000));
+  const minLead = opts.forBot ? NOTIFY_MIN_LEAD_MS : 30 * MIN_MS;
+  const effectiveStart = new Date(Math.max(range.start.getTime(), now.getTime() + minLead));
   if (effectiveStart >= range.end) return [];
 
   const hiddenSet = new Set((user.hiddenEvents || []).map(String));
   const blockedSet = new Set((user.blockedUsers || []).map(Number));
 
-  const candidates = await Event.find({
+  const query: Record<string, any> = {
     isActive: true,
+    stopWordsHold: { $ne: true },
     moderationStatus: { $ne: 'rejected' },
     dateTime: { $gte: effectiveStart, $lte: range.end }
-  })
-    .sort({ dateTime: 1 })
-    .limit(80)
-    .lean<IEvent[]>();
+  };
+  if (opts.forBot) {
+    query.createdAt = { $lte: new Date(now.getTime() - BOT_MATURE_EVENT_MS) };
+  }
+
+  const [candidates, followedHostIds, dismissedDocs] = await Promise.all([
+    Event.find(query).sort({ dateTime: 1 }).limit(80).lean<IEvent[]>(),
+    HostFollow.distinct('hostId', { followerId: user.telegramId }).catch(() => [] as number[]),
+    AnyaPlanMatch.find(
+      { telegramId: user.telegramId, dismissedAt: { $exists: true } },
+      { eventId: 1 }
+    ).lean()
+  ]);
 
   if (!candidates.length) return [];
+
+  const followedSet = new Set(followedHostIds.map(Number));
+  const dismissedSet = new Set(dismissedDocs.map((d) => String(d.eventId)));
 
   const hostIds = [
     ...new Set(candidates.map((ev) => ev.creator?.telegramId).filter((id): id is number => typeof id === 'number'))
@@ -247,11 +349,14 @@ async function findMatchingEventsForPlan(
   const mood = plan.mood;
   const comfort = plan.comfort;
   const targetCategories = mood ? MOOD_CATEGORIES[mood] : MOOD_CATEGORIES.anything;
-  const scored: Array<{ ev: IEvent; score: number; reason: string; participantsCount: number }> = [];
+  const userActivities: string[] = user?.questionnaire?.activities || [];
+  const favActivity: string | undefined = user?.questionnaire?.favouriteActivity;
+
+  const scored: RawScoredMatch[] = [];
 
   for (const ev of candidates) {
     const idStr = String(ev._id);
-    if (hiddenSet.has(idStr)) continue;
+    if (hiddenSet.has(idStr) || dismissedSet.has(idStr)) continue;
 
     const evDate = new Date(ev.dateTime);
     if (range.dateSet) {
@@ -268,34 +373,63 @@ async function findMatchingEventsForPlan(
     if (hostId === user.telegramId) continue;
     if (typeof hostId === 'number' && (blockedSet.has(hostId) || blockedHosts.has(hostId))) continue;
     if ((ev.participants || []).some((p) => p.telegramId === user.telegramId)) continue;
+    if (ev.category === 'support' || ev.tags?.includes('empaths')) continue;
     if (freeSeats(ev) <= 0) continue;
     if (joinBlockReason(ev, user, user.telegramId)) continue;
+    if (!fitsUserBudget(user, ev)) continue;
 
     const coords = ev.location?.coordinates;
     if (!isEventInUserReach(user, coords, ev.category)) continue;
 
     const cat = String(ev.category || 'other');
     const exactCat = targetCategories.includes(cat);
-    // Для конкретного занятия (кофе/прогулка/игры) не подсовываем совсем чужую категорию
     if (mood && mood !== 'people' && mood !== 'anything' && !exactCat) continue;
 
     const confirmedCount = (ev.participants || []).filter((p) => !participantPending(ev, p)).length;
     const maxP = Number(ev.maxParticipants || 0);
-    const welcomeText = String((ev as any).welcomeNote || '');
+    const welcomeText = String(ev.welcome || '').trim();
+    const welcomesSolo = Boolean(ev.welcomesSolo);
 
-    let score = exactCat ? 10 : 4;
-    let reason = mood ? MOOD_REASON_LABEL[mood] : 'Подходит под твоё время';
+    let score = exactCat ? 12 : 5;
+    let reason = mood ? MOOD_REASON_LABEL[mood] : 'Подходит под выбранное тобой время';
 
-    if (comfort === 'meet_at_door' && welcomeText) {
-      score += 5;
-      reason = welcomeText;
+    // Совпадение с интересами из анкеты человека
+    const catInterest = CATEGORY_INTEREST_MAP[cat];
+    if (catInterest) {
+      if (favActivity && catInterest.options.includes(favActivity)) {
+        score += 10;
+        if (!mood || mood === 'people' || mood === 'anything') {
+          reason = `Твоё время · любимое занятие (${catInterest.label})`;
+        }
+      } else if (userActivities.some((a) => catInterest.options.includes(a))) {
+        score += 6;
+        if (!mood || mood === 'people' || mood === 'anything') {
+          reason = `Твоё время · тебе близки ${catInterest.label}`;
+        }
+      }
+    }
+
+    // Автор, на которого подписан человек
+    if (typeof hostId === 'number' && followedSet.has(hostId)) {
+      score += 8;
+      reason = 'Твоё время · новая встреча у знакомого автора';
+    }
+
+    // Учёт выбранного комфорта
+    if (comfort === 'meet_at_door' && (welcomeText || welcomesSolo)) {
+      score += 6;
+      reason = welcomeText ? `Твоё время · «${welcomeText}»` : 'Твоё время · ведущий встретит новичков';
     } else if (comfort === 'small' && maxP > 0 && maxP <= 8) {
-      score += 4;
-      reason = `Небольшая компания (до ${maxP} чел.)`;
-    } else if (comfort === 'big' && (maxP === 0 || maxP >= 8)) {
-      score += 3;
+      score += 5;
+      reason = `Твоё время · небольшая компания (до ${maxP} чел.)`;
     } else if (comfort === 'duo' && (maxP === 0 || maxP <= 6)) {
-      score += 3;
+      score += 4;
+      if (welcomeText || welcomesSolo) {
+        score += 2;
+        reason = 'Твоё время · комфортно прийти без компании';
+      }
+    } else if (comfort === 'big' && (maxP === 0 || maxP >= 8)) {
+      score += 4;
     }
 
     if (confirmedCount >= 1) score += 2;
@@ -304,21 +438,103 @@ async function findMatchingEventsForPlan(
   }
 
   scored.sort((a, b) => b.score - a.score || new Date(a.ev.dateTime).getTime() - new Date(b.ev.dateTime).getTime());
-
-  return scored.slice(0, 3).map(({ ev, reason, participantsCount }) => ({
-    id: String(ev._id),
-    title: ev.title,
-    dateTime: new Date(ev.dateTime).toISOString(),
-    locationName: ev.locationName || '',
-    price: typeof ev.price === 'number' ? ev.price : undefined,
-    priceNote: (ev as any).payment?.priceNote || undefined,
-    category: ev.category || undefined,
-    participantsCount,
-    maxParticipants: ev.maxParticipants || undefined,
-    welcomeNote: (ev as any).welcomeNote || undefined,
-    reason
-  }));
+  return scored.slice(0, opts.maxResults ?? 5);
 }
+
+async function syncAndFormatMatches(
+  user: IUser,
+  scored: RawScoredMatch[],
+  markAllSeenNow = false
+): Promise<{ items: WeeklyPlanMatchDto[]; unseenCount: number }> {
+  if (!scored.length) return { items: [], unseenCount: 0 };
+
+  const now = new Date();
+  const eventObjectIds = scored.map((s) => s.ev._id);
+
+  // Записываем или обновляем записи в журнале совпадений AnyaPlanMatch
+  await Promise.all(
+    scored.map((s) =>
+      AnyaPlanMatch.updateOne(
+        { telegramId: user.telegramId, eventId: s.ev._id },
+        {
+          $set: {
+            reason: s.reason,
+            score: s.score,
+            ...(markAllSeenNow ? { seenInAppAt: now } : {})
+          }
+        },
+        { upsert: true }
+      ).catch(() => {})
+    )
+  );
+
+  const docs = await AnyaPlanMatch.find({
+    telegramId: user.telegramId,
+    eventId: { $in: eventObjectIds }
+  }).lean<IAnyaPlanMatch[]>();
+  const docMap = new Map(docs.map((d) => [String(d.eventId), d]));
+  const legacySeen = new Set((user.anyaWeeklyPlan?.seenEventIds || []).map(String));
+
+  let unseenCount = 0;
+  const items: WeeklyPlanMatchDto[] = scored.map(({ ev, reason, score, participantsCount }) => {
+    const id = String(ev._id);
+    const matchDoc = docMap.get(id);
+    const seen = markAllSeenNow || Boolean(matchDoc?.seenInAppAt) || legacySeen.has(id);
+    if (!seen) unseenCount += 1;
+    return {
+      id,
+      title: ev.title,
+      dateTime: new Date(ev.dateTime).toISOString(),
+      locationName: ev.locationName || '',
+      price: typeof ev.price === 'number' ? ev.price : undefined,
+      priceNote: (ev as any).payment?.priceNote || undefined,
+      category: ev.category || undefined,
+      participantsCount,
+      maxParticipants: ev.maxParticipants || undefined,
+      welcomeNote: ev.welcome || (ev.welcomesSolo ? 'Встречу новичков на месте' : undefined),
+      reason,
+      isNew: !seen,
+      score
+    };
+  });
+
+  return { items, unseenCount };
+}
+
+/* ---------- Интеграция с разделом «Подобрано» (/api/smart-gather/for-you) ---------- */
+
+export async function getAnyaPlanForYouItems(
+  me: any,
+  formatEventFn: (ev: IEvent, viewerId: number) => any,
+  nowMs = Date.now()
+): Promise<Array<{ event: any; reason: string; seen: boolean; personal: boolean }>> {
+  const plan = me?.anyaWeeklyPlan as IAnyaWeeklyPlan | undefined;
+  if (!plan || plan.when === 'unsure') return [];
+  if (plan.nextAskAt && new Date(plan.nextAskAt).getTime() <= nowMs) return [];
+
+  const scored = await computeScoredMatches(me, plan, { maxResults: 5, now: new Date(nowMs) });
+  if (!scored.length) return [];
+
+  const docs = await AnyaPlanMatch.find({
+    telegramId: me.telegramId,
+    eventId: { $in: scored.map((s) => s.ev._id) }
+  }).lean<IAnyaPlanMatch[]>();
+  const docMap = new Map(docs.map((d) => [String(d.eventId), d]));
+  const legacySeen = new Set((plan.seenEventIds || []).map(String));
+
+  return scored.map(({ ev, reason }) => {
+    const id = String(ev._id);
+    const seen = Boolean(docMap.get(id)?.seenInAppAt) || legacySeen.has(id);
+    return {
+      event: formatEventFn(ev, me.telegramId),
+      reason: `✨ Аня: ${reason}`,
+      seen,
+      personal: true
+    };
+  });
+}
+
+/* ---------- Маршруты API ---------- */
 
 export function setupAnyaWeeklyPlanRoutes(app: Express) {
   app.get('/api/anya/weekly-plan', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
@@ -329,25 +545,21 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
 
       const plan = user.anyaWeeklyPlan || null;
       const show = shouldShowWeeklyCard(plan);
-      const matchingEvents =
-        plan && plan.when !== 'unsure' && !show ? await findMatchingEventsForPlan(user, plan) : [];
+      let matchingEvents: WeeklyPlanMatchDto[] = [];
+      let unseenCount = 0;
 
-      // Запоминаем сходки, которые человек уже увидел в приложении, чтобы не дублировать их в боте
-      if (matchingEvents.length > 0 && plan && !show) {
-        const seen = new Set(plan.seenEventIds || []);
-        const freshIds = matchingEvents.map((e) => e.id).filter((id) => !seen.has(id));
-        if (freshIds.length > 0) {
-          await User.updateOne(
-            { telegramId },
-            { $addToSet: { 'anyaWeeklyPlan.seenEventIds': { $each: freshIds } } }
-          ).catch(() => {});
-        }
+      if (plan && plan.when !== 'unsure' && !show) {
+        const scored = await computeScoredMatches(user, plan, { maxResults: 5 });
+        const synced = await syncAndFormatMatches(user, scored, false);
+        matchingEvents = synced.items;
+        unseenCount = synced.unseenCount;
       }
 
       res.json({
         plan: formatPlanDto(plan),
         shouldShowCard: show,
-        matchingEvents
+        matchingEvents,
+        unseenCount
       });
     } catch (err) {
       console.warn('⚠️ GET /api/anya/weekly-plan:', (err as Error)?.message || err);
@@ -382,7 +594,6 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
         let wishId: string | undefined;
         let wishCreated = false;
 
-        // Объединяем с существующим «Хочу», если выбран конкретный шаблон (кофе / прогулка / игры)
         if (when !== 'unsure' && mood) {
           const wishKind = MOOD_TO_WISH_KIND[mood];
           const wishTimeWindow: WishWindow = when === 'dates' ? 'week' : when;
@@ -414,6 +625,7 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
           }
         }
 
+        const prevLastBotNotify = user.anyaWeeklyPlan?.lastBotNotifyAt;
         const draftPlan: IAnyaWeeklyPlan = {
           when,
           ...(customDates.length ? { customDates } : {}),
@@ -422,15 +634,20 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
           ...(when !== 'unsure' && comfort ? { comfort } : {}),
           ...(wishId ? { wishId } : {}),
           notifyWhenFound: when !== 'unsure',
+          ...(prevLastBotNotify ? { lastBotNotifyAt: prevLastBotNotify } : {}),
           updatedAt: now,
           nextAskAt
         };
 
-        const matchingEvents =
-          when !== 'unsure' ? await findMatchingEventsForPlan(user.toObject() as IUser, draftPlan) : [];
-
-        if (matchingEvents.length > 0) {
-          draftPlan.seenEventIds = matchingEvents.map((e) => e.id);
+        let matchingEvents: WeeklyPlanMatchDto[] = [];
+        if (when !== 'unsure') {
+          const scored = await computeScoredMatches(user.toObject() as IUser, draftPlan, { maxResults: 5, now });
+          // Сходки, которые человек видит сразу на финальном экране сохранения, помечаем просмотренными
+          const synced = await syncAndFormatMatches(user.toObject() as IUser, scored, true);
+          matchingEvents = synced.items;
+          if (matchingEvents.length > 0) {
+            draftPlan.seenEventIds = matchingEvents.map((e) => e.id);
+          }
         }
 
         user.anyaWeeklyPlan = draftPlan;
@@ -440,6 +657,7 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
           plan: formatPlanDto(draftPlan),
           shouldShowCard: false,
           matchingEvents,
+          unseenCount: 0,
           wishCreated
         });
       } catch (err) {
@@ -449,7 +667,84 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
     }
   );
 
-  // Явная просьба человека: «Напиши мне в Telegram, когда появится подходящая сходка»
+  // Отметить совпавшие сходки просмотренными в приложении (анти-дубль для бота + сброс бейджа)
+  app.post(
+    '/api/anya/weekly-plan/seen',
+    telegramAuthMiddleware as any,
+    rateLimit({ name: 'просмотр подбора Ани', windowMs: 60_000, max: 60 }),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const parsed = MarkSeenSchema.safeParse(req.body || {});
+        if (!parsed.success) return res.sendStatus(400);
+
+        const telegramId = req.telegramUser!.id;
+        const validIds = parsed.data.eventIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+        if (!validIds.length) return res.json({ ok: true });
+
+        const now = new Date();
+        await Promise.all([
+          AnyaPlanMatch.updateMany(
+            {
+              telegramId,
+              eventId: { $in: validIds.map((id) => new mongoose.Types.ObjectId(id)) },
+              seenInAppAt: { $exists: false }
+            },
+            { $set: { seenInAppAt: now } }
+          ),
+          User.updateOne(
+            { telegramId, 'anyaWeeklyPlan.when': { $exists: true } },
+            { $addToSet: { 'anyaWeeklyPlan.seenEventIds': { $each: validIds } } }
+          )
+        ]);
+
+        res.json({ ok: true });
+      } catch {
+        res.status(500).json({ error: 'Не удалось отметить просмотр' });
+      }
+    }
+  );
+
+  // Фиксация перехода по кнопке «Посмотреть сходку» из уведомления Ани в боте
+  app.post(
+    '/api/anya/weekly-plan/bot-open',
+    telegramAuthMiddleware as any,
+    rateLimit({ name: 'открытие подбора Ани из бота', windowMs: 60_000, max: 30 }),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const parsed = BotOpenSchema.safeParse(req.body || {});
+        if (!parsed.success || !mongoose.Types.ObjectId.isValid(parsed.data.eventId)) {
+          return res.sendStatus(400);
+        }
+        const telegramId = req.telegramUser!.id;
+        const eventObjId = new mongoose.Types.ObjectId(parsed.data.eventId);
+        const now = new Date();
+
+        await Promise.all([
+          AnyaPlanMatch.updateOne(
+            { telegramId, eventId: eventObjId },
+            {
+              $set: { seenInAppAt: now },
+              $setOnInsert: { reason: 'Из уведомления Ани', score: 10 }
+            },
+            { upsert: true }
+          ),
+          AnyaPlanMatch.updateOne(
+            { telegramId, eventId: eventObjId, botClickedAt: { $exists: false } },
+            { $set: { botClickedAt: now } }
+          ),
+          User.updateOne(
+            { telegramId, 'anyaWeeklyPlan.when': { $exists: true } },
+            { $addToSet: { 'anyaWeeklyPlan.seenEventIds': parsed.data.eventId } }
+          )
+        ]);
+
+        res.json({ ok: true });
+      } catch {
+        res.sendStatus(500);
+      }
+    }
+  );
+
   app.post(
     '/api/anya/weekly-plan/notify',
     telegramAuthMiddleware as any,
@@ -464,109 +759,219 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
         }
 
         user.anyaWeeklyPlan.notifyWhenFound = enabled;
-        if (enabled) {
-          user.anyaWeeklyPlan.notifiedAt = undefined;
-          user.anyaWeeklyPlan.notifiedEventId = undefined;
-        }
         await user.save();
 
         res.json({ plan: formatPlanDto(user.anyaWeeklyPlan) });
       } catch (err) {
         console.warn('⚠️ POST /api/anya/weekly-plan/notify:', (err as Error)?.message || err);
-        res.status(500).json({ error: 'Не получилось включить уведомление. Попробуй ещё раз' });
+        res.status(500).json({ error: 'Не получилось обновить настройку уведомлений' });
       }
     }
   );
 }
 
-/* ---------- Бережное разовое уведомление от Ани в Telegram ---------- */
+/* ---------- Уведомления от Ани в Telegram + обработка кнопок ---------- */
 
 const SHORT_MONTHS_RU = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const SLOT_LABELS_RU: Record<WeeklyTimeSlot, string> = {
+  morning: 'утром',
+  day: 'днём',
+  evening: 'вечером',
+  night: 'ночью'
+};
 
 function describeWhenForTelegram(plan: IAnyaWeeklyPlan): string {
-  if (plan.when === 'today') return 'на сегодня';
-  if (plan.when === 'tomorrow') return 'на завтра';
-  if (plan.when === 'weekend') return 'на выходные';
-  if (plan.when === 'dates' && plan.customDates?.length) {
+  let dayPart = 'на эту неделю';
+  if (plan.when === 'today') dayPart = 'на сегодня';
+  else if (plan.when === 'tomorrow') dayPart = 'на завтра';
+  else if (plan.when === 'weekend') dayPart = 'на выходные';
+  else if (plan.when === 'dates' && plan.customDates?.length) {
     const labels = plan.customDates.slice(0, 3).map((k) => {
       const [, m, d] = k.split('-').map(Number);
       return `${d} ${SHORT_MONTHS_RU[(m || 1) - 1]}`;
     });
-    return `на ${labels.join(', ')}${plan.customDates.length > 3 ? ` (+${plan.customDates.length - 3})` : ''}`;
+    dayPart = `на ${labels.join(', ')}${plan.customDates.length > 3 ? ` (+${plan.customDates.length - 3})` : ''}`;
   }
-  return 'на эту неделю';
+  const slotPart =
+    plan.timeSlots?.length && plan.timeSlots.length < 4
+      ? plan.timeSlots.map((s) => SLOT_LABELS_RU[s]).join(', ')
+      : '';
+  return slotPart ? `${dayPart} (${slotPart})` : dayPart;
 }
 
-function isMinskDaytime(now = new Date()): boolean {
-  const hour = new Date(now.getTime() + MINSK_OFFSET_MS).getUTCHours();
-  return hour >= 9 && hour < 22;
+function isMinskBotWindow(now = new Date()): boolean {
+  const m = toMinskDate(now);
+  const minutes = m.getUTCHours() * 60 + m.getUTCMinutes();
+  // Пишем только в комфортное дневное время: с 10:00 до 21:30 по Минску
+  return minutes >= 10 * 60 && minutes <= 21 * 60 + 30;
+}
+
+function answerTgCallback(callbackQueryId: string, text = '') {
+  if (!process.env.TELEGRAM_BOT_TOKEN) return Promise.resolve();
+  return fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ callback_query_id: callbackQueryId, ...(text ? { text } : {}) })
+  }).catch(() => {});
+}
+
+export async function handleAnyaPlanCallback(query: any): Promise<boolean> {
+  const data = String(query?.data || '');
+  if (!data.startsWith('ap:')) return false;
+
+  const fromId = Number(query?.from?.id);
+  if (!fromId) {
+    await answerTgCallback(query.id);
+    return true;
+  }
+
+  const parts = data.split(':');
+  const action = parts[1];
+
+  if (action === 'mute') {
+    await User.updateOne(
+      { telegramId: fromId, 'anyaWeeklyPlan.when': { $exists: true } },
+      { $set: { 'anyaWeeklyPlan.notifyWhenFound': false } }
+    ).catch(() => {});
+    await answerTgCallback(query.id, 'Хорошо, до следующей недели писать в боте не буду 🤗');
+    return true;
+  }
+
+  if (action === 'skip') {
+    const eventId = parts[2] || '';
+    if (mongoose.Types.ObjectId.isValid(eventId)) {
+      const now = new Date();
+      await Promise.all([
+        AnyaPlanMatch.updateOne(
+          { telegramId: fromId, eventId: new mongoose.Types.ObjectId(eventId) },
+          { $set: { dismissedAt: now, seenInAppAt: now } },
+          { upsert: true }
+        ),
+        User.updateOne({ telegramId: fromId }, { $addToSet: { hiddenEvents: eventId } })
+      ]).catch(() => {});
+    }
+    await answerTgCallback(query.id, 'Поняла, эту сходку больше не предлагаю 🤗');
+    return true;
+  }
+
+  await answerTgCallback(query.id);
+  return true;
 }
 
 let notifyRunning = false;
 
 export async function runAnyaWeeklyNotifyTick() {
-  if (notifyRunning) return;
+  if (notifyRunning || !process.env.TELEGRAM_BOT_TOKEN) return;
   const now = new Date();
-  if (!isMinskDaytime(now)) return;
+  if (!isMinskBotWindow(now)) return;
   notifyRunning = true;
 
   try {
+    const cooldownThreshold = new Date(now.getTime() - BOT_USER_COOLDOWN_MS);
     const waitingUsers = await User.find({
       'anyaWeeklyPlan.notifyWhenFound': true,
-      'anyaWeeklyPlan.notifiedAt': { $exists: false },
       'anyaWeeklyPlan.when': { $in: ['today', 'tomorrow', 'weekend', 'dates'] },
       'anyaWeeklyPlan.nextAskAt': { $gt: now },
+      $and: [
+        {
+          $or: [
+            { 'anyaWeeklyPlan.lastBotNotifyAt': { $exists: false } },
+            { 'anyaWeeklyPlan.lastBotNotifyAt': { $lte: cooldownThreshold } }
+          ]
+        },
+        {
+          $or: [
+            { 'anyaWeeklyPlan.notifiedAt': { $exists: false } },
+            { 'anyaWeeklyPlan.notifiedAt': { $lte: cooldownThreshold } }
+          ]
+        }
+      ],
       canMessage: { $ne: false },
       isBanned: { $ne: true }
     })
-      .limit(40)
+      .limit(45)
       .lean<IUser[]>();
 
     for (const user of waitingUsers) {
       const plan = user.anyaWeeklyPlan;
       if (!plan || plan.when === 'unsure') continue;
 
-      const seenIds = new Set(plan.seenEventIds || []);
-      const matches = await findMatchingEventsForPlan(user, plan);
-      const best = matches.find(
-        (ev) => !seenIds.has(ev.id) && new Date(ev.dateTime).getTime() - now.getTime() >= NOTIFY_MIN_LEAD_MS
-      );
-      if (!best) continue;
+      const scored = await computeScoredMatches(user, plan, { forBot: true, maxResults: 6, now });
+      if (!scored.length) continue;
 
+      const existingMatches = await AnyaPlanMatch.find({
+        telegramId: user.telegramId,
+        eventId: { $in: scored.map((s) => s.ev._id) }
+      }).lean<IAnyaPlanMatch[]>();
+      const matchMap = new Map(existingMatches.map((m) => [String(m.eventId), m]));
+      const legacySeen = new Set((plan.seenEventIds || []).map(String));
+
+      // Ищем лучшую сходку, которую человек ещё не видел ни в приложении, ни в боте
+      const candidate = scored.find((s) => {
+        const id = String(s.ev._id);
+        if (legacySeen.has(id) || plan.notifiedEventId === id) return false;
+        const m = matchMap.get(id);
+        if (m?.seenInAppAt || m?.botSentAt || m?.dismissedAt) return false;
+        return true;
+      });
+
+      if (!candidate) continue;
+      const evDoc = candidate.ev;
+      const evIdStr = String(evDoc._id);
+
+      // Атомарно бронируем право отправить уведомление этому человеку (не чаще раза в 24 часа)
       const claimed = await User.updateOne(
         {
           telegramId: user.telegramId,
           'anyaWeeklyPlan.notifyWhenFound': true,
-          'anyaWeeklyPlan.notifiedAt': { $exists: false }
+          $or: [
+            { 'anyaWeeklyPlan.lastBotNotifyAt': { $exists: false } },
+            { 'anyaWeeklyPlan.lastBotNotifyAt': { $lte: cooldownThreshold } }
+          ]
         },
         {
           $set: {
+            'anyaWeeklyPlan.lastBotNotifyAt': now,
             'anyaWeeklyPlan.notifiedAt': now,
-            'anyaWeeklyPlan.notifiedEventId': best.id
+            'anyaWeeklyPlan.notifiedEventId': evIdStr
+          },
+          $addToSet: {
+            'anyaWeeklyPlan.seenEventIds': evIdStr
           }
         }
       );
       if (!claimed.modifiedCount) continue;
 
-      const evDoc = await Event.findById(best.id).lean<IEvent>();
-      if (!evDoc || !evDoc.isActive) continue;
+      await AnyaPlanMatch.updateOne(
+        { telegramId: user.telegramId, eventId: evDoc._id },
+        {
+          $set: {
+            reason: candidate.reason,
+            score: candidate.score,
+            botSentAt: now
+          }
+        },
+        { upsert: true }
+      ).catch(() => {});
 
       const name = escapeHtml(user.firstName || 'Привет');
-      const title = escapeHtml(evDoc.title);
-      const whenText = formatWhen(evDoc.dateTime);
-      const place = evDoc.locationName ? `\n📍 ${escapeHtml(evDoc.locationName)}` : '';
+      const whenPhrase = escapeHtml(describeWhenForTelegram(plan));
       const text = [
-        `🤗 <b>${name}, появилась сходка под твои планы ${escapeHtml(describeWhenForTelegram(plan))}!</b>`,
+        `🤗 <b>${name}, нашла сходку как раз под твоё время ${whenPhrase}!</b>`,
         '',
-        `<b>${title}</b>`,
-        `🗓 ${whenText}${place}`,
+        eventSummaryHtml(evDoc),
+        `✨ <i>${escapeHtml(candidate.reason)}</i>`,
         '',
-        'Если помнишь, я обещала позвать, когда появится что-то интересное под твоё время. Заглянешь?'
+        'Обещала позвать, если появится что-то интересное для тебя. Заглянешь?'
       ].join('\n');
 
-      await sendWithButtons(user.telegramId, text, [[{ text: 'Посмотреть сходку', path: eventAppPath(evDoc) }]]).catch(
-        () => {}
-      );
+      await sendWithButtons(user.telegramId, text, [
+        [{ text: 'Посмотреть сходку', path: `${eventAppPath(evDoc)}&ap=1` }],
+        [
+          { text: '🙈 Не моё', data: `ap:skip:${evIdStr}` },
+          { text: '🔕 Пауза на неделю', data: 'ap:mute' }
+        ]
+      ]).catch(() => {});
     }
   } catch (err) {
     console.warn('⚠️ Anya weekly notify loop:', (err as Error)?.message || err);
@@ -576,6 +981,50 @@ export async function runAnyaWeeklyNotifyTick() {
 }
 
 export function startAnyaWeeklyNotifyLoop() {
-  setTimeout(() => void runAnyaWeeklyNotifyTick(), 3 * 60 * 1000);
+  setTimeout(() => void runAnyaWeeklyNotifyTick(), 2 * MIN_MS);
   setInterval(() => void runAnyaWeeklyNotifyTick(), NOTIFY_LOOP_MS);
+}
+
+/* ---------- Статистика для /stats ---------- */
+
+export async function anyaPlanStatsLines(since: Date): Promise<string[]> {
+  const now = new Date();
+  const [activePlans, unsurePlans, mutedPlans, appSeenCount, botSentDocs, botClickedCount, dismissedCount] =
+    await Promise.all([
+      User.countDocuments({
+        'anyaWeeklyPlan.when': { $in: ['today', 'tomorrow', 'weekend', 'dates'] },
+        'anyaWeeklyPlan.nextAskAt': { $gt: now }
+      }),
+      User.countDocuments({
+        'anyaWeeklyPlan.when': 'unsure',
+        'anyaWeeklyPlan.nextAskAt': { $gt: now }
+      }),
+      User.countDocuments({
+        'anyaWeeklyPlan.when': { $in: ['today', 'tomorrow', 'weekend', 'dates'] },
+        'anyaWeeklyPlan.nextAskAt': { $gt: now },
+        'anyaWeeklyPlan.notifyWhenFound': false
+      }),
+      AnyaPlanMatch.countDocuments({ seenInAppAt: { $gte: since } }),
+      AnyaPlanMatch.find({ botSentAt: { $gte: since } }, { telegramId: 1, eventId: 1 }).lean(),
+      AnyaPlanMatch.countDocuments({ botClickedAt: { $gte: since } }),
+      AnyaPlanMatch.countDocuments({ dismissedAt: { $gte: since } })
+    ]);
+
+  if (!activePlans && !unsurePlans && !appSeenCount && !botSentDocs.length) return [];
+
+  // Сколько получателей реально записались на присланную или показанную Аней сходку
+  let joinedAfterBot = 0;
+  if (botSentDocs.length > 0) {
+    const evIds = [...new Set(botSentDocs.map((d) => String(d.eventId)))].map((id) => new mongoose.Types.ObjectId(id));
+    const evs = await Event.find({ _id: { $in: evIds } }, { participants: 1 }).lean<IEvent[]>();
+    const pMap = new Map(evs.map((e) => [String(e._id), new Set((e.participants || []).map((p) => p.telegramId))]));
+    for (const d of botSentDocs) {
+      if (pMap.get(String(d.eventId))?.has(d.telegramId)) joinedAfterBot += 1;
+    }
+  }
+
+  return [
+    `🤗 <b>Подбор от Ани (свободное время)</b>: активных планов ${activePlans} (пауза в боте ${mutedPlans}) · «пока не знаю» ${unsurePlans}`,
+    `Совпадения за 30 дн.: увидели в приложении ${appSeenCount} · бот прислал ${botSentDocs.length} -> открыли ${botClickedCount} -> записались ${joinedAfterBot}${dismissedCount ? ` · скрыли ${dismissedCount}` : ''}`
+  ];
 }

@@ -13,6 +13,7 @@ import { invitationStats } from './invitationMetrics';
 import { meetupStatsLines } from './meetupMetrics';
 import { BOT_ACCESS_TEXTS, USERNAME_TEXTS } from './texts';
 import { wishStatsLines } from './wishes';
+import { anyaPlanStatsLines } from './anyaWeeklyPlan';
 import { nudgeStatsLines } from './nudges';
 import { gameStatsLines } from './games';
 import { seaStatsLines } from './sea';
@@ -239,6 +240,7 @@ export async function buildStats(): Promise<string> {
     User.countDocuments({ ...real, lastActiveAt: { $gte: ago(7) }, canMessage: { $exists: false } })
   ]);
   const wishLines = await wishStatsLines(ago(30));
+  const anyaPlanLines = await anyaPlanStatsLines(ago(30)).catch(() => [] as string[]);
   const nudgeLines = await nudgeStatsLines(ago(30));
   const gameLines = [
     ...(await gameStatsLines().catch(() => [] as string[])),
@@ -303,6 +305,7 @@ export async function buildStats(): Promise<string> {
     ...invitationLines,
     ``,
     ...wishLines,
+    ...(anyaPlanLines.length ? [``, ...anyaPlanLines] : []),
     ``,
     ...(serialLines.length ? [...serialLines, ``] : []),
     ...nudgeLines,

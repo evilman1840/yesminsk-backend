@@ -22,6 +22,7 @@ import { sendWithButtons, Btn } from './wishes';
 import { meetupCreatePath } from './eventTemplates';
 import { captureAnalytics } from './analytics';
 import { RecruitPing } from './recruitHelp';
+import { getAnyaPlanForYouItems } from './anyaWeeklyPlan';
 import { cleanQuestionnaire } from './profile/validation';
 import { legacyActivities, QUESTIONNAIRE_VERSION, questionnaireCount } from './profile/questionnaire';
 
@@ -1886,6 +1887,7 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
             goal: 1,
             goals: 1,
             questionnaire: 1,
+            anyaWeeklyPlan: 1,
             hiddenEvents: 1,
             blockedUsers: 1
           }
@@ -1915,6 +1917,15 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
       let unseenCount = 0;
 
       if (me) {
+        const anyaPlanItems = await getAnyaPlanForYouItems(me, formatEvent, now).catch(() => []);
+        for (const item of anyaPlanItems) {
+          const id = String(item.event?.id || '');
+          if (!id || items.length >= maxItems || includedIds.has(id)) continue;
+          includedIds.add(id);
+          if (!item.seen) unseenCount += 1;
+          items.push(item);
+        }
+
         const wishEvents = await Promise.all(activeWishes.map(async wish => ({ wish, events: await wishMeetups(wish, me, now).catch(() => []) })));
         for (const { wish, events } of wishEvents) {
           for (const event of events) {

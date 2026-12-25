@@ -61,6 +61,7 @@ export interface IAnyaWeeklyPlan {
   wishId?: string;
   seenEventIds?: string[];
   notifyWhenFound?: boolean;
+  lastBotNotifyAt?: Date;
   notifiedAt?: Date;
   notifiedEventId?: string;
   updatedAt: Date;
@@ -368,6 +369,7 @@ const UserSchema = new Schema<IUser>(
           wishId: { type: String },
           seenEventIds: { type: [String], default: undefined },
           notifyWhenFound: { type: Boolean, default: false },
+          lastBotNotifyAt: { type: Date },
           notifiedAt: { type: Date },
           notifiedEventId: { type: String },
           updatedAt: { type: Date, required: true },
