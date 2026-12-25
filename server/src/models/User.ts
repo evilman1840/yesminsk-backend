@@ -52,6 +52,18 @@ export interface IAnyaPlaster {
   updatedAt?: Date;
 }
 
+export interface IAnyaWeeklyPlan {
+  when: 'today' | 'tomorrow' | 'weekend' | 'unsure';
+  mood?: 'coffee' | 'walk' | 'games' | 'people' | 'anything';
+  comfort?: 'duo' | 'small' | 'big' | 'meet_at_door';
+  wishId?: string;
+  notifyWhenFound?: boolean;
+  notifiedAt?: Date;
+  notifiedEventId?: string;
+  updatedAt: Date;
+  nextAskAt: Date;
+}
+
 export interface IUser extends Document {
   telegramId: number;
   username?: string;
@@ -159,6 +171,7 @@ export interface IUser extends Document {
   waveNotify?: { day?: string; sent?: number; pending?: number; lastQueuedAt?: Date; digestDay?: string };
   waveLimitDays?: string[]; // дни (по Минску, 'YYYY-MM-DD'), когда человек упёрся в дневной лимит 👋 — для /stats
   anyaPlaster?: IAnyaPlaster;
+  anyaWeeklyPlan?: IAnyaWeeklyPlan;
   plasterWelcomeSeenAt?: Date;
   boundariesAckAt?: Date;
   lastActiveAt: Date;
@@ -333,6 +346,23 @@ const UserSchema = new Schema<IUser>(
           interviewCompletedAt: { type: Date },
           generatedAt: { type: Date },
           updatedAt: { type: Date }
+        },
+        { _id: false }
+      ),
+      default: undefined
+    },
+    anyaWeeklyPlan: {
+      type: new Schema(
+        {
+          when: { type: String, enum: ['today', 'tomorrow', 'weekend', 'unsure'], required: true },
+          mood: { type: String, enum: ['coffee', 'walk', 'games', 'people', 'anything'] },
+          comfort: { type: String, enum: ['duo', 'small', 'big', 'meet_at_door'] },
+          wishId: { type: String },
+          notifyWhenFound: { type: Boolean, default: false },
+          notifiedAt: { type: Date },
+          notifiedEventId: { type: String },
+          updatedAt: { type: Date, required: true },
+          nextAskAt: { type: Date, required: true }
         },
         { _id: false }
       ),

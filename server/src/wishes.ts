@@ -2,7 +2,7 @@ import { wishWindowCounts } from './wishCounts';
 import { Express, Response } from 'express';
 import mongoose from 'mongoose';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
-import { Wish, WishGroup, IWish, IWishGroup, WISH_WINDOWS, WishWindow } from './models/Wish';
+import { Wish, WishGroup, IWish, IWishGroup, WISH_WINDOWS, WishWindow, WISH_COMFORTS, WishComfort } from './models/Wish';
 import { EventTemplate, IEventTemplate, CUSTOM_TEMPLATE_KEY } from './models/EventTemplate';
 import { Event, IEvent } from './models/Event';
 import { Place } from './models/Place';
@@ -246,7 +246,7 @@ export const setAfterMatch = (fn: (groupId: unknown) => Promise<void>) => {
 
 export async function createWish(
   telegramId: number,
-  input: { kind?: unknown; sport?: unknown; timeWindow?: unknown; placeId?: unknown },
+  input: { kind?: unknown; sport?: unknown; timeWindow?: unknown; placeId?: unknown; comfort?: unknown },
   source: 'app' | 'link'
 ): Promise<{ wish?: IWish; sameCount?: number; error?: string; atLimit?: boolean }> {
   const isCustom = String(input.kind || '') === CUSTOM_WISH;
@@ -279,7 +279,20 @@ export async function createWish(
   if ((await Wish.countDocuments(live)) >= MAX_ACTIVE) return { error: T.tooMany(MAX_ACTIVE), atLimit: true };
 
   const [windowStart, windowEnd] = wishWindow(timeWindow, now);
-  const wish = await Wish.create({ telegramId, kind: kindKey, sport, timeWindow, windowStart, windowEnd, placeId, source });
+  const comfortVal = WISH_COMFORTS.includes(String(input.comfort || '') as WishComfort)
+    ? (String(input.comfort) as WishComfort)
+    : undefined;
+  const wish = await Wish.create({
+    telegramId,
+    kind: kindKey,
+    sport,
+    timeWindow,
+    windowStart,
+    windowEnd,
+    placeId,
+    ...(comfortVal ? { comfort: comfortVal } : {}),
+    source
+  });
 
   // Сколько ещё людей рядом хотят того же (для подтверждения в приложении)
   const meForCount = await User.findOne({ telegramId }, { cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1 }).lean();

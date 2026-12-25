@@ -55,6 +55,7 @@ import { setupMeetupSurveyRoutes } from './meetupSurvey';
 import { setupSerialRoutes } from './serial';
 import { registerIskraRoutes } from './iskraTip';
 import { anyaPlasterOpenFor, formatOwnAnyaPlaster, formatPublicAnyaPlaster, setupAnyaPlasterRoutes } from './anyaPlaster';
+import { setupAnyaWeeklyPlanRoutes, startAnyaWeeklyNotifyLoop } from './anyaWeeklyPlan';
 import { banGuard, setupModerationRoutes, reportStopWords, BANNED_ERROR, notifyAdmins, notifyLiveStatusReview, pastAccountLine } from './moderation';
 import { liveStatusReviewReason } from './liveStatusModeration';
 import { pastAccount } from './deletedAccounts';
@@ -3004,6 +3005,7 @@ setupPhotoRoutes(app);
 
 // «Хочу сходить»
 setupWishRoutes(app);
+setupAnyaWeeklyPlanRoutes(app);
 
 // «👯 Пойдём на сходку вместе»: позвать знакомого из «На связи»
 setupBuddyRoutes(app, formatEvent);
@@ -3045,6 +3047,7 @@ app.listen(PORT, () => {
   startFeedbackLoop();
   startDonationSupportLoop();
   startWishLoop();
+  startAnyaWeeklyNotifyLoop();
   startMeetupHelp();
   ensureHostStats();
   startBuddyLoop();

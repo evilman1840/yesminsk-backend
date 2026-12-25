@@ -7,6 +7,8 @@ import { Schema, model, Document, Types } from 'mongoose';
 
 export const WISH_WINDOWS = ['today', 'tomorrow', 'weekend', 'week'] as const;
 export type WishWindow = (typeof WISH_WINDOWS)[number];
+export const WISH_COMFORTS = ['duo', 'small', 'big', 'meet_at_door'] as const;
+export type WishComfort = (typeof WISH_COMFORTS)[number];
 export const WISH_STATUSES = ['active', 'matched', 'fulfilled', 'expired', 'cancelled'] as const;
 export type WishStatus = (typeof WISH_STATUSES)[number];
 
@@ -21,6 +23,7 @@ export interface IWish extends Document {
   windowStart: Date;
   windowEnd: Date;
   placeId?: string;      // пусто — где угодно
+  comfort?: WishComfort; // как комфортнее (из еженедельной карточки Ани)
   status: WishStatus;
   source: 'app' | 'link'; // из приложения или по ссылке из поста
   groupId?: Types.ObjectId;
@@ -44,6 +47,7 @@ const WishSchema = new Schema<IWish>(
     windowStart: { type: Date, required: true },
     windowEnd: { type: Date, required: true, index: true },
     placeId: { type: String },
+    comfort: { type: String, enum: WISH_COMFORTS },
     status: { type: String, enum: WISH_STATUSES, default: 'active', index: true },
     source: { type: String, enum: ['app', 'link'], default: 'app' },
     groupId: { type: Schema.Types.ObjectId, index: true },
