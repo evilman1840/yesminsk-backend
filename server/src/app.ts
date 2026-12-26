@@ -1246,15 +1246,19 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
         : candidates;
       const selected = orderedMap.slice(offset, offset + pageLimit);
       const selectedIds = selected.map((u) => u.telegramId);
+      const mapDetailFields = {
+        ...MAP_DETAIL_USER_FIELDS,
+        ...(plasterVisible ? { anyaPlaster: 1 } : {})
+      };
       const [detailDocs, flags] = await Promise.all([
-        selectedIds.length ? User.find({ telegramId: { $in: selectedIds } }, MAP_DETAIL_USER_FIELDS).lean() : Promise.resolve([]),
+        selectedIds.length ? User.find({ telegramId: { $in: selectedIds } }, mapDetailFields).lean() : Promise.resolve([]),
         getReactionFlags(tgUser.id, selectedIds)
       ]);
       const detailById = new Map((detailDocs as any[]).map((d: any) => [d.telegramId, d]));
       const users = selected.map((u) => ({ ...u, ...(detailById.get(u.telegramId) || {}) }));
       formatted = users.map((u) => ({
         ...formatPublicUser(u, currentUser, flags.get(u.telegramId)),
-        _mapLite: true
+        _mapNoGallery: true
       }));
     } else {
       const ids = candidates.map((u) => u.telegramId);
