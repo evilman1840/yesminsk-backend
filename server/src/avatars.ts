@@ -99,7 +99,7 @@ export async function syncAllEventAvatars() {
   }
 }
 
-// Исходник загруженного фото профиля (для проверки лица)
+// Исходник загруженного фото профиля
 export async function avatarBytes(telegramId: number): Promise<Buffer | null> {
   const stored = await Avatar.findOne({ telegramId }, { data: 1 }).lean();
   const m = stored?.data?.match(/^data:image\/[\w.+-]+;base64,(.+)$/s);

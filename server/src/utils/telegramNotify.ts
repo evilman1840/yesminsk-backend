@@ -61,7 +61,7 @@ export async function sendTelegramMessage(
     });
     if (!res.ok) {
       const data: any = await res.json().catch(() => ({}));
-      console.warn(`⚠️ Уведомление для ${chatId} не доставлено:`, data?.description || res.status);
+      console.warn(`⚠️ Уведомление не доставлено:`, data?.description || res.status);
       if (res.status === 403) markCannotMessage(chatId);
       return false;
     }

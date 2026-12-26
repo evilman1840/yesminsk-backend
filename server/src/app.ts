@@ -1,3 +1,4 @@
+import { legalAcceptance, LEGAL_VERSION } from './legalVersion';
 import { setupDonationSupportRoutes, startDonationSupportLoop } from './donationSupport';
 import { setupMeetupHelp, startMeetupHelp, hostStats, welcome, reminderTime, timeRequestsSummary, myTimeRequestOf, notifyTimeRequestersOnReschedule, notifyTimeRequestersOnRepeat } from './meetupHelp';
 import { setupEventLikeRoutes } from './eventLikes';
@@ -97,7 +98,6 @@ import { EVENT_MESSAGE_TEXTS, BOT_ACCESS_TEXTS, WAVE_GATE_TEXTS } from './texts'
 import { setupHelloRoutes, startHelloLoop } from './hello';
 import { Wish, WishGroup, WISH_WINDOWS, WishWindow } from './models/Wish';
 import { theirPreferencesAllow } from './preferences';
-import { refreshFaceCheck, backfillFaceChecks } from './faceCheck';
 import { startNudgeLoop } from './nudges';
 import { startProposalLoop, setupProposalRoutes, fixAutoMeetupHosts } from './proposals';
 import { setupAccountRoutes } from './account';
@@ -119,7 +119,7 @@ dotenv.config();
 import compression from 'compression';
 import { trafficMeter, startTrafficReport } from './middleware/traffic';
 import { avatarFor, setupAvatarRoutes, storeAvatar, isOwnAvatarLink, moveAvatarsOut, syncEventAvatars, syncAllEventAvatars, replaceOldStubAvatar, NO_PHOTO } from './avatars';
-import { LEGAL_VERSION, legalVisibleQuery, removeNonConsented } from './legal';
+import { legalVisibleQuery, removeNonConsented } from './legal';
 import { registerAvatarUpload } from './photoModeration';
 import { needsRecruitHelp, startRecruitLoop } from './recruitHelp';
 import { startNearbyLoop, setupNearbyRoutes, nearbySettingsOf } from './nearbyInvite';
@@ -141,7 +141,7 @@ app.use((req, res, next) => {
   const started = Date.now();
   res.on('finish', () => {
     const ms = Date.now() - started;
-    if (ms > 1500 || res.statusCode >= 500) console.log(`🐢 ${req.method} ${req.path} ${res.statusCode} ${ms} мс`);
+    if (ms > 1500 || res.statusCode >= 500) console.log(`🐢 ${req.method} ${req.route?.path || '[route]'} ${res.statusCode} ${ms} мс`);
   });
   next();
 });
@@ -183,7 +183,6 @@ connectDb()
     removeNonConsented();
     seedEventTemplates();
     rememberWaveLimitLaunch();
-    setTimeout(backfillFaceChecks, 60 * 1000); // проверка лиц на фото — когда сервер уже разогрелся
   })
   .catch((err: any) => console.warn('⚠️ Ошибка подключения MongoDB:', err?.message || err));
 
@@ -438,11 +437,8 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
     userObj.locationManual = Boolean(user.locationManual);
     userObj.photos = (user.photos || []).map(photoUrl); // ещё фото в анкете — адресами
     userObj.avatarUrl = avatarFor(user.telegramId, user.avatarUrl);
-    // Видно ли лицо на главном фото: ok / no / pending (ещё проверяем)
-    userObj.faceStatus = user.faceCheckedFor === (user.avatarUrl || '') ? (user.hasFacePhoto ? 'ok' : 'no') : 'pending';
     delete userObj.faceCheckedFor;
     delete userObj.hasFacePhoto;
-    if (!isDraft && userObj.faceStatus === 'pending') refreshFaceCheck(user.telegramId).catch(() => {});
     userObj.analyticsAvailable = analyticsAvailableFor(user.telegramId);
     userObj.isAdmin = isAdmin(user.telegramId); // модератор: может удалять любые сходки
     userObj.gamesOpen = process.env.GAMES_OPEN === '1' || userObj.isAdmin; // вкладка «Игры» и человечки на карте
@@ -520,13 +516,14 @@ app.post('/api/users/bot-access', telegramAuthMiddleware as any, async (req: Aut
 // Принять новую редакцию Соглашения и Политики (зарегистрированные раньше)
 app.post('/api/users/accept-legal', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    if (req.body?.version !== LEGAL_VERSION) {
+    const accepted = legalAcceptance(req.body, req.body?.version);
+    if (!accepted) {
       return res.status(400).json({ error: 'Открой приложение заново, чтобы увидеть актуальные условия' });
     }
     const telegramId = req.telegramUser!.id;
     const result = await User.updateOne(
       { telegramId, hasAgreedToRules: true },
-      { $set: { legalVersion: LEGAL_VERSION, legalAcceptedAt: new Date() } }
+      { $set: accepted }
     );
     if (!result.matchedCount) return res.status(404).json({ error: 'Аккаунт не найден' });
     invalidateAnalyticsUser(telegramId);
@@ -541,11 +538,12 @@ app.post('/api/users/accept-legal', telegramAuthMiddleware as any, async (req: A
 app.post('/api/users/agree-rules', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const tgUser = req.telegramUser!;
-    if (req.body?.legalVersion !== LEGAL_VERSION) {
+    const accepted = legalAcceptance(req.body, req.body?.legalVersion);
+    if (!accepted) {
       return res.status(400).json({ error: 'Открой приложение заново, чтобы увидеть актуальные условия' });
     }
     if (await DeletedAccountBan.exists({ _id: tgUser.id })) return res.status(403).json({ error: BANNED_ERROR });
-    const acceptance = { hasAgreedToRules: true, legalVersion: LEGAL_VERSION, legalAcceptedAt: new Date() };
+    const acceptance = { hasAgreedToRules: true, ...accepted };
     // Заголовок уже проверен telegramAuthMiddleware. Поддерживаем ссылку и для старого клиента.
     const initData = req.get('x-telegram-init-data');
     const startParam = new URLSearchParams(initData).get('start_param');
@@ -783,8 +781,6 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
     }
     // Новое фото — сразу и в сходках, где человек организатор или участник
     if (updateData.avatarUrl) syncEventAvatars(tgUser.id, updateData.avatarUrl).catch((err) => console.warn('⚠️ Фото в сходках:', err?.message || err));
-    // Новое фото — проверяем, видно ли на нём лицо (для «Только с теми, у кого есть фото»)
-    if (updateData.avatarUrl) refreshFaceCheck(tgUser.id).catch(() => {});
 
     captureAnalytics(tgUser.id,'gulyai_profile_saved');
     if (updateData.questionnaire && questionnaireCount(updateData.questionnaire)>0 && JSON.stringify(prevTexts?.questionnaire)!==JSON.stringify(updateData.questionnaire)) {
@@ -1116,7 +1112,7 @@ app.get('/api/users/nearby-count', telegramAuthMiddleware as any, async (req: Au
     const scopeAll = req.query.scope === 'all';
     const currentUser = await User.findOne(
       { telegramId: tgUser.id },
-      { blockedUsers: 1, skipped: 1, gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, hasFacePhoto: 1, photosHidden: 1, locationExact: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1, hasAgreedToRules: 1, openToSerious: 1 }
+      { blockedUsers: 1, skipped: 1, gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, avatarUrl: 1, photosHidden: 1, locationExact: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1, hasAgreedToRules: 1, openToSerious: 1 }
     ).lean();
     const cityStatus = await cityStatusForUser(currentUser);
     const query = nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined);
@@ -1837,7 +1833,7 @@ async function notifyPlaceSavers(event: IEvent) {
     );
     await new Promise((r) => setTimeout(r, 60));
   }
-  if (savers.length) console.log(`🔖 Сходка в «${place.name}»: написали ${savers.length} сохранившим`);
+  if (savers.length) console.log(`🔖 Сходка: написали ${savers.length} сохранившим`);
 }
 
 // Получить список событий
@@ -2945,7 +2941,7 @@ app.get('/api/users/seed', async (_req: Request, res: Response) => {
 
 // Проверка, что сервер жив (для «будильника», который не даёт серверу уснуть)
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, invitationMetricsVersion: 1, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, belarusCitiesVersion: 1, meetupHelpVersion: 1, wishWindowCountsVersion: 1, time: new Date().toISOString() });
+  res.json({ ok: true, legalVersion: LEGAL_VERSION, release: process.env.RENDER_GIT_COMMIT?.slice(0, 12), questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, invitationMetricsVersion: 1, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, belarusCitiesVersion: 1, meetupHelpVersion: 1, wishWindowCountsVersion: 1, time: new Date().toISOString() });
 });
 
 // Product analytics: authenticated, allowlisted, and opt-in through the current privacy notice.

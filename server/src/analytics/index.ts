@@ -47,6 +47,9 @@ async function identity(id: number): Promise<string | null> {
 }
 function envelope(id: string, event: string, props: AnalyticsProperties, uuid: string = randomUUID(), at = Date.now(), session?: string): PostHogEvent {
   const clean = cleanProperties(props, event);
+  // Keep conversion counts, never transmit raw meetup references or payment amounts.
+  delete clean.meetup_id;
+  delete clean.donation_rub;
   return { uuid,event,distinct_id:id,timestamp:new Date(at).toISOString(),properties:{...clean,...(clean.screen ? {screen_label:SCREEN_LABELS[clean.screen]} : {}),...(clean.element ? {element_label:ELEMENT_LABELS[clean.element]} : {}),...(clean.partner_id ? {partner_label:PARTNER_LABELS[clean.partner_id]} : {}),...(clean.iskra_action ? {iskra_action_label:ISKRA_ACTION_LABELS[clean.iskra_action]} : {}),...(session && UUID.test(session) ? { $session_id:session } : {}),$process_person_profile:false,$geoip_disable:true,$ip:null,app:'gulyai',analytics_schema:1,origin:SERVER_EVENTS.includes(event as any)?'server':'client'} };
 }
 /** Safe to call after a successful mutation; failures never change the business result. */

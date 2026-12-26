@@ -109,12 +109,13 @@ test('server boundary uses random identity, suppresses excluded/no-consent accou
    await new Promise(resolve => setImmediate(resolve));
    await analytics.shutdownAnalytics();
    assert.deepEqual(batches[1].batch.map(item => [item.event, item.properties.meetup_id]), [
-     ['gulyai_meetup_opened', meetupId],
-     ['gulyai_element_clicked', meetupId],
+     ['gulyai_meetup_opened', undefined],
+     ['gulyai_element_clicked', undefined],
      ['gulyai_element_clicked', undefined],
      ['gulyai_meetup_opened', undefined],
-     ['gulyai_meetup_joined', meetupId],
+     ['gulyai_meetup_joined', undefined],
    ]);
+   assert.ok(!JSON.stringify(batches[1]).includes(meetupId));
    assert.ok(batches[1].batch.every(item => item.distinct_id === captured.distinct_id));
    assert.ok(status.every(n=>n===204));
  } finally {delete require.cache[userModule];global.fetch=originalFetch;await analytics.shutdownAnalytics();}

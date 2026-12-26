@@ -1,3 +1,5 @@
+import { approvedPayload, type AnyaAiFeature } from './anyaPrivacy';
+export type { AnyaAiFeature } from './anyaPrivacy';
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { Schema, model } from 'mongoose';
@@ -16,7 +18,6 @@ export const GEMINI_PRIMARY_MODEL = process.env.ANYA_GEMINI_MODEL || 'gemini-4-c
 export const CLAUDE_SONNET_MODEL = process.env.ISKRA_MODEL || 'claude-sonnet-5-5';
 export const CLAUDE_HAIKU_MODEL = 'claude-haiku-5-5';
 
-export type AnyaAiFeature = 'map_tip' | 'chat_opening' | 'chat_followup' | 'threads_post' | 'anya_plaster' | 'anya_plaster_ask' | 'anya_plaster_synergy';
 
 interface IAnyaAiDailyStat {
   day: string; // YYYY-MM-DD (UTC)
@@ -220,7 +221,7 @@ async function callGeminiStructured<T>(params: {
   const parsedJson = JSON.parse(textPart);
   const checked = params.schema.safeParse(parsedJson);
   if (!checked.success) {
-    console.warn(`[anyaAi:${params.feature}] Gemini schema mismatch:`, checked.error.issues[0]?.message);
+    console.warn(`[anyaAi:${params.feature}] Gemini schema mismatch:`, 'invalid response');
     return null;
   }
   return checked.data;
@@ -280,7 +281,7 @@ async function callClaudeStructured<T>(params: {
       }
       return null;
     } catch (err: any) {
-      console.warn(`[anyaAi:${params.feature}] Claude ${modelName} error:`, err?.message || err);
+      console.warn(`[anyaAi:${params.feature}] Claude ${modelName} error:`, 'request failed');
     }
   }
   return null;
@@ -304,7 +305,12 @@ export async function generateAnyaStructured<T>(params: {
   timeoutMs?: number;
   claudeHaikuFallbackOnly?: boolean;
 }): Promise<{ data: T; provider: 'gemini' | 'claude' } | null> {
-  const userJson = JSON.stringify(compactJsonPayload(params.payload));
+  const approved = approvedPayload(params.feature, params.payload);
+  if (!approved) {
+    console.warn('[anyaAi] Blocked unexpected request fields');
+    return null;
+  }
+  const userJson = JSON.stringify(compactJsonPayload(approved));
 
   if (process.env.GEMINI_API_KEY) {
     try {
@@ -320,7 +326,7 @@ export async function generateAnyaStructured<T>(params: {
         return { data: geminiOut, provider: 'gemini' };
       }
     } catch (err: any) {
-      console.warn(`[anyaAi:${params.feature}] Gemini (${GEMINI_PRIMARY_MODEL}) error, falling back to Claude:`, err?.message || err);
+      console.warn(`[anyaAi:${params.feature}] Gemini (${GEMINI_PRIMARY_MODEL}) error, falling back to Claude:`, 'request failed');
     }
   }
 

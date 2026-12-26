@@ -169,7 +169,7 @@ async function inviteNearby(ev: IEvent, now: number) {
   if (freeSeats(ev) <= 0) return;
 
   const hostId = ev.creator.telegramId;
-  const host = await User.findOne({ telegramId: hostId }, { gender: 1, age: 1, blockedUsers: 1, hasFacePhoto: 1, photosHidden: 1, photoOnly: 1 }).lean();
+  const host = await User.findOne({ telegramId: hostId }, { gender: 1, age: 1, blockedUsers: 1, avatarUrl: 1, photosHidden: 1, photoOnly: 1 }).lean();
   const already = await RecruitPing.distinct('toId', { eventId: ev._id });
   const skip = [...new Set<number>([hostId, ...ev.participants.map((p) => p.telegramId), ...(ev.cancellations || []).map((c) => c.telegramId), ...already.map(Number), ...(host?.blockedUsers || [])])];
 
@@ -297,7 +297,7 @@ async function runNearby() {
       dateTime: { $gt: new Date(now + MIN_AHEAD) }
     });
     for (const ev of events) {
-      await inviteNearby(ev, now).catch((err) => console.warn(`⚠️ «Сходки рядом», сходка ${ev._id}:`, err?.message || err));
+      await inviteNearby(ev, now).catch((err) => console.warn(`⚠️ «Сходки рядом»:`, err?.message || err));
     }
   } finally {
     running = false;

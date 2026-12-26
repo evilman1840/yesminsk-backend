@@ -98,7 +98,7 @@ export function rateLimit(opts: { windowMs: number; max: number; name: string; s
     }
     entry.count++;
     if (entry.count > opts.max) {
-      if (entry.count === opts.max + 1) console.warn(`🚦 Лимит «${opts.name}»: ${key}`);
+      if (entry.count === opts.max + 1) console.warn(`🚦 Лимит «${opts.name}»`);
       res.setHeader('Retry-After', String(Math.ceil((entry.resetAt - now) / 1000)));
       return res.status(429).json({ error: 'Слишком много запросов. Подожди минутку и попробуй снова' });
     }

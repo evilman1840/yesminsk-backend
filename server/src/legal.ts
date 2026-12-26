@@ -8,7 +8,7 @@ export { LEGAL_VERSION } from './legalVersion';
  * Обновили редакцию: поменяйте LEGAL_VERSION в legalVersion.ts и во фронте и сдвиньте LEGAL_GRACE_UNTIL
  * на ~2 недели вперёд — столько анкеты не принявших ещё видны другим
  */
-export const LEGAL_GRACE_UNTIL = new Date('2026-12-11T00:00:00+03:00');
+export const LEGAL_GRACE_UNTIL = new Date('2027-01-09T00:00:00+03:00');
 
 // Условие для показа анкеты другим: после льготного срока — только принявшие текущую редакцию
 export const legalVisibleQuery = (): Record<string, any> => (Date.now() > LEGAL_GRACE_UNTIL.getTime() ? { legalVersion: LEGAL_VERSION } : {});

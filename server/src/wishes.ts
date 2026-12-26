@@ -622,7 +622,7 @@ export function setupWishRoutes(app: Express) {
       // и их настройки «с кем хочу общаться» (пол, возраст) допускают меня. Себя — считаем
       const meUser = await User.findOne(
         { telegramId: me },
-        { gender: 1, age: 1, blockedUsers: 1, photoOnly: 1, hasFacePhoto: 1, photosHidden: 1, cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1, hasAgreedToRules: 1 }
+        { gender: 1, age: 1, blockedUsers: 1, photoOnly: 1, avatarUrl: 1, photosHidden: 1, cityId: 1, cityName: 1, cityCenter: 1, areaName: 1, locationExact: 1, hasAgreedToRules: 1 }
       ).lean();
       const myAnchor = userAnchorLngLat(meUser);
       const cityStatus = await cityStatusForUser(meUser);

@@ -96,9 +96,9 @@ export interface IUser extends Document {
   openToSerious?: boolean;   // приватная отметка «❤️ Серьёзные отношения» (видят только те, у кого тоже true)
   openToCasual?: boolean;    // приватная отметка «🔥 Близость без обязательств» (только в чате при совпадении у обоих)
   casualPace?: CasualPace;   // выбранный темп для близости без обязательств
-  photoOnly?: boolean;       // «Только с теми, у кого есть фото»: видим друг друга только с людьми, у кого на фото лицо
-  hasFacePhoto?: boolean;    // на главном фото виден человек (проверка faceCheck.ts)
-  faceCheckedFor?: string;   // какое фото (значение avatarUrl) проверено
+  photoOnly?: boolean;       // «Только с теми, у кого есть фото»: видим друг друга только с людьми, у кого есть главное фото
+  hasFacePhoto?: boolean;    // старый результат, проверка лиц отключена
+  faceCheckedFor?: string;   // устаревшее поле, не использовать для подбора
   goal: ActivityGoal;      // главная цель (первая из выбранных)
   goals: ActivityGoal[];   // все цели «Что тебе интересно?»
   customGoal?: string;     // своя идея, когда среди целей есть 'other'
@@ -140,6 +140,8 @@ export interface IUser extends Document {
   hasAgreedToRules: boolean;
   genderConfirmed?: boolean; // пол выбран самим человеком (по умолчанию стоит «Не скажу»)
   legalVersion?: string;    // принятая редакция Пользовательского соглашения и Политики
+  termsAcceptedVersion?: string;
+  privacyAcceptedVersion?: string;
   legalAcceptedAt?: Date;   // когда принял(а) — доказательство согласия на обработку данных
   isProfileActive: boolean;
   blockedUsers: number[]; // Список telegramId заблокированных пользователей
@@ -263,6 +265,8 @@ const UserSchema = new Schema<IUser>(
     hasAgreedToRules: { type: Boolean, default: false },
     genderConfirmed: { type: Boolean, default: false },
     legalVersion: { type: String },
+    termsAcceptedVersion: String,
+    privacyAcceptedVersion: String,
     legalAcceptedAt: { type: Date },
     isProfileActive: { type: Boolean, default: true },
     blockedUsers: { type: [Number], default: [] },

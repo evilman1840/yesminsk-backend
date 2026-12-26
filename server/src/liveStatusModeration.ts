@@ -1,3 +1,4 @@
+import { assistantText } from './anyaPrivacy';
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
@@ -40,6 +41,8 @@ export async function liveStatusReviewReason(want: string, offer: string): Promi
     return labels.profanity;
   }
 
+  // Keep the original text local if we detect contact details.
+  if (assistantText(want) !== want || assistantText(offer) !== offer) return 'Контактные данные, нужна ручная проверка';
   try {
     client ||= new Anthropic({ timeout: 8000, maxRetries: 0 });
     const response = await client.messages.parse({

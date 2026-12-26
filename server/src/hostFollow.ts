@@ -201,7 +201,7 @@ async function notifyFollowersForEvent(ev: IEvent, now: number) {
 
   const host = await User.findOne(
     { telegramId: hostId },
-    { firstName: 1, gender: 1, age: 1, blockedUsers: 1, hasFacePhoto: 1, photosHidden: 1, photoOnly: 1, isBanned: 1 }
+    { firstName: 1, gender: 1, age: 1, blockedUsers: 1, avatarUrl: 1, photosHidden: 1, photoOnly: 1, isBanned: 1 }
   ).lean();
   if (!host || host.isBanned) return;
 

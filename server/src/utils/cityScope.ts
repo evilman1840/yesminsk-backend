@@ -409,7 +409,7 @@ export async function maybeGreetCityPioneer(user: any, status: CityStatus): Prom
     await CityFounderGreet.deleteOne({ telegramId: tgId }).catch(() => {});
     return false;
   }
-  console.log(`🎉 Поздравили первопроходца города: ${status.cityName} (${count}/${goal}, ${tgId})`);
+  console.log('🎉 Поздравили первопроходца города');
   return true;
 }
 

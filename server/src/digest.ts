@@ -202,7 +202,7 @@ async function sendDueDigests() {
           await User.updateOne({ _id: user._id }, { $set: { lastDigestAt: new Date() } });
           if (digest && (await sendTelegramMessage(user.telegramId, digest.html, digest.button, digest.path))) sent++;
         } catch (err: any) {
-          console.warn(`⚠️ Подборка для ${user.telegramId}:`, err?.message || err);
+          console.warn(`⚠️ Ошибка подборки:`, err?.message || err);
         }
         await new Promise((r) => setTimeout(r, 60)); // Telegram: не больше ~30 сообщений в секунду
       }

@@ -705,7 +705,7 @@ export async function fixAutoMeetupHosts() {
       ev.creator = { telegramId: first.telegramId, name: first.name, username: first.username, avatarUrl: first.avatarUrl || '' } as any;
       await Event.updateOne({ _id: ev._id }, { $set: { creator: ev.creator } });
       sendWithButtons(first.telegramId, T.createdForHost(escapeHtml(ev.title), formatWhen(ev.dateTime), escapeHtml(ev.locationName)), [[{ text: T.openEvent, path: `?event=${ev._id}` }]]).catch(() => {});
-      console.log(`✅ Хозяин встречи «${ev.title}» — ${first.name}`);
+      console.log(`✅ Организатор выбран`);
     }
     if (migrations) await migrations.insertOne({ key: KEY, at: new Date() });
   } catch (err: any) {

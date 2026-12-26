@@ -203,7 +203,7 @@ async function handleDonation(chatId: number, telegramId: number, payment: any) 
       { $setOnInsert: { telegramId, stars: payment.total_amount, chargeId: payment.telegram_payment_charge_id } },
       { upsert: true }
     );
-    console.log(`💛 Донат: ${payment.total_amount} ⭐ от ${telegramId}`);
+    console.log(`💛 Получена поддержка звёздами`);
     if (paymentRecord.upsertedCount && telegramId) captureAnalytics(telegramId, 'gulyai_donation_stars_paid', { donation_method: 'stars' });
     // Факт поддержки сохраняем отдельно от добровольного значка.
     if (telegramId) await User.updateOne({ telegramId }, { $set: { supportOptedOut: true } });

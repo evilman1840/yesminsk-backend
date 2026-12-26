@@ -157,7 +157,7 @@ export function setupAccountRoutes(app: Express) {
           await User.deleteOne({ _id: me._id }, { session });
         });
       }
-      console.log(`🗑 Аккаунт удалён по просьбе пользователя: ${myId}`);
+      console.log(`🗑 Аккаунт удалён по просьбе пользователя`);
       res.sendStatus(204);
     } catch (err: any) {
       console.warn('⚠️ Удаление аккаунта:', err?.message || err);

@@ -1,3 +1,4 @@
+import { assistantText, publicInterests } from './anyaPrivacy';
 import type { Express, Response } from 'express';
 import { z } from 'zod';
 import { User, type IAnyaPlaster } from './models/User';
@@ -174,8 +175,7 @@ const INTERVIEW_SYSTEM_PROMPT = `Ты Аня - тёплая и наблюдат�
 2) Закладку «Мой вайб» (vibe: title до 72 симв., body до 185 симв., 2-3 traits с 1 эмодзи, ticketStamp 1-2 слова).
 3) Закладку «Я без маски» (unmasked: title, facet1Label, facet1Text, facet2Label, facet2Text, warmTruth) строго по словам самого человека.
 4) Закладку «Ключ ко мне» (key: title, body, starterTip, illustrationTheme из списка 48 сюжетов).
-5) Если передан ответ seriousAnswer -> собери seriousFacet (1-2 тёплых предложения про взгляд на серьёзные отношения, видно только при взаимной отметке). Иначе "".
-6) Если передан ответ casualAnswer -> собери casualFacet (1 короткое уважительное предложение про комфортный формат общения, скрыто из анкеты). Иначе "".
+5) Верни пустые строки для seriousFacet и casualFacet. Не делай выводов об отношениях.
 
 СТРОГИЕ ПРАВИЛА:
 - Ни одного длинного тире («—» запрещён, только «-» или запятая).
@@ -185,7 +185,7 @@ const INTERVIEW_SYSTEM_PROMPT = `Ты Аня - тёплая и наблюдат�
 
 const ASK_SYSTEM_PROMPT = `Ты Аня - дружелюбная помощница приложения ГУЛЯЙ! в Беларуси.
 Гость анонимно спрашивает тебя о другом участнике, чтобы понять, подойдут ли они друг другу и как лучше начать общение.
-Ответь тепло, живо, честно и кратко (2-3 коротких предложения, до 280 символов), опираясь СТРОГО на переданные публичные данные анкеты и пластыря.
+Ответь тепло, живо, честно и кратко (2-3 коротких предложения, до 280 символов), опираясь СТРОГО на переданные категории интересов, без предположений о личной жизни.
 Не выдумывай факты. Никаких длинных тире («—» запрещён) и слова «робею» (только «стесняюсь»).`;
 
 function buildDeterministicSynergy(viewer: any, target: any): { line: string; youGive: string; theyGive: string } {
@@ -353,18 +353,10 @@ export function setupAnyaPlasterRoutes(app: Express, authMiddleware: any) {
           feature: 'anya_plaster',
           systemPrompt: INTERVIEW_SYSTEM_PROMPT,
           payload: {
-            firstName: user.firstName,
-            age: user.ageConfirmed ? user.age : undefined,
-            gender: user.genderConfirmed ? user.gender : 'not_specified',
-            city: user.cityName || 'Минск',
-            area: user.areaName,
-            bio: user.bio,
-            questionnaire: user.questionnaire,
+            interests: publicInterests(user.questionnaire?.activities,user.questionnaire?.topics),
             interview: {
-              friendAnswer,
-              vibeAnswer,
-              seriousAnswer: body.openToSerious ? seriousAnswer : '',
-              casualAnswer: body.openToCasual ? casualAnswer : ''
+              friendAnswer: assistantText(friendAnswer,[user.firstName,user.lastName]),
+              vibeAnswer: assistantText(vibeAnswer,[user.firstName,user.lastName])
             }
           },
           schema: interviewOutputSchema,
@@ -401,8 +393,8 @@ export function setupAnyaPlasterRoutes(app: Express, authMiddleware: any) {
               illustrationTheme: POSTCARD_SET.has(g.key.illustrationTheme) ? g.key.illustrationTheme : 'coffee_window',
               visible: true
             },
-            seriousFacet: body.openToSerious && g.seriousFacet ? scrubAnyaString(g.seriousFacet) : '',
-            casualFacet: body.openToCasual && g.casualFacet ? scrubAnyaString(g.casualFacet) : '',
+            seriousFacet: body.openToSerious ? seriousAnswer.slice(0, 190) : '',
+            casualFacet: body.openToCasual ? casualAnswer.slice(0, 190) : '',
             source: 'interview',
             hiddenByOwner: false,
             interviewCompletedAt: now,
@@ -500,16 +492,8 @@ export function setupAnyaPlasterRoutes(app: Express, authMiddleware: any) {
           feature: 'anya_plaster_ask',
           systemPrompt: ASK_SYSTEM_PROMPT,
           payload: {
-            question,
-            target: {
-              firstName: target.firstName,
-              age: target.ageConfirmed ? target.age : undefined,
-              gender: target.genderConfirmed ? target.gender : 'not_specified',
-              city: target.cityName || 'Минск',
-              area: target.areaName,
-              bio: target.bio,
-              plaster: pubPlaster
-            }
+            question: assistantText(question,[viewer?.firstName,target.firstName,target.lastName]),
+            target: { interests: publicInterests(target.questionnaire?.activities,target.questionnaire?.topics) }
           },
           schema: askOutputSchema,
           maxOutputTokens: 320,

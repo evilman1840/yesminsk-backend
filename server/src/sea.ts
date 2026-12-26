@@ -113,7 +113,7 @@ const SeaMatch = model(
         preferredGender: String,
         preferredAgeRange: { min: Number, max: Number },
         photoOnly: Boolean,
-        hasFacePhoto: Boolean,
+        hasProfilePhoto: Boolean,
         photosHidden: Boolean,
         goals: [String],
         areaName: String,
@@ -449,7 +449,7 @@ export function setupSeaRoutes(app: Express) {
         if (s.status === 'active') return res.json(view(s, myId));
         if (s.status === 'searching') await update({ _id: s._id, status: 'searching' }, { status: 'cancelled' });
       }
-      const u: any = await User.findOne({ telegramId: myId }, { gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, hasFacePhoto: 1, photosHidden: 1, goals: 1, goal: 1, areaName: 1, cityId: 1, cityName: 1, blockedUsers: 1, hasAgreedToRules: 1 }).lean();
+      const u: any = await User.findOne({ telegramId: myId }, { gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, avatarUrl: 1, photosHidden: 1, goals: 1, goal: 1, areaName: 1, cityId: 1, cityName: 1, blockedUsers: 1, hasAgreedToRules: 1 }).lean();
       if (!u?.hasAgreedToRules) return res.status(403).json({ error: 'Сначала прими правила «ГУЛЯЙ!»' });
       const me = await makePlayer(myId, incognito);
       const mine: any = (await SeaMatch.create({ mode: 'random', status: 'searching', players: [me], seek: seekProfile(u), expireAt: expireAt('searching') })).toObject();
