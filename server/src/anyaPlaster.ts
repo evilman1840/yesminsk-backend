@@ -9,11 +9,11 @@ import type { AuthenticatedRequest } from './middleware/telegramAuth';
 
 /**
  * Единый переключатель видимости Пластыря от Ани, закладок и значка открытости:
- * Пока ANYA_PLASTER_OPEN !== '1', всю механику видит ТОЛЬКО администратор (Миша) для живой проверки в Telegram.
- * Как только Миша скажет «включаем для всех», ставим ANYA_PLASTER_OPEN=1 на Render.
+ * Включён для всех пользователей по решению Миши (26.12.2026).
+ * Аварийное выключение без деплоя: поставить ANYA_PLASTER_OPEN=0 на Render (админу при этом останется видно).
  */
 export function anyaPlasterOpenFor(telegramId?: number | null): boolean {
-  return process.env.ANYA_PLASTER_OPEN === '1' || isAdmin(telegramId ?? undefined);
+  return process.env.ANYA_PLASTER_OPEN !== '0' || isAdmin(telegramId ?? undefined);
 }
 
 export const POSTCARD_THEMES = [
