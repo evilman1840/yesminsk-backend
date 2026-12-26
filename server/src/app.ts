@@ -118,7 +118,7 @@ dotenv.config();
 
 import compression from 'compression';
 import { trafficMeter, startTrafficReport } from './middleware/traffic';
-import { avatarFor, setupAvatarRoutes, storeAvatar, isOwnAvatarLink, moveAvatarsOut, syncEventAvatars, syncAllEventAvatars, replaceOldStubAvatar, NO_PHOTO } from './avatars';
+import { avatarFor, setupAvatarRoutes, storeAvatar, isOwnAvatarLink, isOwnPhotoUrl, moveAvatarsOut, syncEventAvatars, syncAllEventAvatars, replaceOldStubAvatar, NO_PHOTO } from './avatars';
 import { legalVisibleQuery, removeNonConsented } from './legal';
 import { registerAvatarUpload } from './photoModeration';
 import { needsRecruitHelp, startRecruitLoop } from './recruitHelp';
@@ -1095,16 +1095,41 @@ const RAW_CANDIDATES_LIMIT = 3500;
 // у активных пользователей сотни записей в skipped/blockedUsers, а тексты пластыря тяжёлые — не тянем их на все 3500 анкет
 const RANK_USER_FIELDS = {
   telegramId: 1, avatarUrl: 1, age: 1, gender: 1, goal: 1, goals: 1, goesWith: 1, isBuddy: 1, bio: 1,
-  areaName: 1, cityId: 1, cityName: 1, cityCenter: 1, questionnaire: 1, availableUntil: 1,
+  areaName: 1, cityId: 1, cityName: 1, cityCenter: 1, questionnaire: 1, availableUntil: 1, liveStatus: 1,
   lastActiveAt: 1, createdAt: 1, locationExact: 1, locationFuzzy: 1, locationManual: 1, openToSerious: 1
 };
 
-// Полные поля карточки — догружаются вторым коротким запросом ТОЛЬКО для тех 25–30 (или 300) анкет, которые попали в срез
+// Полные поля карточки для ленты «Люди» — догружаются вторым коротким запросом ТОЛЬКО для тех 25–30 анкет, которые попали в срез
 const DETAIL_USER_FIELDS = {
   telegramId: 1, firstName: 1, username: 1, hasAgreedToRules: 1, photos: 1, photosHidden: 1,
   customGoal: 1, isEmpath: 1, isSupporter: 1, ventUntil: 1, isProfileActive: 1,
-  isTourist: 1, isGuide: 1, guideAbout: 1, liveStatus: 1
+  isTourist: 1, isGuide: 1, guideAbout: 1
 };
+
+// Облегчённые поля для 300 кружков на «Карте» (без галереи доп. фото, текстов гида и тяжёлого пластыря — они подтягиваются по тапу)
+const MAP_DETAIL_USER_FIELDS = {
+  telegramId: 1, firstName: 1, username: 1, hasAgreedToRules: 1, photosHidden: 1,
+  customGoal: 1, isEmpath: 1, isSupporter: 1, ventUntil: 1, isProfileActive: 1,
+  isTourist: 1, isGuide: 1
+};
+
+// Быстрый отбор живых точек для «Карты» в памяти (< 1 мс, без 5 тяжёлых запросов ленточного ранжирования к MongoDB)
+function scoreMapCandidate(u: any, currentUser: any, myGoals: Set<string>, now: number): number {
+  let s = 0;
+  if (u.liveStatus?.expiresAt && new Date(u.liveStatus.expiresAt).getTime() > now) s += 14;
+  if (u.availableUntil && new Date(u.availableUntil).getTime() > now) s += 10;
+  const goals: string[] = u.goals?.length ? u.goals : u.goal ? [u.goal] : [];
+  const common = goals.filter((g) => g !== 'other' && myGoals.has(g)).length;
+  s += Math.min(common, 4) * 2.5;
+  const distM = metersBetween(currentUser, u);
+  if (distM != null) s += 5 * Math.exp(-(distM / 1000) / 4);
+  const seen = u.lastActiveAt ? now - new Date(u.lastActiveAt).getTime() : Infinity;
+  s += seen < DAY ? 4 : seen < 3 * DAY ? 2.5 : seen < 7 * DAY ? 1 : 0;
+  if (isOwnPhotoUrl(u.avatarUrl)) s += 2;
+  if (u.isBuddy) s += 3;
+  if (invitedCountOf(u.telegramId) >= 3) s += 2;
+  return s;
+}
 
 // Сколько всего людей в приложении (прошли приветствие, не забанены). Считаем раз в 5 минут
 let appUsersCache = { at: 0, n: 0 };
@@ -1203,40 +1228,68 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
       candidates = raw.filter((u) => arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM));
     }
     if (maxKm) candidates = candidates.filter((u) => (metersBetween(currentUser, u) ?? Infinity) <= maxKm * 1000);
-    const ids = candidates.map((u) => u.telegramId);
-    const [flags, ctx] = await Promise.all([getReactionFlags(tgUser.id, ids), currentUser ? buildRankContext(currentUser, ids, peopleFeed) : null]);
     // Тихая сортировка: кто жмёт 👋 всем подряд без ответа — после всех остальных (quietSort.ts)
     const quietFlag = (u: any) => Number(isQuiet(u.telegramId));
-    const orderedCandidates = ctx
-      ? quietLast(
-          orderForFeed(
-            candidates
-              .map((u) => ({ u, score: scoreUser(u, ctx, flags.get(u.telegramId)) }))
-              .sort((a, b) => quietFlag(a.u) - quietFlag(b.u) || b.score - a.score),
-            ctx
-          ).map((x) => x.u),
-          (u) => u.telegramId
-        )
-      : quietLast(candidates, (u) => u.telegramId);
 
-    const selected = orderedCandidates.slice(offset, offset + pageLimit);
-    // Догружаем фото, описания и Пластырь от Ани только для тех анкет, что реально попали в текущую порцию
-    const detailFields = {
-      ...DETAIL_USER_FIELDS,
-      ...(plasterVisible ? { anyaPlaster: 1 } : {})
-    };
-    const selectedIds = selected.map((u) => u.telegramId);
-    const detailDocs = selectedIds.length
-      ? await User.find({ telegramId: { $in: selectedIds } }, detailFields).lean()
-      : [];
-    const detailById = new Map(detailDocs.map((d: any) => [d.telegramId, d]));
-    const users = selected.map((u) => ({ ...u, ...(detailById.get(u.telegramId) || {}) }));
+    let formatted: any[];
+    if (!peopleFeed) {
+      // Быстрый путь для первого экрана («Карты»): без buildRankContext (экономим 5 запросов к БД и агрегацию лайков по 3500 анкетам)
+      const now = Date.now();
+      const myGoals = new Set<string>(
+        ((currentUser?.goals?.length ? currentUser.goals : currentUser?.goal ? [currentUser.goal] : []) as string[]).filter((g) => g !== 'other')
+      );
+      const orderedMap = candidates.length > pageLimit || offset > 0
+        ? candidates
+            .map((u) => ({ u, s: scoreMapCandidate(u, currentUser, myGoals, now) }))
+            .sort((a, b) => quietFlag(a.u) - quietFlag(b.u) || b.s - a.s)
+            .map((x) => x.u)
+        : candidates;
+      const selected = orderedMap.slice(offset, offset + pageLimit);
+      const selectedIds = selected.map((u) => u.telegramId);
+      const [detailDocs, flags] = await Promise.all([
+        selectedIds.length ? User.find({ telegramId: { $in: selectedIds } }, MAP_DETAIL_USER_FIELDS).lean() : Promise.resolve([]),
+        getReactionFlags(tgUser.id, selectedIds)
+      ]);
+      const detailById = new Map((detailDocs as any[]).map((d: any) => [d.telegramId, d]));
+      const users = selected.map((u) => ({ ...u, ...(detailById.get(u.telegramId) || {}) }));
+      formatted = users.map((u) => ({
+        ...formatPublicUser(u, currentUser, flags.get(u.telegramId)),
+        _mapLite: true
+      }));
+    } else {
+      const ids = candidates.map((u) => u.telegramId);
+      const [flags, ctx] = await Promise.all([getReactionFlags(tgUser.id, ids), currentUser ? buildRankContext(currentUser, ids, true) : null]);
+      const orderedCandidates = ctx
+        ? quietLast(
+            orderForFeed(
+              candidates
+                .map((u) => ({ u, score: scoreUser(u, ctx, flags.get(u.telegramId)) }))
+                .sort((a, b) => quietFlag(a.u) - quietFlag(b.u) || b.score - a.score),
+              ctx
+            ).map((x) => x.u),
+            (u) => u.telegramId
+          )
+        : quietLast(candidates, (u) => u.telegramId);
 
-    const formatted = users.map(u => ({
-      ...formatPublicUser(u, currentUser, flags.get(u.telegramId)),
-      ...(ctx ? { why: whyShown(u.telegramId, ctx), wishKinds: sharedKinds(u.telegramId, ctx) } : {}),
-      ...(peopleFeed ? { sharedAnswers: sharedPeopleAnswers(currentUser?.questionnaire, u.questionnaire) } : {})
-    }));
+      const selected = orderedCandidates.slice(offset, offset + pageLimit);
+      // Догружаем фото, описания и Пластырь от Ани только для тех анкет, что реально попали в текущую порцию
+      const detailFields = {
+        ...DETAIL_USER_FIELDS,
+        ...(plasterVisible ? { anyaPlaster: 1 } : {})
+      };
+      const selectedIds = selected.map((u) => u.telegramId);
+      const detailDocs = selectedIds.length
+        ? await User.find({ telegramId: { $in: selectedIds } }, detailFields).lean()
+        : [];
+      const detailById = new Map(detailDocs.map((d: any) => [d.telegramId, d]));
+      const users = selected.map((u) => ({ ...u, ...(detailById.get(u.telegramId) || {}) }));
+
+      formatted = users.map((u) => ({
+        ...formatPublicUser(u, currentUser, flags.get(u.telegramId)),
+        ...(ctx ? { why: whyShown(u.telegramId, ctx), wishKinds: sharedKinds(u.telegramId, ctx) } : {}),
+        sharedAnswers: sharedPeopleAnswers(currentUser?.questionnaire, u.questionnaire)
+      }));
+    }
 
     if (withMeta) {
       let total: number;
@@ -1300,7 +1353,10 @@ app.get('/api/users/:telegramId/public', telegramAuthMiddleware as any, peopleRe
     const target = await User.findOne(visibleUserQuery(me, targetId));
     if (!target) return res.status(404).json({ error: 'Анкета скрыта или удалена' });
     const flags = await getReactionFlags(req.telegramUser!.id, [targetId]);
-    res.json(formatPublicUser(target, me, flags.get(targetId)));
+    res.json({
+      ...formatPublicUser(target, me, flags.get(targetId)),
+      sharedAnswers: sharedPeopleAnswers(me?.questionnaire, target.questionnaire)
+    });
   } catch {
     res.status(500).json({ error: 'Не удалось загрузить анкету' });
   }
