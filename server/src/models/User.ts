@@ -119,8 +119,6 @@ export interface IUser extends Document {
   supportFirstDelivered?: boolean;
   supportSecondAt?: Date;
   supportReport?: string;
-  donateJoy?: { title: string; at: Date }; // поставил сходке «😍 Отлично» — повод показать баннер доната при входе
-  donateMeetupsCreated?: number; // число созданных сходок, не сбрасывается при удалении или передаче
   ventUntil?: Date;        // «🫂 Хочется поныть» — до этого времени (видят только эмпаты)
   lastDigestAt?: Date;
   locationExact?: {
@@ -244,8 +242,6 @@ const UserSchema = new Schema<IUser>(
     supportFirstDelivered: Boolean,
     supportSecondAt: Date,
     supportReport: String,
-    donateJoy: { title: String, at: Date },
-    donateMeetupsCreated: { type: Number },
     ventUntil: { type: Date },
     lastDigestAt: { type: Date },
     locationExact: {

@@ -2149,23 +2149,7 @@ app.post('/api/events', telegramAuthMiddleware as any, async (req: Authenticated
 
     captureAnalytics(tgUser.id,'gulyai_meetup_created');
     recordInvitationCreated(tgUser.id, req.body?.invitation, String(newEvent._id));
-    // Вторая и следующие сходки — повод поблагодарить организатора и предложить донат.
-    // Старым организаторам учитываем сохранённые сходки; дальше счётчик переживает удаление и передачу.
-    let donateBannerEligible = false;
-    try {
-      const previousCount = user?.donateMeetupsCreated == null
-        ? await Event.countDocuments({ 'creator.telegramId': tgUser.id, _id: { $ne: newEvent._id } })
-        : 0;
-      const counted = await User.findOneAndUpdate(
-        { telegramId: tgUser.id },
-        [{ $set: { donateMeetupsCreated: { $add: [{ $ifNull: ['$donateMeetupsCreated', previousCount] }, 1] } } }],
-        { new: true, projection: { donateMeetupsCreated: 1 } }
-      );
-      donateBannerEligible = (counted?.donateMeetupsCreated || 0) >= 2;
-    } catch {
-      // Ошибка счётчика доната не должна мешать публикации уже созданной сходки.
-    }
-    res.status(201).json({ ...formatEvent(newEvent, tgUser.id), donateBannerEligible });
+    res.status(201).json(formatEvent(newEvent, tgUser.id));
 
     // Организатору: напоминание про самостоятельный сбор (в 3,7 раза выше шанс) и кнопка на готовые шаблоны для Threads
     sendEventButtons(tgUser.id, EVENT_MESSAGE_TEXTS.createdTip(eventSummaryHtml(newEvent)), [
