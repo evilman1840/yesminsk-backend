@@ -10,15 +10,53 @@ import { CUSTOM_WISH } from './wishes';
 import { isOwnPhotoUrl } from './avatars';
 import { CORE_QUESTIONS, Questionnaire } from './profile/questionnaire';
 import { invitedCountOf } from './invites';
+import { anyaPlasterOpenFor } from './anyaPlaster';
 
 /**
  * Порядок во вкладке «Люди» и на карте: по тому, что сближает (общие интересы и планы, близость, как человек ходит),
- * а не по внешности. Новичкам и тем, кого мало замечают, — небольшой плюс, чтобы каждого кто-то увидел.
+ * с приоритетом заполненных Пластырей от Ани (витрина из полных пластырей + лесенка баллов).
+ * Новичкам и тем, кого мало замечают, — небольшой плюс, чтобы каждого кто-то увидел.
  * Похожие по очкам анкеты каждый день немного перемешиваются, у каждого зрителя по-своему
  */
 
 const DAY = 24 * 60 * 60 * 1000;
 const SAME_FORMAT_BONUS = 12;
+export const SHOWCASE_FULL_PLASTER_COUNT = 5;
+
+export interface PlasterRankInfo {
+  hasPlaster: boolean;
+  openTabs: number;      // 0..3 открытых для гостя закладок
+  isFull: boolean;       // открыты все 3 закладки («Мой вайб» + «Я без маски» + «Ключ ко мне»)
+  hasInterview: boolean; // пройдено живое интервью с Аней (крылышко открытости)
+  feedBonus: number;     // бонус очков в ленте «Люди»
+  mapBonus: number;      // бонус очков при отборе 300 кружков на «Карту»
+}
+
+/**
+ * Оценка полноты видимого гостю Пластыря от Ани:
+ * - Полный (все 3 закладки открыты): +14 в «Людях» (+2 за личное интервью = +16), +11 на «Карте» (+1.5 за интервью)
+ * - Неполный на 2 закладки: +8 в «Людях» (+2 за интервью), +6 на «Карте» (+1.5 за интервью)
+ * - Неполный на 1 закладку или только наклейка: +5 в «Людях» (+2 за интервью), +4 на «Карте» (+1.5 за интервью)
+ * - Скрытый владельцем или пустой: 0
+ */
+export function assessPlaster(plaster: any): PlasterRankInfo {
+  if (!plaster || !plaster.plasterPhrase || plaster.hiddenByOwner) {
+    return { hasPlaster: false, openTabs: 0, isFull: false, hasInterview: false, feedBonus: 0, mapBonus: 0 };
+  }
+  const vibeOpen = plaster.vibe?.visible !== false && Boolean(plaster.vibe?.title || plaster.vibe?.body);
+  const unmaskedOpen = Boolean(plaster.unmasked?.include) && plaster.unmasked?.visible !== false && Boolean(plaster.unmasked?.title);
+  const keyOpen = plaster.key?.visible !== false && Boolean(plaster.key?.title || plaster.key?.body);
+  const openTabs = Number(vibeOpen) + Number(unmaskedOpen) + Number(keyOpen);
+  const isFull = openTabs === 3;
+  const hasInterview = Boolean(plaster.interviewCompletedAt);
+
+  const interviewFeed = hasInterview ? 2 : 0;
+  const interviewMap = hasInterview ? 1.5 : 0;
+  const feedBonus = isFull ? 14 + interviewFeed : openTabs === 2 ? 8 + interviewFeed : 5 + interviewFeed;
+  const mapBonus = isFull ? 11 + interviewMap : openTabs === 2 ? 6 + interviewMap : 4 + interviewMap;
+
+  return { hasPlaster: true, openTabs, isFull, hasInterview, feedBonus, mapBonus };
+}
 const MATCH_QUESTIONS = ['topics', 'companySizes', 'budget'] as const;
 const MATCH_QUESTION_OPTIONS = new Map(CORE_QUESTIONS.map(q => [q.key, q.options]));
 const GENERAL_ANSWERS = new Set(['Понемногу обо всём', 'Размер компании не важен', 'Зависит от события, обсужу заранее']);
@@ -51,6 +89,7 @@ export interface RankContext {
   seen: Map<number, { count: number; at: number }>; // кого я уже видел(а) в «Людях»
   dayKey: string;
   peopleMatchProfile?: PeopleMatchProfile;
+  plasterOpen?: boolean;
 }
 
 // Устойчивое «случайное» число 0..1 на зрителя, человека и день
@@ -99,6 +138,9 @@ export function scoreUser(u: any, ctx: RankContext, flags?: { iLiked: boolean; l
   if (hasOwnPhoto(u)) s += 2;
   if (u.bio && String(u.bio).trim().length >= 10) s += 1;
   if (u.availableUntil && new Date(u.availableUntil).getTime() > now) s += 8;
+  if (ctx.plasterOpen !== false) {
+    s += assessPlaster(u.anyaPlaster).feedBonus;
+  }
   // «👑 Зорка ГУЛЯЙ!» (привёл 3+ друзей) и «🌟 Бадди ГУЛЯЙ!» (волонтёр-помощник) — бонус в ленте города
   if (invitedCountOf(u.telegramId) >= 3) s += 2;
   if (u.isBuddy) s += 3;
@@ -124,22 +166,58 @@ export function scoreUser(u: any, ctx: RankContext, flags?: { iLiked: boolean; l
 const FRESH_AFTER = 3 * DAY;
 
 /**
- * Порядок в ленте: сначала те, кого я не видел(а) последние 3 дня (по очкам), потом уже виденные —
- * давно и редко виденные раньше. Очки одни на всех не поднимут знакомое лицо выше нового
+ * Порядок в ленте:
+ * 1) Гибридная витрина: первые 5 непросмотренных карточек берём строго из лучших полных пластырей (все 3 закладки),
+ * 2) Остальные непросмотренные за последние 3 дня по очкам (где работает лесенка +16 / +14 / +8 / +5),
+ * 3) Уже виденные за последние 3 дня — давно и редко виденные раньше.
  */
-export function orderForFeed<T extends { u: any; score: number }>(list: T[], ctx: RankContext, now = Date.now()): T[] {
+export function orderForFeed<T extends { u: any; score: number; quiet?: boolean }>(
+  list: T[],
+  ctx: RankContext,
+  now = Date.now()
+): T[] {
   const viewed = (x: T) => {
     const v = ctx.seen.get(x.u.telegramId);
     return v && now - v.at < FRESH_AFTER ? v : null;
   };
-  return [...list].sort((a, b) => {
-    const va = viewed(a);
-    const vb = viewed(b);
-    if (!va !== !vb) return va ? 1 : -1;
-    if (va && vb && va.count !== vb.count) return va.count - vb.count;
-    if (va && vb) return va.at - vb.at;
+
+  const fresh: T[] = [];
+  const seenRecent: T[] = [];
+  for (const item of list) {
+    if (viewed(item)) seenRecent.push(item);
+    else fresh.push(item);
+  }
+
+  fresh.sort((a, b) => Number(Boolean(a.quiet)) - Number(Boolean(b.quiet)) || b.score - a.score);
+  seenRecent.sort((a, b) => {
+    const qDiff = Number(Boolean(a.quiet)) - Number(Boolean(b.quiet));
+    if (qDiff !== 0) return qDiff;
+    const va = viewed(a)!;
+    const vb = viewed(b)!;
+    if (va.count !== vb.count) return va.count - vb.count;
+    if (va.at !== vb.at) return va.at - vb.at;
     return b.score - a.score;
   });
+
+  if (ctx.plasterOpen === false || fresh.length === 0) {
+    return [...fresh, ...seenRecent];
+  }
+
+  const showcase: T[] = [];
+  const restFresh: T[] = [];
+  for (const item of fresh) {
+    if (
+      showcase.length < SHOWCASE_FULL_PLASTER_COUNT &&
+      !item.quiet &&
+      assessPlaster(item.u.anyaPlaster).isFull
+    ) {
+      showcase.push(item);
+    } else {
+      restFresh.push(item);
+    }
+  }
+
+  return [...showcase, ...restFresh, ...seenRecent];
 }
 
 // «Почему показан»: общие планы и сходки (общие интересы карточка подсвечивает сама)
@@ -207,6 +285,7 @@ export async function buildRankContext(me: any, candidateIds: number[], peopleFe
     likesIn,
     seen,
     dayKey,
+    plasterOpen: anyaPlasterOpenFor(viewerId),
     peopleMatchProfile: peopleFeed ? {
       questionnaire: me.questionnaire, openToSerious: me.openToSerious, openToCasual: me.openToCasual
     } : undefined

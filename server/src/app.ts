@@ -89,7 +89,7 @@ import { seedEventTemplates, setupEventTemplateRoutes, findTemplate, buildExtras
 import { setupInvitationMetrics, recordInvitationCreated } from './invitationMetrics';
 import { setupMeetupMetricsRoutes } from './meetupMetrics';
 import { rankEvent, distanceTo, Viewer } from './eventRanking';
-import { buildRankContext, scoreUser, whyShown, sharedKinds, orderForFeed, sharedPeopleAnswers } from './peopleRanking';
+import { assessPlaster, buildRankContext, scoreUser, whyShown, sharedKinds, orderForFeed, sharedPeopleAnswers } from './peopleRanking';
 import { PeopleSeen } from './models/PeopleSeen';
 import { cleanAudience, audienceError, audienceFeedQuery, audienceUsersQuery, audienceNote } from './eventAudience';
 import { setupPhotoRoutes, cleanPhotoIds, photoUrl } from './photos';
@@ -1131,6 +1131,22 @@ const RANK_USER_FIELDS = {
   lastActiveAt: 1, createdAt: 1, locationExact: 1, locationFuzzy: 1, locationManual: 1, openToSerious: 1
 };
 
+// Лёгкие поля присутствия и закладок Пластыря от Ани для ранжирования (без длинных текстов карточек и альтернативных фраз)
+const PLASTER_RANK_FIELDS = {
+  'anyaPlaster.plasterPhrase': 1,
+  'anyaPlaster.hiddenByOwner': 1,
+  'anyaPlaster.interviewCompletedAt': 1,
+  'anyaPlaster.vibe.title': 1,
+  'anyaPlaster.vibe.body': 1,
+  'anyaPlaster.vibe.visible': 1,
+  'anyaPlaster.unmasked.include': 1,
+  'anyaPlaster.unmasked.title': 1,
+  'anyaPlaster.unmasked.visible': 1,
+  'anyaPlaster.key.title': 1,
+  'anyaPlaster.key.body': 1,
+  'anyaPlaster.key.visible': 1
+};
+
 // Полные поля карточки для ленты «Люди» — догружаются вторым коротким запросом ТОЛЬКО для тех 25–30 анкет, которые попали в срез
 const DETAIL_USER_FIELDS = {
   telegramId: 1, firstName: 1, username: 1, hasAgreedToRules: 1, photos: 1, photosHidden: 1,
@@ -1146,10 +1162,11 @@ const MAP_DETAIL_USER_FIELDS = {
 };
 
 // Быстрый отбор живых точек для «Карты» в памяти (< 1 мс, без 5 тяжёлых запросов ленточного ранжирования к MongoDB)
-function scoreMapCandidate(u: any, currentUser: any, myGoals: Set<string>, now: number): number {
+function scoreMapCandidate(u: any, currentUser: any, myGoals: Set<string>, now: number, plasterVisible = true): number {
   let s = 0;
   if (u.liveStatus?.expiresAt && new Date(u.liveStatus.expiresAt).getTime() > now) s += 14;
   if (u.availableUntil && new Date(u.availableUntil).getTime() > now) s += 10;
+  if (plasterVisible) s += assessPlaster(u.anyaPlaster).mapBonus;
   const goals: string[] = u.goals?.length ? u.goals : u.goal ? [u.goal] : [];
   const common = goals.filter((g) => g !== 'other' && myGoals.has(g)).length;
   s += Math.min(common, 4) * 2.5;
@@ -1240,6 +1257,7 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
     const plasterVisible = anyaPlasterOpenFor(tgUser.id);
     const rankFields = {
       ...RANK_USER_FIELDS,
+      ...(plasterVisible ? PLASTER_RANK_FIELDS : {}),
       ...(peopleFeed ? { openToCasual: 1 } : {})
     };
     const myAnchor = userAnchorLngLat(currentUser);
@@ -1270,12 +1288,10 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
       const myGoals = new Set<string>(
         ((currentUser?.goals?.length ? currentUser.goals : currentUser?.goal ? [currentUser.goal] : []) as string[]).filter((g) => g !== 'other')
       );
-      const orderedMap = candidates.length > pageLimit || offset > 0
-        ? candidates
-            .map((u) => ({ u, s: scoreMapCandidate(u, currentUser, myGoals, now) }))
-            .sort((a, b) => quietFlag(a.u) - quietFlag(b.u) || b.s - a.s)
-            .map((x) => x.u)
-        : candidates;
+      const orderedMap = candidates
+        .map((u) => ({ u, s: scoreMapCandidate(u, currentUser, myGoals, now, plasterVisible) }))
+        .sort((a, b) => quietFlag(a.u) - quietFlag(b.u) || b.s - a.s)
+        .map((x) => x.u);
       const selected = orderedMap.slice(offset, offset + pageLimit);
       const selectedIds = selected.map((u) => u.telegramId);
       const mapDetailFields = {
@@ -1298,9 +1314,11 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
       const orderedCandidates = ctx
         ? quietLast(
             orderForFeed(
-              candidates
-                .map((u) => ({ u, score: scoreUser(u, ctx, flags.get(u.telegramId)) }))
-                .sort((a, b) => quietFlag(a.u) - quietFlag(b.u) || b.score - a.score),
+              candidates.map((u) => ({
+                u,
+                score: scoreUser(u, ctx, flags.get(u.telegramId)),
+                quiet: Boolean(quietFlag(u))
+              })),
               ctx
             ).map((x) => x.u),
             (u) => u.telegramId
