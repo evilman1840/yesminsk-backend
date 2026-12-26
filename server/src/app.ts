@@ -1087,15 +1087,23 @@ function peopleFilters(q: any, me: any, viewerId?: number): { and: any[]; maxKm:
   return { and, maxKm };
 }
 
-// Сколько анкет отдаём за раз: карта не перегружается, «Люди» догружают следующие, когда долистали
+// Сколько анкет отдаём по умолчанию (для карты и старых клиентов); новая лента «Люди» просит пачками по limit=30
 const PEOPLE_PAGE = 300;
+const RAW_CANDIDATES_LIMIT = 3500;
 
-// Только то, что нужно ленте (formatPublicUser и ранжированию). Без skipped/hidden*/blockedUsers:
-// у активных там сотни записей, и 3000 полных анкет на запрос переполняли память сервера (OOM 01.11)
-const FEED_USER_FIELDS = {
-  telegramId: 1, firstName: 1, username: 1, hasAgreedToRules: 1, avatarUrl: 1, photos: 1, photosHidden: 1, age: 1, gender: 1, goal: 1, goals: 1,
-  customGoal: 1, goesWith: 1, isEmpath: 1, isSupporter: 1, ventUntil: 1, bio: 1, isProfileActive: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1,
-  isTourist: 1, isGuide: 1, guideAbout: 1, questionnaire: 1, availableUntil: 1, liveStatus: 1, lastActiveAt: 1, createdAt: 1, locationExact: 1, locationFuzzy: 1, locationManual: 1, openToSerious: 1
+// Лёгкие поля для гео-отбора и ранжирования (без длинных массивов фото, закладок пластыря и описаний гида):
+// у активных пользователей сотни записей в skipped/blockedUsers, а тексты пластыря тяжёлые — не тянем их на все 3500 анкет
+const RANK_USER_FIELDS = {
+  telegramId: 1, avatarUrl: 1, age: 1, gender: 1, goal: 1, goals: 1, goesWith: 1, isBuddy: 1, bio: 1,
+  areaName: 1, cityId: 1, cityName: 1, cityCenter: 1, questionnaire: 1, availableUntil: 1,
+  lastActiveAt: 1, createdAt: 1, locationExact: 1, locationFuzzy: 1, locationManual: 1, openToSerious: 1
+};
+
+// Полные поля карточки — догружаются вторым коротким запросом ТОЛЬКО для тех 25–30 (или 300) анкет, которые попали в срез
+const DETAIL_USER_FIELDS = {
+  telegramId: 1, firstName: 1, username: 1, hasAgreedToRules: 1, photos: 1, photosHidden: 1,
+  customGoal: 1, isEmpath: 1, isSupporter: 1, ventUntil: 1, isProfileActive: 1,
+  isTourist: 1, isGuide: 1, guideAbout: 1, liveStatus: 1
 };
 
 // Сколько всего людей в приложении (прошли приветствие, не забанены). Считаем раз в 5 минут
@@ -1157,6 +1165,11 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
     if (and.length) query.$and = [...(query.$and || []), ...and];
     const offset = Math.max(0, Math.min(3000, Math.floor(Number(req.query.offset)) || 0));
     const peopleFeed = req.query.surface === 'people';
+    const requestedLimit = Math.floor(Number(req.query.limit));
+    const pageLimit = Number.isFinite(requestedLimit) && requestedLimit > 0
+      ? Math.max(1, Math.min(PEOPLE_PAGE, requestedLimit))
+      : PEOPLE_PAGE;
+    const withMeta = req.query.withMeta === '1';
 
     // В ленте «Люди» не показываем повторно тех, кому человек уже отправил «привет» (ждут ответа или уже «На связи»)
     if (peopleFeed) {
@@ -1168,24 +1181,25 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
     }
 
     const plasterVisible = anyaPlasterOpenFor(tgUser.id);
-    const fields = {
-      ...FEED_USER_FIELDS,
-      ...(peopleFeed ? { openToCasual: 1 } : {}),
-      ...(plasterVisible ? { anyaPlaster: 1 } : {})
+    const rankFields = {
+      ...RANK_USER_FIELDS,
+      ...(peopleFeed ? { openToCasual: 1 } : {})
     };
+    const myAnchor = userAnchorLngLat(currentUser);
+    const cityMaxM = cityStatus.radiusKm * 1000;
     let candidates: any[];
+    let rawHitLimit = false;
     if (scopeAll) {
       // Для карты «🇧🇾 Вся Беларусь» обязательно берём жителей всех регионов + активных минчан, чтобы ни одно село не потерялось
       const [regions, capital] = await Promise.all([
-        User.find({ ...query, cityId: { $exists: true, $nin: ['', 'minsk'] } }, fields).sort({ lastActiveAt: -1 }).limit(250).lean(),
-        User.find(query, fields).sort({ lastActiveAt: -1 }).limit(200).lean()
+        User.find({ ...query, cityId: { $exists: true, $nin: ['', 'minsk'] } }, rankFields).sort({ lastActiveAt: -1 }).limit(250).lean(),
+        User.find(query, rankFields).sort({ lastActiveAt: -1 }).limit(200).lean()
       ]);
       const seenIds = new Set<number>();
       candidates = [...regions, ...capital].filter((u) => !seenIds.has(u.telegramId) && (seenIds.add(u.telegramId), true));
     } else {
-      const myAnchor = userAnchorLngLat(currentUser);
-      const cityMaxM = cityStatus.radiusKm * 1000;
-      const raw = await User.find(query, fields).sort({ lastActiveAt: -1 }).limit(3500).lean();
+      const raw = await User.find(query, rankFields).sort({ lastActiveAt: -1 }).limit(RAW_CANDIDATES_LIMIT).lean();
+      rawHitLimit = raw.length >= RAW_CANDIDATES_LIMIT;
       candidates = raw.filter((u) => arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM));
     }
     if (maxKm) candidates = candidates.filter((u) => (metersBetween(currentUser, u) ?? Infinity) <= maxKm * 1000);
@@ -1193,24 +1207,56 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
     const [flags, ctx] = await Promise.all([getReactionFlags(tgUser.id, ids), currentUser ? buildRankContext(currentUser, ids, peopleFeed) : null]);
     // Тихая сортировка: кто жмёт 👋 всем подряд без ответа — после всех остальных (quietSort.ts)
     const quietFlag = (u: any) => Number(isQuiet(u.telegramId));
-    const users = ctx
+    const orderedCandidates = ctx
       ? quietLast(
           orderForFeed(
             candidates
               .map((u) => ({ u, score: scoreUser(u, ctx, flags.get(u.telegramId)) }))
-              .sort((a, b) => quietFlag(a.u) - quietFlag(b.u) || b.score - a.score)
-              .slice(offset, offset + PEOPLE_PAGE),
+              .sort((a, b) => quietFlag(a.u) - quietFlag(b.u) || b.score - a.score),
             ctx
           ).map((x) => x.u),
           (u) => u.telegramId
         )
-      : quietLast(candidates, (u) => u.telegramId).slice(offset, offset + PEOPLE_PAGE);
+      : quietLast(candidates, (u) => u.telegramId);
 
-    res.json(users.map(u => ({
+    const selected = orderedCandidates.slice(offset, offset + pageLimit);
+    // Догружаем фото, описания и Пластырь от Ани только для тех анкет, что реально попали в текущую порцию
+    const detailFields = {
+      ...DETAIL_USER_FIELDS,
+      ...(plasterVisible ? { anyaPlaster: 1 } : {})
+    };
+    const selectedIds = selected.map((u) => u.telegramId);
+    const detailDocs = selectedIds.length
+      ? await User.find({ telegramId: { $in: selectedIds } }, detailFields).lean()
+      : [];
+    const detailById = new Map(detailDocs.map((d: any) => [d.telegramId, d]));
+    const users = selected.map((u) => ({ ...u, ...(detailById.get(u.telegramId) || {}) }));
+
+    const formatted = users.map(u => ({
       ...formatPublicUser(u, currentUser, flags.get(u.telegramId)),
       ...(ctx ? { why: whyShown(u.telegramId, ctx), wishKinds: sharedKinds(u.telegramId, ctx) } : {}),
       ...(peopleFeed ? { sharedAnswers: sharedPeopleAnswers(currentUser?.questionnaire, u.questionnaire) } : {})
-    })));
+    }));
+
+    if (withMeta) {
+      let total: number;
+      if (scopeAll && !maxKm) {
+        total = await User.countDocuments(query);
+      } else if (!scopeAll && !rawHitLimit) {
+        total = candidates.length;
+      } else {
+        total = (
+          await User.find(query, { telegramId: 1, locationExact: 1, locationFuzzy: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1 }).lean()
+        ).filter((u) => {
+          if (!scopeAll && !arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM)) return false;
+          if (maxKm && (metersBetween(currentUser, u) ?? Infinity) <= maxKm * 1000) return false;
+          return true;
+        }).length;
+      }
+      return res.json({ users: formatted, total, all: await appUsersCount(), cityStatus });
+    }
+
+    res.json(formatted);
   } catch (err: any) {
     console.warn('⚠️ /api/users/nearby:', err?.message || err);
     res.status(500).json({ error: 'Ошибка загрузки пользователей' });
