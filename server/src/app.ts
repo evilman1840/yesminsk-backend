@@ -899,10 +899,16 @@ app.post('/api/users/live-status', telegramAuthMiddleware as any, rateLimit({
     const tgUser = req.telegramUser!;
     const telegramId = tgUser.id;
     const { want, offer, hours } = req.body || {};
+    const alsoWantNow = req.body?.alsoWantNow !== false;
     const query = { telegramId, hasAgreedToRules: true, isBanned: { $ne: true } };
     if (hours === 0) {
-      await User.updateOne(query, { $unset: { liveStatus: 1, liveStatusReview: 1, liveStatusSubmissionId: 1 } });
-      return res.json({ liveStatus: null });
+      const prev = await User.findOne(query, { availableUntil: 1 }).lean();
+      const hadAvailable = Boolean(prev?.availableUntil && new Date(prev.availableUntil).getTime() > Date.now());
+      await User.updateOne(query, {
+        $unset: { liveStatus: 1, liveStatusReview: 1, liveStatusSubmissionId: 1, availableUntil: 1 }
+      });
+      if (hadAvailable) captureAnalytics(telegramId, 'gulyai_want_now_disabled');
+      return res.json({ liveStatus: null, availableUntil: null });
     }
     if (typeof want !== 'string' || typeof offer !== 'string' || !Number.isInteger(hours) || hours < 1 || hours > 48) {
       return res.status(400).json({ error: 'Выбери срок от 1 до 48 часов' });
@@ -914,16 +920,36 @@ app.post('/api/users/live-status', telegramAuthMiddleware as any, rateLimit({
       return res.status(400).json({ error: 'Добавь хотя бы одну короткую фразу, до 45 символов' });
     }
     const id = randomUUID();
-    const started = await User.updateOne(query, { $set: { liveStatusSubmissionId: id } });
-    if (!started.matchedCount) return res.status(403).json({ error: 'Сейчас нельзя опубликовать статус' });
+    const started = await User.findOneAndUpdate(
+      query,
+      { $set: { liveStatusSubmissionId: id } },
+      { projection: { availableUntil: 1 } }
+    ).lean();
+    if (!started) return res.status(403).json({ error: 'Сейчас нельзя опубликовать статус' });
 
     const reason = await liveStatusReviewReason(cleanWant, cleanOffer);
-    const liveStatus = { want: cleanWant, offer: cleanOffer, expiresAt: new Date(Date.now() + hours * 60 * 60 * 1000) };
+    const nowMs = Date.now();
+    const liveStatus = { want: cleanWant, offer: cleanOffer, expiresAt: new Date(nowMs + hours * 60 * 60 * 1000) };
+    const prevAvailMs = started.availableUntil ? new Date(started.availableUntil).getTime() : 0;
+    const hadActiveAvail = prevAvailMs > nowMs;
+    const nextAvailableUntil = !reason && alsoWantNow
+      ? new Date(Math.max(prevAvailMs, nowMs + Math.min(hours, 24) * 60 * 60 * 1000))
+      : hadActiveAvail
+      ? new Date(prevAvailMs)
+      : null;
+
     const saved = await User.updateOne(
       { ...query, liveStatusSubmissionId: id },
       reason
         ? { $set: { liveStatusReview: { ...liveStatus, id } }, $unset: { liveStatus: 1, liveStatusSubmissionId: 1 } }
-        : { $set: { liveStatus }, $unset: { liveStatusReview: 1, liveStatusSubmissionId: 1 } }
+        : {
+            $set: {
+              liveStatus,
+              lastActiveAt: new Date(nowMs),
+              ...( !reason && alsoWantNow && nextAvailableUntil ? { availableUntil: nextAvailableUntil } : {} )
+            },
+            $unset: { liveStatusReview: 1, liveStatusSubmissionId: 1 }
+          }
     );
     if (!saved.matchedCount) {
       return res.status(409).json({ error: 'Статус уже изменился. Открой его заново' });
@@ -939,7 +965,10 @@ app.post('/api/users/live-status', telegramAuthMiddleware as any, rateLimit({
       }
       return res.status(202).json({ liveStatus: null, pendingReview: true });
     }
-    res.json({ liveStatus });
+    if (alsoWantNow && !hadActiveAvail) {
+      captureAnalytics(telegramId, 'gulyai_want_now_enabled');
+    }
+    res.json({ liveStatus, availableUntil: nextAvailableUntil });
   } catch {
     res.status(500).json({ error: 'Не удалось сохранить статус' });
   }
@@ -948,8 +977,11 @@ app.post('/api/users/live-status', telegramAuthMiddleware as any, rateLimit({
 app.post('/api/users/available', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const tgUser = req.telegramUser!;
-    const hours = Math.min(Math.max(Number(req.body.hours) || 0, 0), 6);
-    const availableUntil = hours > 0 ? new Date(Date.now() + hours * 60 * 60 * 1000) : null;
+    const rawHours = Number(req.body?.hours);
+    const hours = Number.isFinite(rawHours) ? Math.min(Math.max(rawHours, 0), 24) : 0;
+    const availableUntil = hours > 0
+      ? new Date(Math.round((Date.now() + hours * 60 * 60 * 1000) / 60000) * 60000)
+      : null;
     await User.updateOne(
       { telegramId: tgUser.id },
       availableUntil ? { $set: { availableUntil, lastActiveAt: new Date() } } : { $unset: { availableUntil: 1 } }
@@ -1310,7 +1342,9 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
           return true;
         }).length;
       }
-      return res.json({ users: formatted, total, all: await appUsersCount(), cityStatus });
+      const nowMs = Date.now();
+      const availableCount = candidates.filter((u) => u.availableUntil && new Date(u.availableUntil).getTime() > nowMs).length;
+      return res.json({ users: formatted, total, availableCount, all: await appUsersCount(), cityStatus });
     }
 
     res.json(formatted);
