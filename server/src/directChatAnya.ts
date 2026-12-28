@@ -719,7 +719,7 @@ export async function answerAnyaNoteRound(
   choice: 0 | 1,
   retentionMs: number
 ): Promise<IDirectChatNote> {
-  const note = await DirectChatNote.findOne({ pairKey });
+  const note = await DirectChatNote.findOne({ pairKey, expiresAt: { $gt: new Date() } });
   if (!note) {
     throw new Error('Записка Ани не найдена');
   }
@@ -779,7 +779,7 @@ export async function advanceAnyaNoteRound(
   pairKey: string,
   retentionMs: number
 ): Promise<IDirectChatNote> {
-  const note = await DirectChatNote.findOne({ pairKey });
+  const note = await DirectChatNote.findOne({ pairKey, expiresAt: { $gt: new Date() } });
   if (!note) throw new Error('Записка Ани не найдена');
 
   const idx = Math.min(Math.max(0, note.activeRound || 0), note.rounds.length - 1);
@@ -822,7 +822,7 @@ export async function advanceAnyaNoteRound(
         round1Played
       );
 
-      const fresh = await DirectChatNote.findOne({ pairKey });
+      const fresh = await DirectChatNote.findOne({ pairKey, expiresAt: { $gt: new Date() } });
       if (!fresh) throw new Error('Записка Ани не найдена');
 
       const finishNow = new Date();
@@ -927,7 +927,7 @@ export async function answerAnyaVibe(
   answer: AnyaVibeChoice,
   retentionMs: number
 ): Promise<IDirectChatNote> {
-  const note = await DirectChatNote.findOne({ pairKey });
+  const note = await DirectChatNote.findOne({ pairKey, expiresAt: { $gt: new Date() } });
   if (!note) throw new Error('Записка Ани не найдена');
   if (!note.vibeEligible) return note.toObject();
 

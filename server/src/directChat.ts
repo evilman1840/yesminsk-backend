@@ -1,3 +1,4 @@
+import { chatChanged, waitForChats } from './chatUpdates';
 import type { Express, Response } from 'express';
 import { Types } from 'mongoose';
 import { DirectMessage, IDirectMessage, IDirectMessageReaction, IDirectMessageReply } from './models/DirectMessage';
@@ -138,6 +139,11 @@ export function setupDirectChatRoutes(app: Express) {
   const sendLimit = rateLimit({ name: 'личные сообщения', windowMs: MINUTE, max: 15 });
   const reactLimit = rateLimit({ name: 'реакции в личном чате', windowMs: MINUTE, max: 40 });
   const reportLimit = rateLimit({ name: 'жалобы из чата', windowMs: 10 * MINUTE, max: 8 });
+
+  app.post('/api/chat-updates', auth, rateLimit({ name: 'обновления чатов', windowMs: MINUTE, max: 60 }),
+    (req: AuthenticatedRequest, res: Response) => {
+      waitForChats(req.telegramUser!.id, req.body, res);
+    });
 
   // Сводка для вкладки «На связи»: непрочитанные и время последнего сообщения по парам
   app.get('/api/chats/summary', auth, readLimit, async (req: AuthenticatedRequest, res: Response) => {
@@ -309,16 +315,19 @@ export function setupDirectChatRoutes(app: Express) {
       const messages = page.map((m) => messageView(m, me, peer, peerReadAt));
 
       // Отмечаем прочтение и факт открытия чата (только для актуальной страницы)
-      if (!before) {
-        const setFields: Record<string, unknown> = { directChatReadAt: now };
+      if (!before && req.query.peek !== '1') {
+        const setFields: Record<string, unknown> = {};
         const isFirstOpen = !myReaction?.directChatOpenedAt;
         if (isFirstOpen && !quiet) {
           setFields.directChatOpenedAt = now;
         }
         await Reaction.updateOne(
           { fromTelegramId: me.telegramId, toTelegramId: peer.telegramId, type: 'like' },
-          { $set: setFields }
+          { $set: setFields, $max: { directChatReadAt: now } }
         );
+        if (page.some(m => m.senderId === peer.telegramId && m.createdAt > (myReaction?.directChatReadAt ?? new Date(0)))) {
+          chatChanged(peer.telegramId, 'direct');
+        }
         if (isFirstOpen && !quiet) {
           captureAnalytics(me.telegramId, 'gulyai_direct_chat_opened');
         }
@@ -341,7 +350,7 @@ export function setupDirectChatRoutes(app: Express) {
             console.warn('[directChat] anya note error:', err?.message || err);
             return null;
           });
-          if (createdNote) {
+          if (createdNote && createdNote.expiresAt > new Date()) {
             anyaNote = formatAnyaNoteView(createdNote, me.telegramId, firstMove);
           }
         }
@@ -463,21 +472,22 @@ export function setupDirectChatRoutes(app: Express) {
       const inserted = Boolean(upsertRes?.upsertedCount && insertedId);
 
       // Скользящий таймер 7 дней тишины: продлеваем срок хранения всех сообщений и записки Ани этой пары
-      await Promise.all([
-        DirectMessage.updateMany({ pairKey }, { $set: { expiresAt } }),
-        DirectChatNote.updateOne({ pairKey }, { $set: { expiresAt } })
+      if (inserted) await Promise.all([
+        DirectMessage.updateMany({ pairKey, expiresAt: { $gt: now } }, { $max: { expiresAt } }),
+        DirectChatNote.updateOne({ pairKey, expiresAt: { $gt: now } }, { $max: { expiresAt } })
       ]);
 
       // Обновляем прочтение и отметку первого сообщения (чтобы через сутки не пришло напоминание «стесняется»)
-      const myUpdate: Record<string, unknown> = { directChatReadAt: now };
+      const myUpdate: Record<string, unknown> = {};
       if (!myReaction?.helloPickedAt) myUpdate.helloPickedAt = now;
       if (!myReaction?.directChatOpenedAt) myUpdate.directChatOpenedAt = now;
       await Reaction.updateOne(
         { fromTelegramId: me.telegramId, toTelegramId: peer.telegramId, type: 'like' },
-        { $set: myUpdate }
+        { $set: myUpdate, $max: { directChatReadAt: now } }
       );
 
       if (inserted) {
+        chatChanged(peer.telegramId, 'direct');
         if (!existingBefore) {
           captureAnalytics(me.telegramId, 'gulyai_direct_chat_first_message');
         }
@@ -544,9 +554,10 @@ export function setupDirectChatRoutes(app: Express) {
         }
       }
 
-      const saved = await DirectMessage.findOne(key).lean();
+      const saved = await DirectMessage.findOne({ ...key, expiresAt: { $gt: now } }).lean();
+      if (!saved) throw new DirectChatError(410, 'Срок переписки истёк');
       return res.json({
-        message: saved ? messageView(saved, me, peer) : null
+        message: messageView(saved, me, peer)
       });
     } catch (error) {
       return replyError(res, error);
@@ -562,7 +573,7 @@ export function setupDirectChatRoutes(app: Express) {
       if (!allowedReactions.has(emoji)) throw new DirectChatError(400, 'Выбери одну из доступных реакций');
       if (!/^[\da-f]{24}$/i.test(messageId)) throw new DirectChatError(404, 'Сообщение не найдено');
 
-      const { me, pairKey } = await directContext(req);
+      const { me, peer, pairKey } = await directContext(req);
       const msg = await DirectMessage.findOne({
         _id: new Types.ObjectId(messageId),
         pairKey,
@@ -584,6 +595,7 @@ export function setupDirectChatRoutes(app: Express) {
       msg.reactions = list.filter((r) => r.userIds.length > 0);
       await msg.save();
 
+      chatChanged(peer.telegramId, 'direct');
       return res.json({ reactions: formatReactions(msg.reactions, me.telegramId) });
     } catch (error) {
       return replyError(res, error);
@@ -628,6 +640,7 @@ export function setupDirectChatRoutes(app: Express) {
       ).lean();
       const firstMove = myReaction?.firstMove ? (myReaction.firstMove === me.telegramId ? 'me' : 'them') : null;
       const updated = await answerAnyaNoteRound(me, peer, pairKey, rawChoice as 0 | 1, RETENTION_MS);
+      chatChanged(peer.telegramId, 'direct');
       return res.json({ anyaNote: formatAnyaNoteView(updated, me.telegramId, firstMove) });
     } catch (error) {
       return replyError(res, error);
@@ -645,6 +658,7 @@ export function setupDirectChatRoutes(app: Express) {
       ).lean();
       const firstMove = myReaction?.firstMove ? (myReaction.firstMove === me.telegramId ? 'me' : 'them') : null;
       const updated = await advanceAnyaNoteRound(me, peer, pairKey, RETENTION_MS);
+      chatChanged(peer.telegramId, 'direct');
       return res.json({ anyaNote: formatAnyaNoteView(updated, me.telegramId, firstMove) });
     } catch (error) {
       return replyError(res, error);

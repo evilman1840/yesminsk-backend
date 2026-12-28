@@ -1,3 +1,4 @@
+import { chatChanged } from './chatUpdates';
 import type { Express, Response } from 'express';
 import { Types } from 'mongoose';
 import { Event, IEvent, participantPending } from './models/Event';
@@ -168,9 +169,23 @@ async function hostInbox(ctx: ChatContext) {
 async function markGroupChatRead(eventId: Types.ObjectId, userId: number, expiresAt: Date, at: Date) {
   await MeetupChatRead.updateOne(
     { eventId, userId },
-    { $set: { readAt: at, expiresAt } },
+    { $set: { expiresAt }, $max: { readAt: at } },
     { upsert: true }
   ).catch(() => {});
+}
+
+function groupRecipients(ctx: ChatContext) {
+  const ids = new Set<number>();
+  if (ctx.event.creator.telegramId > 0) ids.add(ctx.event.creator.telegramId);
+  for (const p of ctx.event.participants) {
+    if (p.telegramId > 0 && !participantPending(ctx.event, p)) ids.add(p.telegramId);
+  }
+  ids.delete(ctx.me.telegramId);
+  return [...ids];
+}
+
+function visibleTo(ctx: ChatContext, user: ChatUser) {
+  return enabled(user) && !blocked(ctx.me, user) && (!ctx.host || !blocked(ctx.host, user));
 }
 
 async function notifyGroupChatRecipients(
@@ -181,26 +196,8 @@ async function notifyGroupChatRecipients(
 ) {
   try {
     const eventId = ctx.event._id as Types.ObjectId;
-    const recipientIds = new Set<number>();
-    if (ctx.event.creator?.telegramId > 0) recipientIds.add(ctx.event.creator.telegramId);
-    for (const p of ctx.event.participants || []) {
-      if (p.telegramId > 0 && !participantPending(ctx.event, p)) {
-        recipientIds.add(p.telegramId);
-      }
-    }
-    const pastSenders = await MeetupMessage.distinct('senderId', {
-      eventId,
-      hostId: 0,
-      askerId: 0,
-      expiresAt: { $gt: now }
-    }).catch(() => [] as number[]);
-    for (const sid of pastSenders) {
-      if (typeof sid === 'number' && sid > 0) recipientIds.add(sid);
-    }
-    recipientIds.delete(ctx.me.telegramId);
-    if (!recipientIds.size) return;
-
-    const ids = [...recipientIds];
+    const ids = groupRecipients(ctx);
+    if (!ids.length) return;
     const [users, states] = await Promise.all([
       User.find({ telegramId: { $in: ids } }, userFields).lean(),
       MeetupChatRead.find({ eventId, userId: { $in: ids } }).lean()
@@ -212,7 +209,9 @@ async function notifyGroupChatRecipients(
 
     const notifiedIds: number[] = [];
     for (const u of users) {
-      if (!enabled(u) || blocked(ctx.me, u) || u.canMessage === false) continue;
+      if (!visibleTo(ctx, u)) continue;
+      chatChanged(u.telegramId, 'meetup');
+      if (u.canMessage === false) continue;
       const state = stateByUser.get(u.telegramId);
       const readAt = state?.readAt?.getTime() || 0;
       const notifiedAt = state?.notifiedAt?.getTime() || 0;
@@ -455,7 +454,7 @@ export function setupMeetupChatRoutes(app: Express) {
         return sender ? [messageView(m, ctx.me, sender, hiddenIds)] : [];
       });
       const canSend = !chatPaused && (kind === 'group' || ctx.isHost || page.length > 0 || meetupEnd(ctx.event) > Date.now() || Boolean(before));
-      if (kind === 'group' && !before) {
+      if (kind === 'group' && !before && req.query.peek !== '1') {
         void markGroupChatRead(ctx.event._id as Types.ObjectId, ctx.me.telegramId, ctx.expiresAt, new Date());
       }
       return res.json({
@@ -542,6 +541,7 @@ export function setupMeetupChatRoutes(app: Express) {
           void notifyGroupChatRecipients(ctx, now, replyTo, text);
         }
       }
+      if (peer && result?.upsertedCount) chatChanged(peer.telegramId, 'meetup');
       if (peer?.canMessage !== false && peer && result?.upsertedCount) {
         // Уведомление без текста сообщения. Если сообщения пришли подряд, достаточно первого.
         const previous = await MeetupMessage.exists({
@@ -555,7 +555,16 @@ export function setupMeetupChatRoutes(app: Express) {
           `?event=${ctx.event._id}&meetupChat=question${ctx.isHost ? '' : `&asker=${askerId}`}`
         );
       }
-      return res.sendStatus(204);
+      // Reuse the canonical message without a second history request. Hide blocked quoted authors.
+      if (!result?.upsertedCount) return res.sendStatus(204);
+      const hidden = new Set<number>();
+      if (replyTo && kind === 'group' && replyTo.senderId !== ctx.me.telegramId) {
+        const author = await User.findOne({ telegramId: replyTo.senderId }, userFields).lean();
+        if (!enabled(author) || blocked(ctx.me, author)) hidden.add(replyTo.senderId);
+      }
+      const saved = await MeetupMessage.findById(result.upsertedId).lean();
+      if (!saved) return res.sendStatus(204);
+      return res.json({ message: messageView(saved, ctx.me, ctx.me, hidden) });
     } catch (error) {
       return replyError(res, error);
     }
@@ -600,6 +609,12 @@ export function setupMeetupChatRoutes(app: Express) {
       msg.reactions = list.filter((r) => r.userIds.length > 0);
       await msg.save();
 
+      if (peer) chatChanged(peer.telegramId, 'meetup');
+      else {
+        void User.find({ telegramId: { $in: groupRecipients(ctx) } }, userFields).lean().then(users => {
+          for (const u of users) if (visibleTo(ctx, u)) chatChanged(u.telegramId, 'meetup');
+        }).catch(() => {}); // The next regular refresh also includes reactions.
+      }
       return res.json({ reactions: formatReactions(msg.reactions, ctx.me.telegramId) });
     } catch (error) {
       return replyError(res, error);
