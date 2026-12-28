@@ -517,12 +517,18 @@ export function setupSupport(app: Express, mode: 'preview' | 'test' = 'preview')
         }
         if (!desk || reply) visited(String(c._id), desk);
         if (desk && allow('open' + account + c.id, 1, 60000)) await audit('view', c._id);
+        // One private thumbnail per conversation response, never the owner's Telegram ID or profile URL.
+        const author = !desk && c.entries.find((entry) => entry.by === 'owner' && entry.author);
+        const ownerPortrait = author && author.author
+          ? await supportPortrait(author.author).catch(() => undefined)
+          : undefined;
         const portraits: Record<string, string> = {};
         for (const e of c.entries)
           if (e.by === 'helper' && e.author && !(String(e.author) in portraits))
             portraits[String(e.author)] = await supportPortrait(e.author).catch(() => '');
         return res.json({
           version: [c.size, c.teamRead, c.userRead, c.state].join(':'),
+          ownerPortrait,
           canUnban: root && desk && person.isBanned && c.topic === 'appeal',
           id: c._id,
           name: desk ? person.firstName : undefined,

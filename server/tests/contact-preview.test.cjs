@@ -128,7 +128,17 @@ test('owner preview: both roles, no outside access, no outside notifications', {
   );
   await req(101, { action: 'read', desk: true, id, size: 1 });
   await req(101, message({ desk: true, id }));
+  const { storeAvatar } = require('../dist/avatars');
+  const bytes = await require('sharp')({ create: { width: 256, height: 256, channels: 3, background: '#cc9955' } })
+    .png()
+    .toBuffer();
+  await storeAvatar(101, 'data:image/png;base64,' + bytes.toString('base64'));
   const view = await req(101, { action: 'open', id });
+  assert.match(view.ownerPortrait, /^data:image\/webp;base64,/);
+  assert(!JSON.stringify(view).includes('/api/users/'));
+  assert(!JSON.stringify(view).includes(String(users[0]._id)));
+  await User.updateOne({ telegramId: 101 }, { $set: { photosHidden: true } });
+  assert(!(await req(101, { action: 'open', id })).ownerPortrait);
   assert.equal(view.read, 1);
   assert.equal(view.entries[1].by, 'owner');
   assert.equal((await req(101, { action: 'summary' })).fresh.id, id);
