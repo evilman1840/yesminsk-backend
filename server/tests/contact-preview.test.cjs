@@ -146,6 +146,16 @@ test('owner preview: both roles, no outside access, no outside notifications', {
   assert.equal((await req(101, { action: 'open', desk: true, id })).read, 2);
   await req(101, { action: 'status', id, state: 'closed', size: 2 });
   await req(101, { action: 'prefs', news: true, notify: true, pushNews: true });
+  const before = notices.length;
+  const started = Date.now();
+  const pending = req(101, message({ desk: true, topic: 'question' }));
+  await new Promise((resolve) => setTimeout(resolve, 9000));
+  assert.equal(notices.length, before);
+  assert.ok(!(await req(101, { action: 'summary' })).fresh);
+  const self = await pending;
+  assert.ok(Date.now() - started >= 9900);
+  assert.equal((await req(101, { action: 'summary' })).fresh.id, self.id);
+  assert.equal(notices.length, before + 1);
   await req(101, message({ desk: true, topic: 'news' }));
   const a = await req(101, message({ topic: 'appeal' }));
   await req(101, message({ id: a.id }), 429);

@@ -166,6 +166,10 @@ export function setupSupport(app: Express, mode: 'preview' | 'test' = 'preview')
         if (preview && !['summary', 'prefs', 'list', 'open', 'read', 'send', 'status'].includes(p.action))
           return bad(res);
         if (preview && p.action === 'send' && p.to) return bad(res);
+        // Only "Написать себе". Wait before loading account state and notifying either channel.
+        if (preview && p.action === 'send' && p.desk && !p.id && p.topic === 'question') {
+          await new Promise<void>((resolve) => setTimeout(resolve, 10_000));
+        }
         if (p.action === 'summary' && p.wait) {
           await waitForChange('u' + tid, res);
           if (res.destroyed) return;
