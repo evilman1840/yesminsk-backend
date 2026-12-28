@@ -974,45 +974,60 @@ export async function answerAnyaVibe(
   return note.toObject();
 }
 
-export async function anyaChatNoteStatsLines(): Promise<string[]> {
-  const week = new Date(Date.now() - 7 * DAY);
-  const notes = await DirectChatNote.find(
-    { createdAt: { $gte: week } },
-    { pairKey: 1, rounds: 1, vibeAnswers: 1, romanticUnlocked: 1 }
-  ).lean();
-
-  if (!notes.length) return [];
-
-  let oneAnswered = 0;
-  let bothRevealed = 0;
-  const revealedPairKeys: string[] = [];
-  let mutualVibeCount = 0;
-
-  for (const n of notes) {
-    const anyAnswer = n.rounds?.some((r) => (r.answers?.length || 0) >= 1);
-    const anyReveal = n.rounds?.some((r) => (r.answers?.length || 0) >= 2);
-    if (anyAnswer) oneAnswered++;
-    if (anyReveal) {
-      bothRevealed++;
-      revealedPairKeys.push(n.pairKey);
-    }
-    if (n.romanticUnlocked) mutualVibeCount++;
-  }
-
-  let dialogAfterReveal = 0;
-  if (revealedPairKeys.length > 0) {
-    const msgGroups = await DirectMessage.aggregate<{ _id: string; senders: { senderId: number; count: number }[] }>([
-      { $match: { pairKey: { $in: revealedPairKeys } } },
-      { $group: { _id: { pairKey: '$pairKey', senderId: '$senderId' }, count: { $sum: 1 } } },
-      { $group: { _id: '$_id.pairKey', senders: { $push: { senderId: '$_id.senderId', count: '$count' } } } }
-    ]);
-    dialogAfterReveal = msgGroups.filter(
-      (g) => g.senders.length >= 2 && g.senders.every((s) => s.count >= 2)
-    ).length;
-  }
-
-  const extraVibe = mutualVibeCount > 0 ? ` · взаимная симпатия в игре: ${mutualVibeCount}` : '';
+export async function anyaChatNoteStatsLines(now = new Date()): Promise<string[]> {
+  const week = new Date(now.getTime() - 7 * DAY);
+  const [stats] = await DirectChatNote.aggregate<{
+    totals: { pairs: number; answered: number; both: number; mutual: number }[];
+    started: { twoWay: number; sustained: number }[];
+  }>([
+    { $match: { createdAt: { $gte: week, $lt: now }, expiresAt: { $gt: now } } },
+    // The first shared question is the only starting point. Later rounds must not move it.
+    { $project: {
+      pairKey: 1, romanticUnlocked: 1,
+      answers: { $ifNull: [{ $arrayElemAt: ['$rounds.answers', 0] }, []] }
+    } },
+    { $project: {
+      pairKey: 1, romanticUnlocked: 1,
+      responders: { $size: { $setUnion: ['$answers.userId', []] } },
+      revealedAt: { $max: '$answers.answeredAt' }
+    } },
+    { $facet: {
+      totals: [
+        { $group: {
+          _id: null, pairs: { $sum: 1 },
+          answered: { $sum: { $cond: [{ $gt: ['$responders', 0] }, 1, 0] } },
+          both: { $sum: { $cond: [{ $eq: ['$responders', 2] }, 1, 0] } },
+          mutual: { $sum: { $cond: ['$romanticUnlocked', 1, 0] } }
+        } }
+      ],
+      started: [
+        { $match: { responders: 2, revealedAt: { $type: 'date', $lt: now } } },
+        { $lookup: {
+          from: DirectMessage.collection.name, localField: 'pairKey', foreignField: 'pairKey',
+          pipeline: [
+            // Keep earlier messages in this minimum so an existing conversation cannot qualify.
+            { $match: { createdAt: { $lt: now }, expiresAt: { $gt: now } } },
+            { $group: { _id: '$senderId', first: { $min: '$createdAt' }, count: { $sum: 1 } } },
+            { $project: { _id: 0, first: 1, count: 1 } }
+          ],
+          as: 'speakers'
+        } },
+        { $match: { speakers: { $size: 2 }, $expr: { $gt: [{ $min: '$speakers.first' }, '$revealedAt'] } } },
+        { $group: {
+          _id: null, twoWay: { $sum: 1 },
+          sustained: { $sum: { $cond: [{ $gte: [{ $min: '$speakers.count' }, 2] }, 1, 0] } }
+        } }
+      ]
+    } }
+  ]).option({ maxTimeMS: 10000 });
+  const totals = stats.totals[0];
+  if (!totals) return [];
+  const { pairs, answered, both, mutual } = totals;
+  const { twoWay, sustained } = stats.started[0] ?? { twoWay: 0, sustained: 0 };
+  const extra = mutual ? ` · взаимная симпатия в игре: ${mutual}` : '';
   return [
-    `📝 Записки Ани в чатах (7 дн.): показаны ${notes.length} парам · нажал 1+: ${oneAnswered} · открыли оба ответа: ${bothRevealed} · завязался диалог (2+ сообщ.): ${dialogAfterReveal}${extraVibe}`
+    `📝 <b>Вопросы Ани за 7 дней</b> · пар с новыми вопросами: ${pairs}`,
+    `На первый вопрос ответил хотя бы один: ${answered} · оба: ${both}${extra}`,
+    `Начали переписку после обоих ответов (писали оба): ${twoWay} · из них по 2+ сообщения от каждого: ${sustained}`
   ];
 }
