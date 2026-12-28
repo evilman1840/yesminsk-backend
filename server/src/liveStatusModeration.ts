@@ -1,3 +1,4 @@
+import { measuredClaude } from './aiUsage';
 import { assistantText } from './anyaPrivacy';
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
@@ -45,7 +46,7 @@ export async function liveStatusReviewReason(want: string, offer: string): Promi
   if (assistantText(want) !== want || assistantText(offer) !== offer) return 'Контактные данные, нужна ручная проверка';
   try {
     client ||= new Anthropic({ timeout: 8000, maxRetries: 0 });
-    const response = await client.messages.parse({
+    const response = await measuredClaude(client, 'live_status', {
       model: 'claude-haiku-5-5',
       max_tokens: 400,
       output_config: { effort: 'low', format: zodOutputFormat(Verdict) },

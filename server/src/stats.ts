@@ -1,3 +1,4 @@
+import { aiStats } from './aiUsage';
 import mongoose from 'mongoose';
 import { User } from './models/User';
 import { Event } from './models/Event';
@@ -144,6 +145,23 @@ export async function handleStatsCommand(message: any): Promise<boolean> {
   if (!/^\/stats\b/i.test(text)) return false;
   if (!isAdmin(message.from?.id)) return false;
 
+  const ai = text.match(/^\/stats(?:@\w+)?\s+ai(?:\s+(1|7|month))?$/i);
+  if (ai) {
+    const period = ai[1]?.toLowerCase();
+    const lines = await aiStats(period === 'month' ? 'month' : period === '1' ? 1 : 7, true)
+      .catch(() => ['Не удалось получить расходы ИИ. Попробуй /stats ai позже.']);
+    let part = '';
+    for (const line of lines) {
+      if (part.length + line.length > 3900) {
+        await sendTelegramMessage(message.chat.id, part);
+        part = '';
+      }
+      part += line + '\n';
+    }
+    if (part) await sendTelegramMessage(message.chat.id, part);
+    return true;
+  }
+
   // Сборка идёт ~полминуты — сразу говорим, что считаем, чтобы не было тишины
   sendTelegramMessage(message.chat.id, '⏳ Считаю статистику, это до минуты…');
   try {
@@ -258,6 +276,7 @@ export async function buildStats(): Promise<string> {
   const exitLines = await eventExitStatsLines().catch(() => [] as string[]);
   const serialLines = await serialStatsLines().catch(() => [] as string[]);
   const helloLines = await helloStatsLines().catch(() => [] as string[]);
+  const aiLines = await aiStats().catch(() => ['Расходы ИИ временно недоступны. /stats ai']);
   const directChatLines = await directChatStatsLines().catch(() => [] as string[]);
   const pollPushLines = await pollPushStatsLines().catch(() => [] as string[]);
   const duelLines = await duelStatsLines().catch(() => [] as string[]);
@@ -286,6 +305,7 @@ export async function buildStats(): Promise<string> {
     ...waveLimitLines,
     ...(gateLines.length ? [``, ...gateLines] : []),
     ...(helloLines.length ? [``, ...helloLines] : []),
+    '', ...aiLines,
     ...(directChatLines.length ? [``, ...directChatLines] : []),
     ...(pollPushLines.length ? [``, ...pollPushLines] : []),
     ...(duelLines.length ? [``, ...duelLines] : []),

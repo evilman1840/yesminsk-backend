@@ -13,7 +13,7 @@ import type { ActivityGoal, IUser } from './models/User';
 import { Wish } from './models/Wish';
 import { phraseFor } from './wishes';
 import { WISH_TEXTS } from './texts';
-import { anyaAiCostStatsLines, generateAnyaStructured, hasAnyAnyaAiKey } from './anyaAi';
+import { generateAnyaStructured, hasAnyAnyaAiKey } from './anyaAi';
 import { cityStatusForUser } from './utils/cityScope';
 import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
 import { isMinskUser } from './utils/userLocation';
@@ -976,15 +976,12 @@ export async function answerAnyaVibe(
 
 export async function anyaChatNoteStatsLines(): Promise<string[]> {
   const week = new Date(Date.now() - 7 * DAY);
-  const [notes, costLines] = await Promise.all([
-    DirectChatNote.find(
-      { createdAt: { $gte: week } },
-      { pairKey: 1, rounds: 1, vibeAnswers: 1, romanticUnlocked: 1 }
-    ).lean(),
-    anyaAiCostStatsLines().catch(() => [] as string[])
-  ]);
+  const notes = await DirectChatNote.find(
+    { createdAt: { $gte: week } },
+    { pairKey: 1, rounds: 1, vibeAnswers: 1, romanticUnlocked: 1 }
+  ).lean();
 
-  if (!notes.length) return costLines;
+  if (!notes.length) return [];
 
   let oneAnswered = 0;
   let bothRevealed = 0;
@@ -1016,7 +1013,6 @@ export async function anyaChatNoteStatsLines(): Promise<string[]> {
 
   const extraVibe = mutualVibeCount > 0 ? ` · взаимная симпатия в игре: ${mutualVibeCount}` : '';
   return [
-    `📝 Записки Ани в чатах (7 дн.): показаны ${notes.length} парам · нажал 1+: ${oneAnswered} · открыли оба ответа: ${bothRevealed} · завязался диалог (2+ сообщ.): ${dialogAfterReveal}${extraVibe}`,
-    ...costLines
+    `📝 Записки Ани в чатах (7 дн.): показаны ${notes.length} парам · нажал 1+: ${oneAnswered} · открыли оба ответа: ${bothRevealed} · завязался диалог (2+ сообщ.): ${dialogAfterReveal}${extraVibe}`
   ];
 }

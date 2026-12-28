@@ -1,3 +1,4 @@
+import { measuredClaude } from './aiUsage';
 import { Express, Response } from 'express';
 import mongoose, { Schema, model } from 'mongoose';
 import Anthropic from '@anthropic-ai/sdk';
@@ -309,7 +310,7 @@ async function resolveMinskCoords(searchAddress: string, locationName: string, c
 
 async function analyzeThreadsPost(post: FetchedThreadsPost, extraNote: string) {
   const fullText = [post.text, extraNote].filter(Boolean).join('\n\nДополнение от Миши:\n');
-  const response = await getClient().messages.parse({
+  const response = await measuredClaude(getClient(), 'threads_curator', {
     model: MODEL,
     max_tokens: 1800,
     output_config: { effort: 'low', format: zodOutputFormat(ParsedThreads) },

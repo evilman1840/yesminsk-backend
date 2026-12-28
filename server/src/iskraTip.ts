@@ -929,7 +929,8 @@ async function generateWithAnyaAi(
   snap: UserSnapshot,
   avoidActions: IskraAction[] = [],
   avoidPreviousText?: string,
-  seed = 0
+  seed = 0,
+  mapRefresh = false
 ): Promise<Omit<IskraTipPayload, 'source' | 'canRefresh'> | null> {
   const instant = buildInstantUrgentTip(snap, avoidActions, seed);
   if (instant) return instant;
@@ -945,6 +946,7 @@ async function generateWithAnyaAi(
   const payload = { allowedActions, user:request.user };
   const aiRes = await generateAnyaStructured({
     feature: 'map_tip',
+    mapRefresh,
     systemPrompt: SYSTEM_PROMPT,
     payload,
     schema: IskraSonnetOutput,
@@ -1063,7 +1065,7 @@ export function registerIskraRoutes(
           ? [cached.action]
           : [];
         const avoidText = cached?.text;
-        const sonnetTip = await generateWithAnyaAi(snap, avoidActions, avoidText, myId + nextRefreshCount);
+        const sonnetTip = await generateWithAnyaAi(snap, avoidActions, avoidText, myId + nextRefreshCount, wantRefresh);
         const chosen = sonnetTip || buildFallbackTip(snap, nextRefreshCount, avoidActions, avoidText);
         const source: 'sonnet' | 'fallback' = sonnetTip ? 'sonnet' : 'fallback';
         const expiresAt = new Date(now.getTime() + CACHE_TTL_MS);

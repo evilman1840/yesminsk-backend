@@ -2,117 +2,12 @@ import { approvedPayload, type AnyaAiFeature } from './anyaPrivacy';
 export type { AnyaAiFeature } from './anyaPrivacy';
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
-import { Schema, model } from 'mongoose';
+import { measuredClaude, recordAttempt, tokens, type UsageFeature } from './aiUsage';
 import { z } from 'zod';
-
-/**
- * Единый ИИ-движок Ани (НЕ)Сводника:
- * 1) Основная модель: Gemini 4 Carbon (покрывается ежемесячным бонусом Google AI Ultra $40/мес).
- *    - Фиксированный thinkingLevel: "LOW" (быстрый отклик, минимум лишних thinking-токенов и стабильный префикс кэша).
- *    - Автоматический Implicit Context Caching со скидкой 95% на входные токены (срабатывает от 4 096 токенов статического префикса).
- * 2) Автоматическая страховка: Claude Sonnet 5.5 -> Claude Haiku 5.5, если Gemini временно недоступен.
- * 3) Суточный учёт токенов, попаданий в кэш и расчётной стоимости в долларах для команды /stats в боте.
- */
 
 export const GEMINI_PRIMARY_MODEL = process.env.ANYA_GEMINI_MODEL || 'gemini-4-carbon';
 export const CLAUDE_SONNET_MODEL = process.env.ISKRA_MODEL || 'claude-sonnet-5-5';
 export const CLAUDE_HAIKU_MODEL = 'claude-haiku-5-5';
-
-
-interface IAnyaAiDailyStat {
-  day: string; // YYYY-MM-DD (UTC)
-  geminiCalls: number;
-  claudeCalls: number;
-  inputTokens: number;
-  cachedTokens: number;
-  outputTokens: number;
-  thinkingTokens: number;
-  geminiUsdMicros: number; // 1 USD = 1_000_000 micros
-  claudeUsdMicros: number;
-  expiresAt: Date;
-}
-
-const anyaAiStatSchema = new Schema<IAnyaAiDailyStat>(
-  {
-    day: { type: String, required: true, unique: true, index: true },
-    geminiCalls: { type: Number, default: 0 },
-    claudeCalls: { type: Number, default: 0 },
-    inputTokens: { type: Number, default: 0 },
-    cachedTokens: { type: Number, default: 0 },
-    outputTokens: { type: Number, default: 0 },
-    thinkingTokens: { type: Number, default: 0 },
-    geminiUsdMicros: { type: Number, default: 0 },
-    claudeUsdMicros: { type: Number, default: 0 },
-    expiresAt: { type: Date, required: true }
-  },
-  { timestamps: false }
-);
-
-anyaAiStatSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
-
-const AnyaAiDailyStat = model<IAnyaAiDailyStat>('AnyaAiDailyStat', anyaAiStatSchema);
-
-const utcDayKey = (d = new Date()) => d.toISOString().slice(0, 10);
-
-function recordUsageAsync(params: {
-  provider: 'gemini' | 'claude';
-  inputTokens: number;
-  cachedTokens: number;
-  outputTokens: number;
-  thinkingTokens?: number;
-  usdMicros: number;
-}) {
-  const now = new Date();
-  const day = utcDayKey(now);
-  const expiresAt = new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000);
-  void AnyaAiDailyStat.updateOne(
-    { day },
-    {
-      $inc: {
-        geminiCalls: params.provider === 'gemini' ? 1 : 0,
-        claudeCalls: params.provider === 'claude' ? 1 : 0,
-        inputTokens: Math.max(0, Math.round(params.inputTokens)),
-        cachedTokens: Math.max(0, Math.round(params.cachedTokens)),
-        outputTokens: Math.max(0, Math.round(params.outputTokens)),
-        thinkingTokens: Math.max(0, Math.round(params.thinkingTokens || 0)),
-        geminiUsdMicros: params.provider === 'gemini' ? Math.max(0, Math.round(params.usdMicros)) : 0,
-        claudeUsdMicros: params.provider === 'claude' ? Math.max(0, Math.round(params.usdMicros)) : 0
-      },
-      $setOnInsert: { expiresAt }
-    },
-    { upsert: true }
-  ).catch(() => {});
-}
-
-export async function anyaAiCostStatsLines(): Promise<string[]> {
-  const since = utcDayKey(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000));
-  const today = utcDayKey();
-  const rows = await AnyaAiDailyStat.find({ day: { $gte: since } }).lean();
-  if (!rows.length) return [];
-
-  const sum = (list: IAnyaAiDailyStat[]) =>
-    list.reduce(
-      (acc, r) => ({
-        geminiCalls: acc.geminiCalls + (r.geminiCalls || 0),
-        claudeCalls: acc.claudeCalls + (r.claudeCalls || 0),
-        inputTokens: acc.inputTokens + (r.inputTokens || 0),
-        cachedTokens: acc.cachedTokens + (r.cachedTokens || 0),
-        geminiUsd: acc.geminiUsd + (r.geminiUsdMicros || 0) / 1_000_000,
-        claudeUsd: acc.claudeUsd + (r.claudeUsdMicros || 0) / 1_000_000
-      }),
-      { geminiCalls: 0, claudeCalls: 0, inputTokens: 0, cachedTokens: 0, geminiUsd: 0, claudeUsd: 0 }
-    );
-
-  const todayRow = sum(rows.filter((r) => r.day === today));
-  const weekRow = sum(rows);
-  const cachePct =
-    weekRow.inputTokens > 0 ? Math.round((weekRow.cachedTokens / weekRow.inputTokens) * 100) : 0;
-  const fmtUsd = (v: number) => `$${v.toFixed(2)}`;
-
-  return [
-    `🤖 ИИ Ани (сегодня / 7 дн., UTC): Gemini ${fmtUsd(todayRow.geminiUsd)} / ${fmtUsd(weekRow.geminiUsd)} (${todayRow.geminiCalls} / ${weekRow.geminiCalls} выз., кэш ${cachePct}%, из бонуса Ultra $40/мес) · Claude ${fmtUsd(todayRow.claudeUsd)} / ${fmtUsd(weekRow.claudeUsd)} (${todayRow.claudeCalls} / ${weekRow.claudeCalls} выз.)`
-  ];
-}
 
 let anthropicClient: Anthropic | null = null;
 const getAnthropicClient = () =>
@@ -150,7 +45,7 @@ export function compactJsonPayload(value: unknown): unknown {
 }
 
 async function callGeminiStructured<T>(params: {
-  feature: AnyaAiFeature;
+  feature: UsageFeature;
   systemPrompt: string;
   userJson: string;
   schema: z.ZodType<T>;
@@ -164,71 +59,63 @@ async function callGeminiStructured<T>(params: {
   const rawFormat = zodOutputFormat(params.schema as any) as any;
   const jsonSchema = stripUnsupportedJsonSchemaKeys(rawFormat?.schema || {});
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
-    {
-      method: 'POST',
-      headers: {
-        'x-goog-api-key': apiKey,
-        'content-type': 'application/json'
-      },
-      signal: AbortSignal.timeout(params.timeoutMs),
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: params.systemPrompt }] },
-        contents: [{ role: 'user', parts: [{ text: params.userJson }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          responseJsonSchema: jsonSchema,
-          // Запас под внутренние thinking-токены Gemini 4 Carbon при thinkingLevel="LOW"
-          maxOutputTokens: Math.max(params.maxOutputTokens + 1024, 1400),
-          thinkingConfig: { thinkingLevel: 'LOW' }
-        }
-      })
+  const attempt: Parameters<typeof recordAttempt>[0] = {
+    provider: 'gemini', feature: params.feature, model: modelName,
+    started: Date.now(), fallback: false, outcome: 'error'
+  };
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': apiKey,
+          'content-type': 'application/json'
+        },
+        signal: AbortSignal.timeout(params.timeoutMs),
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: params.systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: params.userJson }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            responseJsonSchema: jsonSchema,
+            // Запас под внутренние thinking-токены Gemini 4 Carbon при thinkingLevel="LOW"
+            maxOutputTokens: Math.max(params.maxOutputTokens + 1024, 1400),
+            thinkingConfig: { thinkingLevel: 'LOW' }
+          }
+        })
+      }
+    );
+
+    const body: any = await res.json().catch(error => {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw error;
+      return null;
+    });
+    attempt.usage = tokens('gemini', body?.usageMetadata);
+    if (!res.ok) throw new Error('Gemini HTTP ' + res.status);
+    attempt.outcome = 'invalid';
+    const parts: any[] = body?.candidates?.[0]?.content?.parts || [];
+    const textPart = parts.find((p) => typeof p?.text === 'string' && !p?.thought)?.text || '';
+    if (!textPart) return null;
+
+    const parsedJson = JSON.parse(textPart);
+    const checked = params.schema.safeParse(parsedJson);
+    if (!checked.success) {
+      console.warn(`[anyaAi:${params.feature}] Gemini schema mismatch:`, 'invalid response');
+      return null;
     }
-  );
-
-  const body: any = await res.json().catch(() => null);
-  if (!res.ok) {
-    throw new Error(body?.error?.message || `Gemini HTTP ${res.status}`);
+    attempt.outcome = 'ok';
+    return checked.data;
+  } catch (error) {
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) attempt.outcome = 'timeout';
+    throw error;
+  } finally {
+    recordAttempt(attempt);
   }
-
-  const usage = body?.usageMetadata || {};
-  const promptTokens = Number(usage.promptTokenCount || 0);
-  const cachedTokens = Number(usage.cachedContentTokenCount || 0);
-  const candidateTokens = Number(usage.candidatesTokenCount || 0);
-  const thoughtTokens = Number(usage.thoughtsTokenCount || 0);
-  const uncachedInput = Math.max(0, promptTokens - cachedTokens);
-
-  // Расценки Gemini 4 Carbon: $2.00/1M вход, $0.10/1M кэш (скидка 95%), $10.00/1M выход + thinking
-  const usdMicros =
-    uncachedInput * 2.0 +
-    cachedTokens * 0.1 +
-    (candidateTokens + thoughtTokens) * 10.0;
-
-  recordUsageAsync({
-    provider: 'gemini',
-    inputTokens: promptTokens,
-    cachedTokens,
-    outputTokens: candidateTokens,
-    thinkingTokens: thoughtTokens,
-    usdMicros
-  });
-
-  const parts: any[] = body?.candidates?.[0]?.content?.parts || [];
-  const textPart = parts.find((p) => typeof p?.text === 'string' && !p?.thought)?.text || '';
-  if (!textPart) return null;
-
-  const parsedJson = JSON.parse(textPart);
-  const checked = params.schema.safeParse(parsedJson);
-  if (!checked.success) {
-    console.warn(`[anyaAi:${params.feature}] Gemini schema mismatch:`, 'invalid response');
-    return null;
-  }
-  return checked.data;
 }
 
 async function callClaudeStructured<T>(params: {
-  feature: AnyaAiFeature;
+  feature: UsageFeature;
   systemPrompt: string;
   userJson: string;
   schema: z.ZodType<T>;
@@ -241,9 +128,9 @@ async function callClaudeStructured<T>(params: {
     ? [CLAUDE_HAIKU_MODEL]
     : [CLAUDE_SONNET_MODEL, CLAUDE_HAIKU_MODEL];
 
-  for (const modelName of models) {
+  for (const [index, modelName] of models.entries()) {
     try {
-      const response = await getAnthropicClient().messages.parse({
+      const response = await measuredClaude(getAnthropicClient(), params.feature, {
         model: modelName,
         max_tokens: params.maxOutputTokens,
         output_config: { effort: 'low', format: zodOutputFormat(params.schema as any) },
@@ -255,26 +142,7 @@ async function callClaudeStructured<T>(params: {
           }
         ],
         messages: [{ role: 'user', content: params.userJson }]
-      });
-
-      const u: any = response.usage || {};
-      const uncachedIn = Number(u.input_tokens || 0);
-      const cacheWrite = Number(u.cache_creation_input_tokens || 0);
-      const cacheRead = Number(u.cache_read_input_tokens || 0);
-      const outTokens = Number(u.output_tokens || 0);
-      const isHaiku = modelName.includes('haiku');
-
-      const usdMicros = isHaiku
-        ? uncachedIn * 1.0 + cacheWrite * 1.25 + cacheRead * 0.1 + outTokens * 5.0
-        : uncachedIn * 3.0 + cacheWrite * 3.75 + cacheRead * 0.3 + outTokens * 15.0;
-
-      recordUsageAsync({
-        provider: 'claude',
-        inputTokens: uncachedIn + cacheWrite + cacheRead,
-        cachedTokens: cacheRead,
-        outputTokens: outTokens,
-        usdMicros
-      });
+      }, Boolean(process.env.GEMINI_API_KEY) || index > 0);
 
       if (response.parsed_output) {
         return response.parsed_output as T;
@@ -293,11 +161,12 @@ export function hasAnyAnyaAiKey(): boolean {
 
 /**
  * Главная точка вызова ИИ Ани:
- * Сначала Gemini 4 Carbon (по бесплатным кредитам Ultra с 95%-м кэшем),
+ * Сначала Gemini,
  * при любой сетевой ошибке или отсутствии ключа - бесшовная страховка через Claude.
  */
 export async function generateAnyaStructured<T>(params: {
   feature: AnyaAiFeature;
+  mapRefresh?: boolean;
   systemPrompt: string;
   payload: unknown;
   schema: z.ZodType<T>;
@@ -310,12 +179,14 @@ export async function generateAnyaStructured<T>(params: {
     console.warn('[anyaAi] Blocked unexpected request fields');
     return null;
   }
+  // The privacy boundary always validates map_tip, including manual refreshes.
+  const feature = params.feature === 'map_tip' && params.mapRefresh ? 'map_refresh' : params.feature;
   const userJson = JSON.stringify(compactJsonPayload(approved));
 
   if (process.env.GEMINI_API_KEY) {
     try {
       const geminiOut = await callGeminiStructured({
-        feature: params.feature,
+        feature,
         systemPrompt: params.systemPrompt,
         userJson,
         schema: params.schema,
@@ -331,7 +202,7 @@ export async function generateAnyaStructured<T>(params: {
   }
 
   const claudeOut = await callClaudeStructured({
-    feature: params.feature,
+    feature,
     systemPrompt: params.systemPrompt,
     userJson,
     schema: params.schema,
