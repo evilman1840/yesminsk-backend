@@ -650,7 +650,10 @@ export const HELLO_TEXTS = {
 
 // Партия с человеком «На связи» (games.ts, sea.ts)
 export const DUEL_TEXTS = {
-  invite: (name: string, game: string) => `🎲 <b>${name}</b> зовёт сыграть в ${game}.\n\nПроигравший выбирает, куда пойдёте 😏`,
+  invite: (name: string, game: string) =>
+    game === '«Крестики-Нолики»'
+      ? `🎲 <b>${name}</b> зовёт сыграть в ${game} на вопрос!\n\nПобедитель задаёт вопрос, проигравший честно отвечает 😏`
+      : `🎲 <b>${name}</b> зовёт сыграть в ${game}.\n\nПроигравший выбирает, куда пойдёте 😏`,
   playBtn: '🎲 Играть',
   duelBtn: '🎲 Сыграть',
   five: '«Крестики-Нолики»',

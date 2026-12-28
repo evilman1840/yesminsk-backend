@@ -11,6 +11,24 @@ import { isAdmin } from './news';
 import { recordFiveMatch, recordFiveBot } from './gameScores';
 import { isMatch, blockedEither } from './buddyInvites';
 import { DUEL_TEXTS as D } from './texts';
+import { rateLimit } from './middleware/security';
+import { BANNED_ERROR, reportStopWords } from './moderation';
+import { sendLike, WaveBurstError, WaveReportPauseError } from './social';
+import { WaveLimitError } from './waveLimit';
+import { helloPath } from './hello';
+import {
+  PRIZE_ANSWER_MAX,
+  PRIZE_QUESTION_MAX,
+  checkPrizeSafety,
+  ensureMutualMatchFromGame,
+  findPrizeQuestion,
+  formatPrizeView,
+  hasMutualRomantic,
+  hasPrematureContact,
+  revealedPlayerFields,
+  sanitizePrizeText,
+  seedPrizeToDirectChat
+} from './fivePrize';
 
 /**
  * Мини-игры: «Крестики-Нолики» на поле 10×10, пять в ряд.
@@ -75,6 +93,7 @@ const INCOGNITO_NICKS = [
 interface Player {
   telegramId: number;
   incognito: boolean;
+  rawFirstName?: string;
   firstName: string;
   avatar: string;
   nick: string;      // для инкогнито
@@ -84,12 +103,17 @@ interface Player {
   graceUntil?: Date; // до этого времени не считаем ушедшим
   rematch?: boolean;
   username?: string; // только в партиях из «На связи»: «Написать» после партии
+  gender?: string;
+  goesWith?: string;
+  openToSerious?: boolean;
+  openToCasual?: boolean;
 }
 
 const PlayerSchema = new Schema(
   {
     telegramId: { type: Number, required: true },
     incognito: { type: Boolean, default: false },
+    rawFirstName: { type: String, default: '' },
     firstName: { type: String, default: '' },
     avatar: { type: String, default: '' },
     nick: { type: String, default: '' },
@@ -98,7 +122,11 @@ const PlayerSchema = new Schema(
     awayAt: { type: Date },
     graceUntil: { type: Date },
     rematch: { type: Boolean },
-    username: { type: String }
+    username: { type: String },
+    gender: { type: String },
+    goesWith: { type: String },
+    openToSerious: { type: Boolean },
+    openToCasual: { type: Boolean }
   },
   { _id: false }
 );
@@ -125,6 +153,21 @@ const GameMatch = model(
       winLine: { type: [Number], default: undefined },
       reason: { type: String },
       finishedAt: { type: Date },
+      prize: {
+        topic: { type: String, enum: ['casual', 'personal', 'spicy', 'custom'] },
+        questionId: { type: String },
+        question: { type: String, maxlength: 160 },
+        askedAt: { type: Date },
+        rerollUsed: { type: Boolean },
+        rerollAsked: { type: Boolean },
+        passed: { type: Boolean },
+        answer: { type: String, maxlength: 450 },
+        answeredAt: { type: Date },
+        connect: { type: [Number], default: undefined },
+        chatReady: { type: Boolean },
+        notifiedAsk: { type: Boolean },
+        notifiedAnswer: { type: Boolean }
+      },
       say: { from: Number, text: String, at: Date },
       nextId: { type: Schema.Types.ObjectId }, // «Ещё партию»: куда перейти
       v: { type: Number, default: 0 },          // версия: растёт с каждым изменением, кроме «я на месте»
@@ -132,6 +175,7 @@ const GameMatch = model(
       // Подбор по анкете: что о ищущем знаем заранее, чтобы не грузить анкеты на каждый опрос
       seek: {
         gender: String,
+        targetGender: String,
         age: Number,
         preferredGender: String,
         preferredAgeRange: { min: Number, max: Number },
@@ -270,7 +314,10 @@ export const randomNick = (taken?: string) => {
 };
 
 export async function makePlayer(telegramId: number, incognito: boolean, takenNick?: string, withUsername = false): Promise<Player> {
-  const u: any = await User.findOne({ telegramId }, { firstName: 1, avatarUrl: 1, photosHidden: 1, username: 1, cityName: 1, cityId: 1 }).lean();
+  const u: any = await User.findOne(
+    { telegramId },
+    { firstName: 1, avatarUrl: 1, photosHidden: 1, username: 1, cityName: 1, cityId: 1, gender: 1, goesWith: 1, openToSerious: 1, openToCasual: 1 }
+  ).lean();
   const [nickEmoji, nick] = randomNick(takenNick);
   const baseName = u?.firstName || 'Игрок';
   const cityLabel = (u?.cityName || 'Минск').trim();
@@ -278,11 +325,16 @@ export async function makePlayer(telegramId: number, incognito: boolean, takenNi
   return {
     telegramId,
     incognito,
+    rawFirstName: baseName,
     firstName: `${baseName}${citySuffix}`,
     avatar: u && !u.photosHidden ? avatarFor(telegramId, u.avatarUrl) : '',
     nick,
     nickEmoji,
     seenAt: new Date(),
+    gender: u?.gender,
+    goesWith: u?.goesWith,
+    openToSerious: Boolean(u?.openToSerious),
+    openToCasual: Boolean(u?.openToCasual),
     ...(withUsername && u?.username ? { username: u.username } : {})
   };
 }
@@ -361,6 +413,7 @@ function view(m: any, telegramId: number) {
     winner: m.winner,
     winLine: m.winLine,
     reason: m.reason,
+    prize: formatPrizeView(m, me),
     say: m.say?.at && Date.now() - new Date(m.say.at).getTime() < 8000 ? { from: m.say.from, text: m.say.text, at: m.say.at } : undefined,
     nextId: m.nextId ? String(m.nextId) : undefined,
     players: m.players.map((p: any, i: number) => {
@@ -380,15 +433,29 @@ function view(m: any, telegramId: number) {
   };
 }
 
-// Подходят ли двое друг другу для подбора по анкете
+export type TargetGender = 'any' | 'female' | 'male';
+export const cleanTargetGender = (v: unknown): TargetGender =>
+  v === 'female' || v === 'male' ? v : 'any';
+
+function gameSideAllows(viewer: any, viewerIncognito: boolean, candidate: any, candidateIncognito: boolean): boolean {
+  const tg = cleanTargetGender(viewer?.targetGender);
+  // Явный выбор пола соперника в меню игры: ищем открытого игрока этого пола (возраст и фото тоже учитываем)
+  if (!viewerIncognito && (tg === 'female' || tg === 'male')) {
+    if (candidateIncognito || candidate?.gender !== tg) return false;
+    return preferencesAllow({ ...viewer, preferredGender: tg }, candidate);
+  }
+  // Кто-то в инкогнито и явного фильтра по полу нет — без фильтра по анкете
+  if (viewerIncognito || candidateIncognito) return true;
+  return preferencesAllow(viewer, candidate);
+}
+
+// Подходят ли двое друг другу для подбора по анкете и выбранному полу в игре
 export function compatible(a: any, aIncognito: boolean, b: any, bIncognito: boolean): boolean {
   const aId = a.telegramId, bId = b.telegramId;
   if (aId === bId) return false;
   // Заблокировал — не сводим никогда, даже в инкогнито
   if ((a.blockedUsers || []).includes(bId) || (b.blockedUsers || []).includes(aId)) return false;
-  // Кто-то в инкогнито — подбор по анкете не нужен: имени и фото никто не увидит
-  if (aIncognito || bIncognito) return true;
-  return preferencesAllow(a, b) && preferencesAllow(b, a);
+  return gameSideAllows(a, aIncognito, b, bIncognito) && gameSideAllows(b, bIncognito, a, aIncognito);
 }
 
 // Чем больше общего, тем раньше сводим: в приоритете земляки из одного города, дальше — общие интересы и район
@@ -447,8 +514,9 @@ async function settle(m: any): Promise<any> {
   return (await update({ _id: m._id, status: m.status }, set)) || (await GameMatch.findById(m._id).lean());
 }
 
-export const seekProfile = (u: any) => ({
+export const seekProfile = (u: any, targetGender: TargetGender = 'any') => ({
   gender: u?.gender,
+  targetGender,
   age: u?.age,
   preferredGender: u?.preferredGender,
   preferredAgeRange: u?.preferredAgeRange,
@@ -568,8 +636,12 @@ async function callSubscribers(kind: 'wave' | 'evening', seeker?: any, game: Cal
   const since = new Date(Date.now() - NOTIFY_GAP_MS);
   const exclude = seeker ? [seeker.telegramId, ...(seeker.blockedUsers || [])] : [];
   const fresh = { $or: [{ gameNotifiedAt: { $exists: false } }, { gameNotifiedAt: { $lt: since } }] };
+  const genderFilter =
+    kind === 'wave' && (seeker?.targetGender === 'female' || seeker?.targetGender === 'male')
+      ? { gender: seeker.targetGender }
+      : {};
   const users: any[] = await User.find(
-    { gameNotify: true, canMessage: { $ne: false }, telegramId: { $nin: exclude }, ...fresh },
+    { gameNotify: true, canMessage: { $ne: false }, telegramId: { $nin: exclude }, ...genderFilter, ...fresh },
     { telegramId: 1, blockedUsers: 1, cityId: 1 }
   )
     .sort({ lastActiveAt: -1 })
@@ -584,10 +656,10 @@ async function callSubscribers(kind: 'wave' | 'evening', seeker?: any, game: Cal
   for (const more of busySources) (await more().catch(() => [] as number[])).forEach((id) => busy.add(id));
   const text =
     kind === 'evening'
-      ? `🎲 ${EVENING_HOUR}:00, час игр в ГУЛЯЙ! Вечером соперник находится быстрее. Сыграем в «Крестики-Нолики» или «Морской бой»?`
+      ? `🎲 ${EVENING_HOUR}:00, час игр в ГУЛЯЙ! Вечером соперник находится быстрее. Сыграем в «Крестики-Нолики» на вопрос (проигравший отвечает!) или в «Морской бой»?`
       : game === 'sea'
         ? '🚢 Кто-то прямо сейчас ищет соперника в «Морской бой». Заходи, сыграйте!'
-        : '🎲 Кто-то прямо сейчас ищет соперника в «Крестики-Нолики». Заходи, сыграйте!';
+        : '🎲 Кто-то прямо сейчас ищет соперника в «Крестики-Нолики» на вопрос! Заходи сыграть: победитель спрашивает, проигравший отвечает';
   const play =
     kind === 'evening'
       ? [{ text: '🎲 Крестики-Нолики', path: '?tab=games' }, { text: '🚢 Морской бой', path: '?play=sea' }]
@@ -734,6 +806,7 @@ export function setupGameRoutes(app: Express) {
       const myId = req.telegramUser!.id;
       if (!canStart(myId)) return res.status(403).json({ error: CLOSED });
       const incognito = Boolean(req.body?.incognito);
+      const targetGender: TargetGender = incognito ? 'any' : cleanTargetGender(req.body?.targetGender);
       // Уже в живой партии — возвращаем её (например, приложение перезапустили)
       const live: any = await GameMatch.findOne({ mode: 'random', status: { $in: ['searching', 'active'] }, 'players.telegramId': myId }).sort({ createdAt: -1 }).lean();
       if (live) {
@@ -743,10 +816,16 @@ export function setupGameRoutes(app: Express) {
       }
       const u: any = await User.findOne({ telegramId: myId }, { gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, avatarUrl: 1, photosHidden: 1, goals: 1, goal: 1, areaName: 1, cityId: 1, cityName: 1, blockedUsers: 1, hasAgreedToRules: 1 }).lean();
       if (!u?.hasAgreedToRules) return res.status(403).json({ error: 'Сначала прими правила «ГУЛЯЙ!»' });
+      if (targetGender !== 'any' && u.gender !== 'male' && u.gender !== 'female') {
+        return res.status(409).json({
+          error: 'Чтобы выбирать пол соперника, сначала укажи свой пол',
+          code: 'NEED_MY_GENDER'
+        });
+      }
       const me = await makePlayer(myId, incognito);
-      const mine: any = (await GameMatch.create({ mode: 'random', status: 'searching', players: [me], seek: seekProfile(u), expireAt: expireAt('searching') })).toObject();
+      const mine: any = (await GameMatch.create({ mode: 'random', status: 'searching', players: [me], seek: seekProfile(u, targetGender), expireAt: expireAt('searching') })).toObject();
       const paired = await tryPair(mine);
-      if (!paired) callForSeeker({ telegramId: myId, blockedUsers: u.blockedUsers, cityId: u.cityId || 'minsk' });
+      if (!paired) callForSeeker({ telegramId: myId, blockedUsers: u.blockedUsers, cityId: u.cityId || 'minsk', targetGender });
       res.json(view(paired || mine, myId));
     } catch (err: any) {
       console.warn('⚠️ Игры, поиск:', err?.message || err);
@@ -1029,7 +1108,13 @@ export function setupGameRoutes(app: Express) {
       const i = meIndex(m, myId);
       if (m.status !== 'finished') return res.status(409).json({ error: 'Партия ещё идёт' });
       if (m.nextId) return res.json(view(m, myId));
-      if (m.reason === 'left' || m.reason === 'resign' || Date.now() - new Date(m.finishedAt || m.updatedAt).getTime() > REMATCH_MS) {
+      const lastTouchMs = Math.max(
+        new Date(m.finishedAt || m.updatedAt).getTime(),
+        m.prize?.askedAt ? new Date(m.prize.askedAt).getTime() : 0,
+        m.prize?.answeredAt ? new Date(m.prize.answeredAt).getTime() : 0
+      );
+      const rematchWindow = m.reason === 'win' ? 3 * MIN : REMATCH_MS;
+      if (m.reason === 'left' || m.reason === 'resign' || Date.now() - lastTouchMs > rematchWindow) {
         return res.status(410).json({ error: 'Соперник уже ушёл. Найдём другого?' });
       }
       m = await update({ _id: m._id }, { [`players.${i}.rematch`]: true, [`players.${i}.seenAt`]: new Date() });
@@ -1044,6 +1129,372 @@ export function setupGameRoutes(app: Express) {
     } catch (err: any) {
       console.warn('⚠️ Игры, реванш:', err?.message || err);
       res.status(500).json({ error: 'Не получилось' });
+    }
+  });
+
+  const prizeLimit = rateLimit({ name: 'вопрос в игре', windowMs: MIN, max: 20 });
+  const playerOnline = (p: any) => Boolean(p && !p.awayAt && Date.now() - new Date(p.seenAt).getTime() < ONLINE_MS);
+  const playerLabel = (p: any) => (p?.incognito ? `${p.nickEmoji} ${p.nick}`.trim() : p?.rawFirstName || String(p?.firstName || 'Соперник').split(' · ')[0]);
+
+  // Победитель задаёт вопрос проигравшему (из колоды по теме или свой текст)
+  app.post('/api/games/:id/prize/ask', auth, prizeLimit, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      if (!validId(req)) return res.sendStatus(404);
+      const m: any = await GameMatch.findOne({ _id: String(req.params.id), 'players.telegramId': myId }).lean();
+      if (!m || m.players?.length !== 2) return res.status(404).json({ error: 'Партия не найдена' });
+      const i = meIndex(m, myId);
+      if (m.status !== 'finished' || m.reason !== 'win' || m.winner !== i) {
+        return res.status(403).json({ error: 'Вопрос задаёт победитель партии' });
+      }
+      if (m.prize?.answer || m.prize?.passed) {
+        return res.status(409).json({ error: 'На вопрос уже ответили', game: view(m, myId) });
+      }
+      if (m.prize?.question) {
+        return res.status(409).json({ error: 'Вопрос уже отправлен', game: view(m, myId) });
+      }
+
+      const opp = m.players[1 - i];
+      const [meUser, oppUser] = await Promise.all([
+        User.findOne({ telegramId: myId }, { telegramId: 1, isBanned: 1, blockedUsers: 1 }).lean(),
+        User.findOne({ telegramId: opp.telegramId }, { telegramId: 1, isBanned: 1, blockedUsers: 1, canMessage: 1 }).lean()
+      ]);
+      if (!meUser || meUser.isBanned || !oppUser || oppUser.isBanned || blockedEither(meUser as any, oppUser as any)) {
+        return res.status(403).json({ error: 'Соперник уже недоступен' });
+      }
+
+      const hasIncognito = m.players.some((p: any) => p?.incognito);
+      const questionId = typeof req.body?.questionId === 'string' ? req.body.questionId.trim() : '';
+      let topic: 'casual' | 'personal' | 'spicy' | 'custom' = 'casual';
+      let questionText = '';
+      let savedId: string | undefined;
+
+      if (questionId) {
+        const found = findPrizeQuestion(questionId);
+        if (!found) return res.status(400).json({ error: 'Выбери вопрос из списка' });
+        if (found.romantic && !hasMutualRomantic(m.players)) {
+          return res.status(400).json({ error: 'Этот вопрос доступен только при взаимной отметке про отношения' });
+        }
+        topic = found.topic;
+        questionText = found.text;
+        savedId = found.id;
+      } else {
+        if (hasIncognito) {
+          return res.status(400).json({ error: 'В режиме инкогнито можно выбирать только готовые вопросы' });
+        }
+        const raw = sanitizePrizeText(req.body?.text, PRIZE_QUESTION_MAX);
+        if (raw.length < 5) {
+          return res.status(400).json({ error: 'Напиши вопрос чуть подробнее (от 5 знаков)' });
+        }
+        const safety = checkPrizeSafety(raw);
+        if (safety.stop) {
+          void reportStopWords(safety.stop, 'gamePrize', myId, [raw]);
+          if (safety.stop.level === 'ban') return res.status(403).json({ error: BANNED_ERROR });
+          return res.status(400).json({ error: 'Давай без запрещённых тем, выбери другой вопрос' });
+        }
+        if (safety.profanity) {
+          return res.status(400).json({ error: 'Давай без грубости и мата: так собеседнику захочется ответить 🙂' });
+        }
+        const matched = m.source === 'match' || (await isMatch(myId, opp.telegramId));
+        if (!matched && hasPrematureContact(raw)) {
+          return res.status(400).json({ error: 'Ссылки и контакты лучше отправить уже в личном чате после взаимного 👋' });
+        }
+        topic = 'custom';
+        questionText = raw;
+      }
+
+      const now = new Date();
+      const shouldNotify = !playerOnline(opp) && oppUser.canMessage !== false && !m.prize?.notifiedAsk;
+      const next: any = await update(
+        { _id: m._id, 'prize.answer': { $exists: false }, $or: [{ 'prize.question': { $exists: false } }, { 'prize.question': '' }] },
+        {
+          'prize.topic': topic,
+          ...(savedId ? { 'prize.questionId': savedId } : {}),
+          'prize.question': questionText,
+          'prize.askedAt': now,
+          'prize.rerollAsked': false,
+          ...(shouldNotify ? { 'prize.notifiedAsk': true } : {}),
+          [`players.${i}.seenAt`]: now
+        },
+        savedId ? {} : { $unset: { 'prize.questionId': 1 } }
+      );
+      if (!next) {
+        const fresh: any = await GameMatch.findById(m._id).lean();
+        return res.json(view(fresh || m, myId));
+      }
+
+      if (shouldNotify) {
+        const who = escapeHtml(playerLabel(m.players[i]));
+        sendWithButtons(
+          opp.telegramId,
+          `🎲 <b>${who}</b> загадывает тебе победный вопрос после партии в «Крестики-Нолики»:\n\n«${escapeHtml(questionText)}»`,
+          [[{ text: '💬 Ответить в игре', path: `?game=${m._id}` }]]
+        ).catch(() => {});
+      }
+
+      res.json(view(next, myId));
+    } catch (err: any) {
+      console.warn('⚠️ Игры, победный вопрос:', err?.message || err);
+      res.status(500).json({ error: 'Не получилось отправить вопрос' });
+    }
+  });
+
+  // Проигравший 1 раз за партию просит другой вопрос («Слишком личное»)
+  app.post('/api/games/:id/prize/reroll', auth, prizeLimit, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      if (!validId(req)) return res.sendStatus(404);
+      const m: any = await GameMatch.findOne({ _id: String(req.params.id), 'players.telegramId': myId }).lean();
+      if (!m || m.players?.length !== 2) return res.status(404).json({ error: 'Партия не найдена' });
+      const i = meIndex(m, myId);
+      if (m.status !== 'finished' || m.reason !== 'win' || m.winner === i) {
+        return res.status(403).json({ error: 'Попросить другой вопрос может только отвечающий' });
+      }
+      if (!m.prize?.question || m.prize?.answer || m.prize?.passed) {
+        return res.status(409).json({ error: 'Сейчас нельзя сменить вопрос', game: view(m, myId) });
+      }
+      if (m.prize?.rerollUsed) {
+        return res.status(409).json({ error: 'Попросить другой вопрос можно только один раз за партию', game: view(m, myId) });
+      }
+
+      const next: any = await update(
+        { _id: m._id, 'prize.rerollUsed': { $ne: true }, 'prize.answer': { $exists: false } },
+        {
+          'prize.rerollUsed': true,
+          'prize.rerollAsked': true,
+          'prize.question': '',
+          [`players.${i}.seenAt`]: new Date()
+        },
+        { $unset: { 'prize.questionId': 1, 'prize.topic': 1 } }
+      );
+      res.json(view(next || m, myId));
+    } catch {
+      res.status(500).json({ error: 'Не получилось попросить другой вопрос' });
+    }
+  });
+
+  // Проигравший пропускает вопрос («Пас»)
+  app.post('/api/games/:id/prize/pass', auth, prizeLimit, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      if (!validId(req)) return res.sendStatus(404);
+      const m: any = await GameMatch.findOne({ _id: String(req.params.id), 'players.telegramId': myId }).lean();
+      if (!m || m.players?.length !== 2) return res.status(404).json({ error: 'Партия не найдена' });
+      const i = meIndex(m, myId);
+      if (m.status !== 'finished' || m.reason !== 'win' || m.winner === i) {
+        return res.status(403).json({ error: 'Пропустить вопрос может только отвечающий' });
+      }
+      if (m.prize?.answer || m.prize?.passed) {
+        return res.json(view(m, myId));
+      }
+      const next: any = await update(
+        { _id: m._id, 'prize.answer': { $exists: false } },
+        { 'prize.passed': true, 'prize.rerollAsked': false, [`players.${i}.seenAt`]: new Date() }
+      );
+      res.json(view(next || m, myId));
+    } catch {
+      res.status(500).json({ error: 'Не получилось пропустить вопрос' });
+    }
+  });
+
+  // Проигравший отвечает на победный вопрос
+  app.post('/api/games/:id/prize/answer', auth, prizeLimit, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      if (!validId(req)) return res.sendStatus(404);
+      const m: any = await GameMatch.findOne({ _id: String(req.params.id), 'players.telegramId': myId }).lean();
+      if (!m || m.players?.length !== 2) return res.status(404).json({ error: 'Партия не найдена' });
+      const i = meIndex(m, myId);
+      if (m.status !== 'finished' || m.reason !== 'win' || m.winner === i) {
+        return res.status(403).json({ error: 'Отвечает проигравший в этой партии' });
+      }
+      if (!m.prize?.question) {
+        return res.status(409).json({ error: 'Соперник ещё выбирает вопрос', game: view(m, myId) });
+      }
+      if (m.prize?.answer || m.prize?.passed) {
+        return res.status(409).json({ error: 'Ответ уже отправлен', game: view(m, myId) });
+      }
+
+      const text = sanitizePrizeText(req.body?.text, PRIZE_ANSWER_MAX);
+      if (!text) {
+        return res.status(400).json({ error: 'Напиши хотя бы пару слов в ответ 🙂' });
+      }
+      const safety = checkPrizeSafety(text);
+      if (safety.stop) {
+        void reportStopWords(safety.stop, 'gamePrize', myId, [text]);
+        if (safety.stop.level === 'ban') return res.status(403).json({ error: BANNED_ERROR });
+        return res.status(400).json({ error: 'Давай без запрещённых тем' });
+      }
+      if (safety.profanity) {
+        return res.status(400).json({ error: 'Давай без мата и грубости 🙂' });
+      }
+
+      const winnerP = m.players[m.winner];
+      const [meUser, winUser] = await Promise.all([
+        User.findOne({ telegramId: myId }, { telegramId: 1, firstName: 1, isBanned: 1, blockedUsers: 1 }).lean(),
+        User.findOne({ telegramId: winnerP.telegramId }, { telegramId: 1, firstName: 1, isBanned: 1, blockedUsers: 1, canMessage: 1 }).lean()
+      ]);
+      if (!meUser || meUser.isBanned || !winUser || winUser.isBanned || blockedEither(meUser as any, winUser as any)) {
+        return res.status(403).json({ error: 'Соперник уже недоступен' });
+      }
+
+      const hasIncognito = m.players.some((p: any) => p?.incognito);
+      const alreadyMatched = !hasIncognito && (m.source === 'match' || (await isMatch(myId, winnerP.telegramId)));
+      if (!alreadyMatched && hasPrematureContact(text)) {
+        return res.status(400).json({ error: 'Контактами и ссылками можно обменяться в личном чате, когда оба нажмёте 👋' });
+      }
+
+      const now = new Date();
+      const shouldNotify = !playerOnline(winnerP) && winUser.canMessage !== false && !m.prize?.notifiedAnswer;
+      const next: any = await update(
+        { _id: m._id, 'prize.answer': { $exists: false }, 'prize.passed': { $ne: true } },
+        {
+          'prize.answer': text,
+          'prize.answeredAt': now,
+          ...(alreadyMatched ? { 'prize.chatReady': true } : {}),
+          ...(shouldNotify ? { 'prize.notifiedAnswer': true } : {}),
+          [`players.${i}.seenAt`]: now
+        }
+      );
+      if (!next) {
+        const fresh: any = await GameMatch.findById(m._id).lean();
+        return res.json(view(fresh || m, myId));
+      }
+
+      if (alreadyMatched) {
+        await seedPrizeToDirectChat(String(m._id), winUser as any, meUser as any, m.prize.question, text).catch((err) =>
+          console.warn('⚠️ Игры, перенос ответа в чат:', err?.message || err)
+        );
+      }
+
+      if (shouldNotify) {
+        const who = escapeHtml(playerLabel(m.players[i]));
+        const btn = alreadyMatched
+          ? [{ text: '💬 Открыть чат', path: helloPath(myId) }]
+          : [{ text: '👀 Посмотреть ответ', path: `?game=${m._id}` }];
+        sendWithButtons(
+          winnerP.telegramId,
+          `🎲 <b>${who}</b> отвечает на твой победный вопрос в «Крестиках-Ноликах»:\n\n«${escapeHtml(text.slice(0, 180))}${text.length > 180 ? '…' : ''}»`,
+          [btn]
+        ).catch(() => {});
+      }
+
+      res.json(view(next, myId));
+    } catch (err: any) {
+      console.warn('⚠️ Игры, ответ на вопрос:', err?.message || err);
+      res.status(500).json({ error: 'Не получилось отправить ответ' });
+    }
+  });
+
+  // Мостик в личный чат после ответа (👋 или взаимное «🎭 Открыться друг другу» в инкогнито)
+  app.post('/api/games/:id/prize/connect', auth, prizeLimit, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      if (!validId(req)) return res.sendStatus(404);
+      let m: any = await GameMatch.findOne({ _id: String(req.params.id), 'players.telegramId': myId }).lean();
+      if (!m || m.players?.length !== 2) return res.status(404).json({ error: 'Партия не найдена' });
+      const i = meIndex(m, myId);
+      if (m.status !== 'finished' || m.reason !== 'win' || !m.prize?.question || !m.prize?.answer) {
+        return res.status(409).json({ error: 'Перейти в чат можно после ответа на вопрос', game: view(m, myId) });
+      }
+
+      const oppIdx = 1 - i;
+      const oppP = m.players[oppIdx];
+      const [meUser, oppUser] = await Promise.all([
+        User.findOne({ telegramId: myId }),
+        User.findOne({ telegramId: oppP.telegramId })
+      ]);
+      if (!meUser || !oppUser || meUser.isBanned || oppUser.isBanned || blockedEither(meUser, oppUser)) {
+        return res.status(403).json({ error: 'Чат с этим собеседником недоступен' });
+      }
+
+      const hasIncognito = m.players.some((p: any) => p?.incognito);
+      const now = new Date();
+      m =
+        (await update(
+          { _id: m._id },
+          { [`players.${i}.seenAt`]: now },
+          { $addToSet: { 'prize.connect': myId } }
+        )) || m;
+
+      const connectIds: number[] = Array.isArray(m.prize?.connect) ? m.prize.connect : [];
+      const bothConnected = connectIds.includes(myId) && connectIds.includes(oppP.telegramId);
+      let matchedNow = false;
+      let newlyMatched = false;
+
+      if (hasIncognito) {
+        // В инкогнито раскрываем имена и создаём связь строго тогда, когда согласились ОБА
+        if (bothConnected) {
+          const resMatch = await ensureMutualMatchFromGame(meUser, oppUser);
+          if (!resMatch.ok) {
+            return res.status(403).json({ error: 'Не получилось открыть чат: проверь ограничения анкеты' });
+          }
+          matchedNow = true;
+          newlyMatched = resMatch.newlyMatched;
+          const p0User = m.players[0].telegramId === myId ? meUser : oppUser;
+          const p1User = m.players[1].telegramId === myId ? meUser : oppUser;
+          const rev0 = revealedPlayerFields(p0User);
+          const rev1 = revealedPlayerFields(p1User);
+          m =
+            (await update(
+              { _id: m._id },
+              {
+                'prize.chatReady': true,
+                'players.0.incognito': false,
+                'players.0.rawFirstName': rev0.rawFirstName,
+                'players.0.firstName': rev0.firstName,
+                'players.0.avatar': rev0.avatar,
+                'players.1.incognito': false,
+                'players.1.rawFirstName': rev1.rawFirstName,
+                'players.1.firstName': rev1.firstName,
+                'players.1.avatar': rev1.avatar
+              }
+            )) || m;
+        }
+      } else {
+        // Обычная партия: если оба нажали connect в игре — гарантируем мэтч, иначе отправляем стандартный 👋
+        if (await isMatch(myId, oppP.telegramId)) {
+          matchedNow = true;
+        } else if (bothConnected) {
+          const resMatch = await ensureMutualMatchFromGame(meUser, oppUser);
+          matchedNow = resMatch.ok;
+          newlyMatched = resMatch.newlyMatched;
+        } else {
+          try {
+            const liked = await sendLike(meUser, oppUser, 'после партии в «Крестики-Нолики»', { free: true });
+            matchedNow = Boolean(liked?.isMatch);
+          } catch (likeErr: any) {
+            if (likeErr instanceof WaveLimitError || likeErr instanceof WaveBurstError || likeErr instanceof WaveReportPauseError) {
+              return res.status(429).json({ error: likeErr.message });
+            }
+            throw likeErr;
+          }
+        }
+
+        if (matchedNow && !m.prize?.chatReady) {
+          m = (await update({ _id: m._id }, { 'prize.chatReady': true })) || m;
+        }
+      }
+
+      if (matchedNow) {
+        const winUser = m.winner === i ? meUser : oppUser;
+        const loseUser = m.winner === i ? oppUser : meUser;
+        await seedPrizeToDirectChat(String(m._id), winUser, loseUser, m.prize.question, m.prize.answer).catch((err) =>
+          console.warn('⚠️ Игры, перенос диалога в чат:', err?.message || err)
+        );
+        if (newlyMatched && !playerOnline(oppP) && oppUser.canMessage !== false) {
+          sendWithButtons(
+            oppUser.telegramId,
+            `🎉 Вы с <b>${escapeHtml(meUser.firstName)}</b> открыли личный чат после «Крестиков-Ноликов»! Ваш вопрос и ответ уже ждут внутри`,
+            [[{ text: '💬 Открыть чат', path: helloPath(meUser.telegramId) }]]
+          ).catch(() => {});
+        }
+      }
+
+      res.json(view(m, myId));
+    } catch (err: any) {
+      console.warn('⚠️ Игры, переход в чат:', err?.message || err);
+      res.status(500).json({ error: 'Не получилось открыть чат' });
     }
   });
 }
