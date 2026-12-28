@@ -22,6 +22,7 @@ export interface IIskraTip extends Document {
   action: IskraAction;
   targetId?: string;
   source: 'sonnet' | 'fallback';
+  generatedByAi?: boolean;
   refreshDay: string;    // YYYY-MM-DD (UTC) для дневного лимита «Ещё совет»
   refreshCount: number;  // сколько раз сегодня обновляли совет
   shownActionsToday?: IskraAction[]; // какие темы уже показывали сегодня (в порядке от старых к свежим)
@@ -55,6 +56,7 @@ const IskraTipSchema = new Schema<IIskraTip>(
     },
     targetId: { type: String, maxlength: 80 },
     source: { type: String, enum: ['sonnet', 'fallback'], required: true },
+    generatedByAi: Boolean,
     refreshDay: { type: String, required: true, maxlength: 16 },
     refreshCount: { type: Number, required: true, default: 0 },
     shownActionsToday: { type: [String], default: [] },

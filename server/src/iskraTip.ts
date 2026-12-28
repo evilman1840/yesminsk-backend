@@ -1,3 +1,4 @@
+import { recordTip, tipTrigger, type StaleReason, type TipMetric } from './tipStats';
 import { tipRequest, publicInterests } from './anyaPrivacy';
 import { hasVisiblePhoto } from './preferences';
 import { z } from 'zod';
@@ -773,7 +774,7 @@ function buildFallbackTip(
   return pool[variantSeed % pool.length];
 }
 
-async function isCachedTipStale(myId: number, cached: any, now: Date): Promise<boolean> {
+async function cachedTipStaleReason(myId: number, cached: any, now: Date): Promise<StaleReason | undefined> {
   const genAt = cached.generatedAt ? new Date(cached.generatedAt) : new Date(0);
 
   // 0) Если кэшировали совет «Кто мне махнул», а человек уже ответил на все входящие 👋 - сразу обновляем совет!
@@ -782,26 +783,26 @@ async function isCachedTipStale(myId: number, cached: any, now: Date): Promise<b
       .select('fromTelegramId')
       .limit(40)
       .lean();
-    if (allLikes.length === 0) return true;
+    if (allLikes.length === 0) return 'wavesDone';
     const fromIds = allLikes.map((r) => r.fromTelegramId);
     const mine = await Reaction.find({ fromTelegramId: myId, toTelegramId: { $in: fromIds } })
       .select('toTelegramId')
       .lean();
     const mineSet = new Set(mine.map((r) => r.toTelegramId));
     const leftIds = fromIds.filter((id) => !mineSet.has(id));
-    if (leftIds.length === 0) return true;
+    if (leftIds.length === 0) return 'wavesDone';
     const anyValidLeft = await User.exists({
       telegramId: { $in: leftIds },
       blockedUsers: { $ne: myId },
       isBanned: { $ne: true }
     });
-    if (!anyValidLeft) return true;
+    if (!anyValidLeft) return 'wavesDone';
   }
 
   // 0.5) Если советовали включить скрытую анкету (pose === 'idle', open_profile), а человек уже включил показ - обновляем!
   if (cached.action === 'open_profile' && cached.pose === 'idle') {
     const meActive = await User.findOne({ telegramId: myId }, { isProfileActive: 1 }).lean();
-    if (meActive && meActive.isProfileActive !== false) return true;
+    if (meActive && meActive.isProfileActive !== false) return 'visible';
   }
 
   // 1) Если с момента генерации совета человеку прилетел новый неотвеченный 👋 - сразу обновляем совет!
@@ -830,7 +831,7 @@ async function isCachedTipStale(myId: number, cached: any, now: Date): Promise<b
           blockedUsers: { $ne: myId },
           isBanned: { $ne: true }
         });
-        if (validWave) return true;
+        if (validWave) return 'wave';
       }
     }
   }
@@ -838,7 +839,7 @@ async function isCachedTipStale(myId: number, cached: any, now: Date): Promise<b
   // 1.5) Если собеседник ответил в записке Ани после генерации совета и ждёт наш ход - срочно обновляем совет!
   const freshNote = await findPendingAnyaNote(myId, now, new Set<number>(), genAt).catch(() => null);
   if (freshNote && !(cached.action === 'open_chat' && String(cached.targetId || '') === String(freshNote.peerId))) {
-    return true;
+    return 'note';
   }
 
   // 2) Если советовали конкретную сходку, а она уже прошла, скрыта или человек уже записался - обновляем
@@ -847,12 +848,12 @@ async function isCachedTipStale(myId: number, cached: any, now: Date): Promise<b
       .select('dateTime isActive stopWordsHold creator.telegramId participants.telegramId')
       .lean();
     if (!ev || ev.isActive === false || ev.stopWordsHold || new Date(ev.dateTime) <= now) {
-      return true;
+      return 'event';
     }
     const alreadyIn =
       ev.creator?.telegramId === myId ||
       (Array.isArray(ev.participants) && ev.participants.some((p: any) => p.telegramId === myId));
-    if (alreadyIn) return true;
+    if (alreadyIn) return 'joined';
   }
 
   // 3) Если советовали написать собеседнику, а они уже списались или оба ответили в записке после генерации совета - обновляем
@@ -865,17 +866,17 @@ async function isCachedTipStale(myId: number, cached: any, now: Date): Promise<b
           { senderId: peerId, recipientId: myId, createdAt: { $gt: genAt } }
         ]
       });
-      if (talked) return true;
+      if (talked) return 'talked';
       const pairKey = `${Math.min(myId, peerId)}:${Math.max(myId, peerId)}`;
       const answeredNote = await DirectChatNote.exists({
         pairKey,
         'rounds.answers': { $elemMatch: { userId: myId, answeredAt: { $gt: genAt } } }
       });
-      if (answeredNote) return true;
+      if (answeredNote) return 'answered';
     }
   }
 
-  return false;
+  return undefined;
 }
 
 /**
@@ -930,10 +931,13 @@ async function generateWithAnyaAi(
   avoidActions: IskraAction[] = [],
   avoidPreviousText?: string,
   seed = 0,
-  mapRefresh = false
+  metric?: TipMetric
 ): Promise<Omit<IskraTipPayload, 'source' | 'canRefresh'> | null> {
   const instant = buildInstantUrgentTip(snap, avoidActions, seed);
-  if (instant) return instant;
+  if (instant) {
+    if (metric) metric.outcome = 'local';
+    return instant;
+  }
 
   if (!hasAnyAnyaAiKey()) return null;
   // Общий совет open_people («посмотреть людей») показываем только новичку, если в городе нет сходок
@@ -944,9 +948,11 @@ async function generateWithAnyaAi(
   const allowedActions = ALL_ISKRA_ACTIONS.filter((a) => !effectiveAvoid.includes(a));
   const request = tipRequest(snap);
   const payload = { allowedActions, user:request.user };
+  if (metric) metric.attempted = true;
   const aiRes = await generateAnyaStructured({
     feature: 'map_tip',
-    mapRefresh,
+    mapRefresh: metric?.trigger === 'more' ? 'map_more' : metric?.trigger === 'reopen' ? 'map_reopen' :
+      metric?.trigger === 'legacyRefresh' ? 'map_refresh' : undefined,
     systemPrompt: SYSTEM_PROMPT,
     payload,
     schema: IskraSonnetOutput,
@@ -989,21 +995,26 @@ export function registerIskraRoutes(
   });
 
   app.get('/api/iskra/tip', authMiddleware, rateLimitMiddleware, async (req: any, res: Response) => {
+    let metric: TipMetric | undefined;
     try {
       const myId = Number(req.telegramUser?.id);
       if (!myId) return res.status(401).json({ error: 'Unauthorized' });
 
       const wantRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const stats: TipMetric = {trigger:tipTrigger(wantRefresh, req.query.via), outcome:'fallback'};
+      metric = stats;
       const isAdmin = isIskraAdmin(req.telegramUser);
       const dailyLimit = isAdmin ? MAX_ADMIN_DAILY_REFRESHES : MAX_DAILY_REFRESHES;
       const now = new Date();
       const day = todayKey();
 
       const cached = await IskraTip.findOne({ telegramId: myId }).lean();
+      stats.missing = !cached;
       const isSameDay = Boolean(cached && cached.refreshDay === day);
       const usedToday = isSameDay && cached ? cached.refreshCount : 0;
       const canRefresh = usedToday < dailyLimit;
 
+      if (!wantRefresh && cached?.source === 'sonnet' && new Date(cached.expiresAt) <= now) stats.stale = 'expired';
       // Кэш живёт честные 36 часов без принудительного сброса в 00:00 UTC, но мгновенно пробивается, если прилетел новый 👋 или изменилась ситуация
       if (
         cached &&
@@ -1013,8 +1024,9 @@ export function registerIskraRoutes(
         new Date(cached.expiresAt) > now &&
         (!wantRefresh || !canRefresh)
       ) {
-        const stale = !wantRefresh ? await isCachedTipStale(myId, cached, now) : false;
-        if (!stale) {
+        stats.stale = !wantRefresh ? await cachedTipStaleReason(myId, cached, now) : undefined;
+        if (!stats.stale) {
+          stats.outcome = cached.generatedByAi === true ? 'hitAI' : cached.generatedByAi === false ? 'hitLocal' : 'hitUnknown';
           const payload: IskraTipPayload = {
             pose: cached.pose,
             text: cached.text,
@@ -1031,6 +1043,7 @@ export function registerIskraRoutes(
       if (!wantRefresh) {
         const existingInFlight = inFlightAutoTips.get(myId);
         if (existingInFlight) {
+          stats.outcome = 'shared';
           return res.json(await existingInFlight);
         }
       }
@@ -1065,7 +1078,9 @@ export function registerIskraRoutes(
           ? [cached.action]
           : [];
         const avoidText = cached?.text;
-        const sonnetTip = await generateWithAnyaAi(snap, avoidActions, avoidText, myId + nextRefreshCount, wantRefresh);
+        const sonnetTip = await generateWithAnyaAi(snap, avoidActions, avoidText, myId + nextRefreshCount, stats);
+        if (stats.attempted && sonnetTip) stats.outcome = 'ai';
+        stats.retryFallback = cached?.source === 'fallback' && stats.attempted;
         const chosen = sonnetTip || buildFallbackTip(snap, nextRefreshCount, avoidActions, avoidText);
         const source: 'sonnet' | 'fallback' = sonnetTip ? 'sonnet' : 'fallback';
         const expiresAt = new Date(now.getTime() + CACHE_TTL_MS);
@@ -1087,6 +1102,7 @@ export function registerIskraRoutes(
               action: chosen.action,
               targetId: chosen.targetId,
               source,
+              generatedByAi: stats.outcome === 'ai',
               refreshDay: day,
               refreshCount: nextRefreshCount,
               shownActionsToday: nextShownActions,
@@ -1122,6 +1138,7 @@ export function registerIskraRoutes(
 
       return res.json(await runGeneration());
     } catch (err) {
+      if (metric) metric.outcome = 'error';
       console.error('Ошибка /api/iskra/tip:', err);
       return res.json({
         pose: 'wink',
@@ -1131,6 +1148,8 @@ export function registerIskraRoutes(
         source: 'fallback',
         canRefresh: false
       } satisfies IskraTipPayload);
+    } finally {
+      if (metric) recordTip(metric);
     }
   });
 

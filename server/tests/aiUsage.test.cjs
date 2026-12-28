@@ -5,6 +5,7 @@ const mongoose = require('mongoose');
 const { costNano, tokens, aiStats } = require('../dist/aiUsage');
 const { generateAnyaStructured } = require('../dist/anyaAi');
 const Usage = mongoose.model('AiUsageDaily');
+const Tips = mongoose.model('TipDaily');
 
 test('Standard prices include thinking and subtract cached input once', () => {
   const t = tokens('gemini', {promptTokenCount: 1000, cachedContentTokenCount: 100,
@@ -73,6 +74,14 @@ test('admin /stats ai month uses UTC month, groups days, separates providers and
   const {handleStatsCommand}=require('../dist/stats');
   const day=new Date().toISOString().slice(0,10);
   const entry={day,feature:'map_tip',provider:'gemini',modelName:'gemini-4-carbon',calls:1,nano:5712000};
+  t.mock.method(Tips,'find',()=>({lean:async()=>[
+    {day,trigger:'open',outcome:'hitAI',count:2},
+    {day,trigger:'auto',outcome:'hitLocal',count:3},
+    {day,trigger:'legacy',outcome:'hitUnknown',count:2},
+    {day,trigger:'more',outcome:'ai',count:1,attempts:1},
+    {day,trigger:'reopen',outcome:'local',count:1},
+    {day,trigger:'open',outcome:'ai',count:1,attempts:1,stale:'wave'}
+  ]}));
   let filter;
   t.mock.method(Usage,'find',q=>{
     filter=q;
@@ -86,6 +95,11 @@ test('admin /stats ai month uses UTC month, groups days, separates providers and
   assert.match(sent[0],/Совет на карте · gemini-4-carbon \$0.011424/);
   assert.match(sent[0],/claude-haiku-5-5/);
   assert.match(sent[0],/без цены 1/);
+  assert.match(sent[0],/из кэша 7 .70%/);
+  assert.match(sent[0],/экономии кэша ≈ \$0.0114/);
+  assert.match(sent[0],/новое приветствие 1/);
+  assert.ok(sent[0].includes('Повторное открытие 1 / 0'));
+  assert.ok(sent[0].includes('Кнопка «Ещё совет» 1 / 1'));
   assert.ok(sent.every(s=>s.length<4096));
   assert.match((await aiStats()).join(' '),/сегодня/);
 });
@@ -95,8 +109,13 @@ test('actual map handler distinguishes ordinary requests, manual refreshes and l
   const {registerIskraRoutes}=require('../dist/iskraTip');
   let handler;
   registerIskraRoutes({get(path,...args){if(path==='/api/iskra/tip') handler=args.at(-1)},post(){}},()=>{},()=>{});
+  const metrics=[];
+  t.mock.method(Tips,'updateOne',async (_,op)=>metrics.push({...op.$setOnInsert,...op.$inc}));
+  let cached=null;
   const me={telegramId:123,isProfileActive:true,goals:['walk']};
   t.mock.method(mongoose.Query.prototype,'exec',async function(){
+    if(this.op==='findOne' && this.model.modelName==='IskraTip')return cached;
+    if(this.op==='findOneAndUpdate' && this.model.modelName==='IskraTip')cached=this.getUpdate().$set;
     if(this.op==='findOne' && this.model.modelName==='User')return me;
     if(this.op==='find')return [];
     if(this.op==='countDocuments')return 0;
@@ -105,16 +124,28 @@ test('actual map handler distinguishes ordinary requests, manual refreshes and l
   t.mock.method(require('../dist/utils/cityScope'),'cityStatusForUser',async()=>({ignited:true}));
   t.mock.method(require('../dist/analytics'),'captureAnalytics',()=>{});
   process.env.GEMINI_API_KEY='mock';
+  const actions=['open_filters','open_games','open_places','open_share'];
   t.mock.method(global,'fetch',async()=>Response.json({
     usageMetadata:{promptTokenCount:1083,candidatesTokenCount:69,totalTokenCount:1152},
-    candidates:[{content:{parts:[{text:JSON.stringify({pose:'wink',action:'open_filters',text:'Загляни в фильтры',ctaLabel:'Фильтры'})}]}}]
+    candidates:[{content:{parts:[{text:JSON.stringify({pose:'wink',action:actions.shift(),text:'Загляни в фильтры',ctaLabel:'Фильтры'})}]}}]
   }));
   const call=query=>handler({query,telegramUser:{id:123}},{json:data=>data});
   assert.equal((await call({})).action,'open_filters');
-  assert.equal((await call({refresh:'1'})).action,'open_filters');
+  assert.equal((await call({refresh:'1'})).action,'open_games');
+  assert.equal((await call({via:'auto'})).action,'open_games');
+  await call({refresh:'1',via:'more'});
+  await call({refresh:'1',via:'reopen'});
+  cached.expiresAt=new Date(0);
   me.isProfileActive=false;
   assert.equal((await call({})).action,'open_profile');
-  assert.deepEqual(writes.map(w=>w.update.$setOnInsert.feature),['map_tip','map_refresh']);
+  await call({via:'open'});
+  delete cached.generatedByAi;
+  await call({via:'untrusted'});
+  assert.deepEqual(metrics.map(m=>m.outcome),['ai','ai','hitAI','ai','ai','local','hitLocal','hitUnknown']);
+  assert.equal(metrics[5].stale,'expired');
+  assert.equal(metrics[7].trigger,'legacy');
+  assert.doesNotMatch(JSON.stringify(metrics),/telegramId|untrusted|Загляни/);
+  assert.deepEqual(writes.map(w=>w.update.$setOnInsert.feature),['map_tip','map_refresh','map_more','map_reopen']);
   assert.ok(writes.every(w=>w.update.$inc.nano===5712000));
 });
 

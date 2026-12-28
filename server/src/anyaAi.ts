@@ -166,7 +166,7 @@ export function hasAnyAnyaAiKey(): boolean {
  */
 export async function generateAnyaStructured<T>(params: {
   feature: AnyaAiFeature;
-  mapRefresh?: boolean;
+  mapRefresh?: 'map_more' | 'map_reopen' | 'map_refresh';
   systemPrompt: string;
   payload: unknown;
   schema: z.ZodType<T>;
@@ -180,7 +180,7 @@ export async function generateAnyaStructured<T>(params: {
     return null;
   }
   // The privacy boundary always validates map_tip, including manual refreshes.
-  const feature = params.feature === 'map_tip' && params.mapRefresh ? 'map_refresh' : params.feature;
+  const feature = params.feature === 'map_tip' && params.mapRefresh ? params.mapRefresh : params.feature;
   const userJson = JSON.stringify(compactJsonPayload(approved));
 
   if (process.env.GEMINI_API_KEY) {

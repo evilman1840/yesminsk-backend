@@ -1,11 +1,12 @@
+import { tipLines } from './tipStats';
 import { Schema, model } from 'mongoose';
 import type Anthropic from '@anthropic-ai/sdk';
 import { parseMessage } from '@anthropic-ai/sdk/lib/parser';
 import type { AnyaAiFeature } from './anyaPrivacy';
 
-export type UsageFeature = AnyaAiFeature | 'map_refresh' | 'threads_curator' | 'live_status';
+export type UsageFeature = AnyaAiFeature | 'map_more' | 'map_reopen' | 'map_refresh' | 'threads_curator' | 'live_status';
 const labels: Record<UsageFeature, string> = {
-  map_tip: 'Совет на карте', map_refresh: 'Ещё совет', threads_post: 'Пост для Threads',
+  map_tip: 'Совет на карте', map_refresh: 'Обновление без метки', map_more: 'Кнопка «Ещё совет»', map_reopen: 'Повторное открытие', threads_post: 'Пост для Threads',
   chat_opening: 'Начало чата', chat_followup: 'Продолжение чата',
   anya_plaster: 'Интервью', anya_plaster_ask: 'Вопрос Ане',
   threads_curator: 'Разбор Threads', live_status: 'Проверка статуса'
@@ -130,7 +131,7 @@ export async function aiStats(days: 1 | 7 | 'month' = 7, detail = false): Promis
   const month = today.slice(0, 7) + '-01';
   const since = days === 'month' ? month : dayOf(now - (days - 1) * DAY);
   const rows = await Usage.find({ day: { $gte: detail ? since : [month, since].sort()[0], $lte: today } }).lean();
-  if (!rows.length) return ['ИИ · за выбранный период новых записей нет. /stats ai'];
+  if (!rows.length && !detail) return ['ИИ · за выбранный период новых записей нет. /stats ai'];
   type Entry = (typeof rows)[number];
   const sum = (list: Entry[], key: keyof Entry) => list.reduce((n, r) => n + Number(r[key] || 0), 0);
   const total = (list: Entry[]) => dollars(sum(list, 'nano'));
@@ -162,5 +163,11 @@ export async function aiStats(days: 1 | 7 | 'month' = 7, detail = false): Promis
     }
   }
   lines.push('Без цены за период сводки ' + sum(rows, 'unknown') + ' · в суммы не входят. /stats ai 1, /stats ai 7, /stats ai month');
+  if (detail) {
+    const ordinary = rows.filter(r=>r.feature==='map_tip' && r.provider==='gemini');
+    const calls = sum(ordinary,'calls');
+    const avg = calls && !sum(ordinary,'unknown') ? sum(ordinary,'nano') / calls : undefined;
+    lines.push(...await tipLines(since, today, avg).catch(()=>['Счётчики карты временно недоступны']));
+  }
   return lines;
 }
