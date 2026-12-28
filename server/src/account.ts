@@ -1,3 +1,4 @@
+import type mongoose from "mongoose";
 import { forgetAnalyticsUser } from './analytics';
 import { Express, Response } from 'express';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
@@ -11,6 +12,7 @@ import { Wish, WishGroup } from './models/Wish';
 import { PlaceTip } from './models/Place';
 import { PeopleSeen } from './models/PeopleSeen';
 import { Donation } from './models/Donation';
+import {forgetSupport} from './supportStore';
 import { Report } from './moderation';
 import { InvitationMetric } from './invitationMetrics';
 import { MeetupFormEvent } from './meetupMetrics';
@@ -105,6 +107,7 @@ export function setupAccountRoutes(app: Express) {
       }
 
       await Promise.all([
+        forgetSupport(me._id as mongoose.Types.ObjectId),
         MeetupMessage.deleteMany({ $or: [
           { eventId: { $in: mine.map((event) => event._id) } },
           { askerId: myId }, { hostId: myId }, { senderId: myId }

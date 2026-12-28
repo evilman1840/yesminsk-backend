@@ -57,6 +57,8 @@ import { setupSerialRoutes } from './serial';
 import { registerIskraRoutes } from './iskraTip';
 import { anyaPlasterOpenFor, formatOwnAnyaPlaster, formatPublicAnyaPlaster, setupAnyaPlasterRoutes } from './anyaPlaster';
 import { setupAnyaWeeklyPlanRoutes, startAnyaWeeklyNotifyLoop } from './anyaWeeklyPlan';
+import {setupSupport} from './support';
+import {canPreview, owner as contactOwner} from './supportStore';
 import { banGuard, setupModerationRoutes, reportStopWords, BANNED_ERROR, notifyAdmins, notifyLiveStatusReview, pastAccountLine } from './moderation';
 import { liveStatusReviewReason } from './liveStatusModeration';
 import { pastAccount } from './deletedAccounts';
@@ -153,6 +155,7 @@ const isWebhook = (req: Request) => req.path.startsWith('/api/telegram/');
 app.use('/api', rateLimit({ name: 'все запросы', windowMs: 60 * 1000, max: 1500, skip: isWebhook }));
 app.use('/api', rateLimit({ name: 'изменения', windowMs: 60 * 1000, max: 120, skip: (req) => req.method === 'GET' || isWebhook(req) }));
 // Забаненные не могут ничего менять
+setupSupport(app);
 app.use('/api', banGuard);
 
 // Подключение к MongoDB
@@ -440,6 +443,7 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
     delete userObj.faceCheckedFor;
     delete userObj.hasFacePhoto;
     userObj.analyticsAvailable = analyticsAvailableFor(user.telegramId);
+    if (canPreview(tgUser.id)) userObj.contactEnabled = true;
     userObj.isAdmin = isAdmin(user.telegramId); // модератор: может удалять любые сходки
     userObj.gamesOpen = process.env.GAMES_OPEN === '1' || userObj.isAdmin; // вкладка «Игры» и человечки на карте
     userObj.anyaPlasterOpen = anyaPlasterOpenFor(user.telegramId); // Пластырь от Ани, закладки и значок открытости (пока только для админа, пока ANYA_PLASTER_OPEN !== '1')
@@ -3083,7 +3087,7 @@ app.get('/api/users/seed', async (_req: Request, res: Response) => {
 
 // Проверка, что сервер жив (для «будильника», который не даёт серверу уснуть)
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, legalVersion: LEGAL_VERSION, release: process.env.RENDER_GIT_COMMIT?.slice(0, 12), questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, invitationMetricsVersion: 1, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, belarusCitiesVersion: 1, meetupHelpVersion: 1, wishWindowCountsVersion: 1, time: new Date().toISOString() });
+  res.json({ ok: true, contactPreview: Boolean(contactOwner()), legalVersion: LEGAL_VERSION, release: process.env.RENDER_GIT_COMMIT?.slice(0, 12), questionnaireVersion: QUESTIONNAIRE_VERSION, analyticsSchema: 3, invitationMetricsVersion: 1, analyticsReady: analyticsConfigured(), meetupExperienceSchema: 1, participantProtectionSchema: 1, meetupChatSchema: 1, directChatOpeningHint: 1, returnTestVersion: 1, liveStatusModerationVersion: 1, peopleFeedRankingVersion: 1, smartInviteVersion: 1, belarusCitiesVersion: 1, meetupHelpVersion: 1, wishWindowCountsVersion: 1, time: new Date().toISOString() });
 });
 
 // Product analytics: authenticated, allowlisted, and opt-in through the current privacy notice.

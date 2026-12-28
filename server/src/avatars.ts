@@ -200,3 +200,16 @@ export function setupAvatarRoutes(app: Express) {
     }
   });
 }
+
+// Never send the helper's Telegram ID or a profile URL to the correspondent.
+export async function supportPortrait(account:mongoose.Types.ObjectId){
+ const u=await User.findOne({_id:account,photosHidden:{$ne:true},isBanned:{$ne:true}},{telegramId:1}).lean();
+ if(!u)return '';
+ const photo=await Avatar.findOne({telegramId:u.telegramId},{data:1,img200:1}).lean();
+ const cached=toBuffer(photo?.img200);
+ if(cached)return 'data:image/webp;base64,'+cached.toString('base64');
+ const match=photo?.data?.match(/^data:image\/(?:jpeg|png|webp);base64,(.+)$/s);
+ if(!match)return '';
+ const thumb=await limited(()=>shrinkImage(Buffer.from(match[1],'base64'),96));
+ return thumb?'data:'+thumb.type+';base64,'+thumb.body.toString('base64'):'';
+}

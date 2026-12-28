@@ -22,7 +22,7 @@ import { pastAccount } from './deletedAccounts';
 
 export type ReportReason = 'boundary' | 'flirt' | 'rude' | 'spam' | 'fake' | 'photo' | 'danger' | 'minor' | 'other';
 
-const REASONS: Record<ReportReason, string> = {
+export const REASONS: Record<ReportReason, string> = {
   boundary: '🛑 Нарушает границы, давит в общении',
   flirt: '💋 Флирт, намёки на свидания',
   rude: '😠 Грубость, оскорбления',
@@ -52,6 +52,7 @@ export const pastAccountLine = (past?: { times: number; reports: number; reasons
 };
 
 interface IReport extends Document {
+  evidence?:mongoose.Types.ObjectId[];
   fromTelegramId: number;
   targetType: 'user' | 'event';
   targetId: string;
@@ -255,24 +256,24 @@ export async function banUser(telegramId: number) {
   await Report.updateMany({ targetType: 'user', targetId: String(telegramId), status: 'open' }, { $set: { status: 'actioned' } });
 }
 
-async function unbanUser(telegramId: number): Promise<boolean> {
+export async function unbanUser(telegramId: number): Promise<boolean> {
   const updated = await User.updateOne({ telegramId }, { $set: { isBanned: false, hiddenByReports: false } });
   await DeletedAccountBan.deleteOne({ _id: telegramId });
   return updated.matchedCount > 0;
 }
 
-async function clearUser(telegramId: number) {
+export async function clearUser(telegramId: number) {
   await User.updateOne({ telegramId }, { $set: { hiddenByReports: false } });
   await Report.updateMany({ targetType: 'user', targetId: String(telegramId), status: 'open' }, { $set: { status: 'dismissed' } });
 }
 
-async function removeEvent(eventId: string) {
+export async function removeEvent(eventId: string) {
   if (!mongoose.Types.ObjectId.isValid(eventId)) return;
   await Event.updateOne({ _id: eventId }, { $set: { isActive: false } });
   await Report.updateMany({ targetType: 'event', targetId: eventId, status: 'open' }, { $set: { status: 'actioned' } });
 }
 
-async function clearEvent(eventId: string) {
+export async function clearEvent(eventId: string) {
   if (!mongoose.Types.ObjectId.isValid(eventId)) return;
   await Event.updateOne({ _id: eventId, isActive: false }, { $set: { isActive: true } });
   await Report.updateMany({ targetType: 'event', targetId: eventId, status: 'open' }, { $set: { status: 'dismissed' } });
