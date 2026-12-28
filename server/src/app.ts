@@ -48,6 +48,7 @@ import { matchedUsername, meetupHostUsername } from './contactPrivacy';
 import { waveQuota, WaveLimitError, rememberWaveLimitLaunch } from './waveLimit';
 import { sendTelegramMessage, userMentionHtml, escapeHtml } from './utils/telegramNotify';
 import { setupTelegramBot, registerTelegramWebhook } from './bot';
+import { publishChatLaunch, setupAnnouncements } from './announcements';
 import { setupNewsRoutes, isAdmin, adminIds } from './news';
 import { setupFundRoutes } from './fund';
 import { setupHostRoutes, ensureHostStats, hostInfo, attendedCount } from './hostStats';
@@ -172,6 +173,7 @@ mongoose.connection.on('reconnected', () => console.log('✅ MongoDB снова 
 connectDb()
   .then(() => {
     console.log('✅ MongoDB успешно подключена');
+    void publishChatLaunch().catch(() => console.warn('Не удалось опубликовать новость о чате'));
     removeTestProfiles();
     runPlaceImports();
     markCompletedProfiles();
@@ -3095,6 +3097,7 @@ setupAnalyticsRoutes(app);
 
 // Новости проекта
 setupNewsRoutes(app);
+setupAnnouncements(app);
 setupFundRoutes(app);
 setupDonationSupportRoutes(app);
 setupHostRoutes(app);

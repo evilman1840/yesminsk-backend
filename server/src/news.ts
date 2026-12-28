@@ -1,5 +1,5 @@
 import { Express, Request, Response } from 'express';
-import { News } from './models/News';
+import { News, destinations } from './models/News';
 import { Tip } from './models/Tip';
 import { sendTelegramMessage } from './utils/telegramNotify';
 import { sendTelegramPhoto } from './utils/telegramFile';
@@ -27,6 +27,16 @@ export const adminIds = () =>
 
 export const isAdmin = (telegramId?: number) => Boolean(telegramId && adminIds().includes(telegramId));
 
+const ANNOUNCE_CMD = /^\/announce(?:@\w+)?(?:\s+|$)/i;
+export function parseAnnouncement(text: string, now = Date.now()) {
+  const [header, title, summary, ...lines] = text.replace(ANNOUNCE_CMD, '').split(/\r?\n/).map(line => line.trim());
+  const [target, length, extra] = header.split(/\s+/);
+  const days = Number(length);
+  const body = lines.join('\n').trim();
+  if (!destinations.some(t => t === target) || extra || !Number.isInteger(days) || days < 1 || days > 30 ||
+    !title || [...title].length > 46 || !summary || [...summary].length > 105 || !body || body.length > 4000) return null;
+  return { text:body, announcement:{target, title, summary, until:new Date(now + days * 86400000)} };
+}
 const NEWS_CMD = /^\/news(@\w+)?\s*/i;
 const TIP_CMD = /^\/tip(top)?(@\w+)?(\s+|$)/i; // /tiptop — первой карточкой
 export const TIP_MAX = 140; // длинный текст плавно прокрутится бегущей строкой внизу экрана
@@ -79,13 +89,30 @@ export async function handleNewsMessage(message: any): Promise<boolean> {
   }
 
   const isTipCommand = TIP_CMD.test(text) || /^\/deltip\b/i.test(text);
-  const isNewsCommand = NEWS_CMD.test(text) || /^\/delnews\b/i.test(text) || isTipCommand;
+  const isNewsCommand = ANNOUNCE_CMD.test(text) || NEWS_CMD.test(text) || /^\/delnews\b/i.test(text) || isTipCommand;
   const isAlbumPart = Boolean(message.media_group_id && message.photo);
   if (!isNewsCommand && !isAlbumPart) return false;
 
   if (!isAdmin(fromId)) {
     if (isNewsCommand) sendTelegramMessage(chatId, 'Публиковать новости может только автор проекта 🙂');
     return isNewsCommand;
+  }
+
+  if (ANNOUNCE_CMD.test(text)) {
+    if (message.chat.type !== 'private' || chatId !== fromId || !message.message_id) return true;
+    const post = parseAnnouncement(text);
+    if (!post || message.media_group_id) {
+      await sendTelegramMessage(chatId, 'Формат объявления без фото, по строкам:\n<code>/announce contact 14\nЗаголовок\nКороткая подпись\nТекст новости</code>\nРазделы: contact, feed, events, places, news. Срок от 1 до 30 дней. До 46 знаков в заголовке и 105 в подписи.');
+      return true;
+    }
+    const { createHash } = await import('node:crypto');
+    const _id = createHash('sha256').update('announcement:' + chatId + ':' + message.message_id).digest('hex').slice(0,24);
+    const now = new Date();
+    const result = await News.updateOne({ _id }, { $setOnInsert: {
+      ...post, isPublished:true, createdAt:now, updatedAt:now
+    } }, {upsert:true, timestamps:false, runValidators:true});
+    if (result.upsertedCount) await sendTelegramMessage(chatId, '✅ Новость опубликована. Карточка на карте появится один раз у каждого участника.');
+    return true;
   }
 
   if (isTipCommand) {
@@ -95,7 +122,8 @@ export async function handleNewsMessage(message: any): Promise<boolean> {
 
   if (/^\/delnews\b/i.test(text)) {
     const last = await News.findOne({ isPublished: true }).sort({ createdAt: -1 });
-    if (last) await last.deleteOne();
+    if (last?.announcement) await last.updateOne({ $set:{isPublished:false} });
+    else if (last) await last.deleteOne();
     sendTelegramMessage(chatId, last ? '🗑 Последняя новость удалена.' : 'Новостей пока нет.');
     return true;
   }
@@ -133,6 +161,7 @@ export function setupNewsRoutes(app: Express) {
         items.map((n) => ({
           id: n._id.toString(),
           text: n.text,
+          announcement: n.announcement,
           photos: n.photos.map((fileId) => `/api/news/photo/${encodeURIComponent(fileId)}?v=2`),
           createdAt: n.createdAt
         }))

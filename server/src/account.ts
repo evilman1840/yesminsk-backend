@@ -1,3 +1,4 @@
+import { AnnouncementReceipt } from './announcements';
 import type mongoose from "mongoose";
 import { forgetAnalyticsUser } from './analytics';
 import { Express, Response } from 'express';
@@ -107,6 +108,7 @@ export function setupAccountRoutes(app: Express) {
       }
 
       await Promise.all([
+        AnnouncementReceipt.deleteMany({ account: me._id }),
         forgetSupport(me._id as mongoose.Types.ObjectId),
         MeetupMessage.deleteMany({ $or: [
           { eventId: { $in: mine.map((event) => event._id) } },
