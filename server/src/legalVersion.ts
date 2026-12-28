@@ -1,4 +1,4 @@
-export const LEGAL_VERSION = '2026-12-26';
+export const LEGAL_VERSION = '2026-12-28';
 
 // Two independent mandatory choices, saved together only after both are confirmed.
 export function legalAcceptance(body: {termsAccepted?:unknown; privacyAccepted?:unknown} | null | undefined, version: unknown) {

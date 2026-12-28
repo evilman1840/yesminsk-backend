@@ -13,6 +13,7 @@ import { formatLocationWithCity, resolveEventCityFromLatLng } from './data/belar
 import { audienceNote } from './eventAudience';
 import { removeUserPhotos, removeEventPhotos } from './photoModeration';
 import { StopHit } from './stopWords';
+import { enabled as contactEnabled,linkReport,owner as contactOwner } from './supportStore';
 import { pastAccount } from './deletedAccounts';
 
 /**
@@ -68,6 +69,7 @@ const ReportSchema = new Schema<IReport>(
     targetType: { type: String, enum: ['user', 'event'], required: true },
     targetId: { type: String, required: true, index: true },
     reason: { type: String, enum: Object.keys(REASONS), required: true },
+    evidence: {type:[Schema.Types.ObjectId],default:undefined},
     comment: { type: String, maxlength: 500, default: '' },
     status: { type: String, enum: ['open', 'dismissed', 'actioned'], default: 'open', index: true }
   },
@@ -446,9 +448,22 @@ export async function isWavePausedByReports(telegramId: number): Promise<boolean
 }
 
 export interface ChatReportExcerpt {
+  id?:mongoose.Types.ObjectId;
   senderName: string;
   text: string;
   createdAt: Date;
+}
+
+async function contactCase(fromTelegramId:number,targetType:string,targetId:string,account:unknown){
+ if(!contactEnabled())return {};
+ try{
+ const report=await Report.findOne({fromTelegramId,targetType,targetId,status:'open'},'reason').lean();
+ if(report)return {caseId:await linkReport(account as mongoose.Types.ObjectId,report._id as mongoose.Types.ObjectId,report.reason==='danger')};
+ }catch{
+ console.warn('Не удалось связать жалобу с обращением');
+ void sendTelegramMessage(contactOwner(),'🛡 Жалоба сохранена. Не удалось открыть диалог. Проверь очередь модерации.').catch(()=>{});
+ }
+ return {};
 }
 
 export async function submitUserReport(opts: {
@@ -474,9 +489,9 @@ export async function submitUserReport(opts: {
   await User.updateOne({ telegramId: fromId }, { $addToSet: { blockedUsers: targetIdNum } });
 
   try {
-    await Report.create({ fromTelegramId: fromId, targetType: 'user', targetId, reason, comment });
+    await Report.create({ fromTelegramId: fromId, targetType: 'user', targetId, reason, comment, evidence:contactEnabled()?opts.chatMessages?.map(m=>m.id):undefined });
   } catch (err: any) {
-    if (err?.code === 11000) return { status: 200, body: { success: true, duplicate: true } };
+    if (err?.code === 11000) return { status: 200, body: { success: true, duplicate: true,...await contactCase(fromId,'user',targetId,reporter._id) } };
     throw err;
   }
 
@@ -498,6 +513,8 @@ export async function submitUserReport(opts: {
   if (autoHidden) await User.updateOne({ telegramId: targetIdNum }, { $set: { hiddenByReports: true } });
   const wavePaused = !autoHidden && (openCount >= WAVE_PAUSE_AFTER || Boolean(hasDanger));
 
+  const linked=await contactCase(fromId,'user',targetId,reporter._id);
+  if(contactEnabled())return {status:200,body:{success:true,...linked}};
   let chatBlock = '';
   if (opts.chatMessages?.length) {
     const lines = opts.chatMessages.map((m) => {
@@ -570,7 +587,7 @@ export function setupModerationRoutes(app: Express) {
       try {
         await Report.create({ fromTelegramId: fromId, targetType, targetId, reason, comment });
       } catch (err: any) {
-        if (err?.code === 11000) return res.json({ success: true, duplicate: true });
+        if (err?.code === 11000) return res.json({ success: true, duplicate: true,...await contactCase(fromId,'event',targetId,reporter._id) });
         throw err;
       }
 
@@ -585,6 +602,8 @@ export function setupModerationRoutes(app: Express) {
       const photoHidden = isPhoto && isNewAccount(await User.findOne({ telegramId: event.creator.telegramId }, { createdAt: 1 }).lean());
       if (photoHidden) await Event.updateOne({ _id: event._id }, { $set: { photosHidden: true } });
 
+      const linked=await contactCase(fromId,'event',targetId,reporter._id);
+      if(contactEnabled())return res.json({success:true,...linked});
       const evCity = resolveEventCityFromLatLng(
         event.location?.coordinates?.[1],
         event.location?.coordinates?.[0],

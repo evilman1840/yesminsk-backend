@@ -116,10 +116,10 @@ async function directContext(req: AuthenticatedRequest) {
   return { me, peer, pairKey: directPairKey(myId, peerId) };
 }
 
-export async function recentDirectMessagesForReport(myId: number, peerId: number, limit = 10) {
+export async function recentDirectMessagesForReport(myId: number, peerId: number, limit = 10, selected?:string) {
   const pairKey = directPairKey(myId, peerId);
   const [rows, users] = await Promise.all([
-    DirectMessage.find({ pairKey, expiresAt: { $gt: new Date() } })
+    DirectMessage.find({ pairKey,...(selected?{_id:selected,senderId:peerId}:{}), expiresAt: { $gt: new Date() } })
       .sort({ _id: -1 })
       .limit(limit)
       .lean(),
@@ -127,6 +127,7 @@ export async function recentDirectMessagesForReport(myId: number, peerId: number
   ]);
   const names = new Map(users.map((u) => [u.telegramId, u.firstName]));
   return rows.reverse().map((m) => ({
+    id:m._id,
     senderName: names.get(m.senderId) || `ID ${m.senderId}`,
     text: m.text,
     createdAt: m.createdAt
@@ -611,7 +612,10 @@ export function setupDirectChatRoutes(app: Express) {
       if (!Number.isSafeInteger(peerId) || peerId <= 0 || peerId === myId) {
         return res.status(400).json({ error: 'Неполная жалоба' });
       }
-      const chatMessages = await recentDirectMessagesForReport(myId, peerId, 10);
+      const selected=req.body?.messageId;
+      if(selected!==undefined&&(typeof selected!=='string'||!/^[a-f0-9]{24}$/.test(selected)))return res.status(400).json({error:'Проверь сообщение'});
+      const chatMessages = await recentDirectMessagesForReport(myId, peerId, 10,selected);
+      if(selected&&!chatMessages.length)return res.status(404).json({error:'Сообщение уже недоступно'});
       const result = await submitUserReport({
         fromId: myId,
         targetId: peerId,

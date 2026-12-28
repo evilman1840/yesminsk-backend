@@ -37,7 +37,7 @@ test('owner preview: both roles, no outside access, no outside notifications', {
   await User.collection.insertMany(users);
   const app = express();
   app.use(express.json());
-  setupSupport(app);
+  setupSupport(app, 'preview');
   setupModerationRoutes(app);
   setupDirectChatRoutes(app);
   const server = app.listen(0, '127.0.0.1');

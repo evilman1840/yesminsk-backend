@@ -10,10 +10,10 @@ export const DAY = 86400000;
 export function owner() {
   const ids = adminIds();
   const id = Number(process.env.SUPPORT_OWNER_ID || (ids.length === 1 ? ids[0] : 0));
-  return ids.includes(id) ? id : 0;
+  return Number.isSafeInteger(id) && id > 0 && ids.includes(id) ? id : 0;
 }
-// The public rollout is not part of this release. Even a stale flag must not enable real reports.
-export const enabled = () => process.env.NODE_ENV === 'test' && process.env.SUPPORT_CHAT === '1' && !!owner();
+// Fail closed if there is no unique, authorized owner. SUPPORT_CHAT=0 disables both entry and API.
+export const enabled = () => process.env.SUPPORT_CHAT !== '0' && !!owner();
 export const canPreview = (id: number) => Number.isSafeInteger(id) && id > 0 && id === owner();
 export const changes = new EventEmitter();
 changes.setMaxListeners(0);
@@ -104,7 +104,7 @@ export async function forgetSupport(account: Types.ObjectId) {
 }
 export const launch = (param: string) => ({ url: 'https://t.me/yesminsk_app_bot/start?startapp=' + param });
 export async function alertTeam(id: Types.ObjectId, topic: string, urgent = false, ownerOnly = false) {
-  const people = ownerOnly ? [] : await Grant.distinct('account', { topics: topic, reply: true });
+  const people = ownerOnly || !['question', 'idea', 'bug'].includes(topic) ? [] : await Grant.distinct('account', { topics: topic, reply: true });
   const recipients = await User.find(
     {
       $or: [{ telegramId: owner() }, { _id: { $in: people } }],

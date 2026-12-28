@@ -114,7 +114,7 @@ async function notifyUser(
   user: { _id: unknown; telegramId: number; canMessage?: boolean },
   name: string,
   news: boolean,
-  appeal: boolean,
+  caseId: string,
   preview: boolean
 ) {
   if (user.canMessage === false) return;
@@ -129,7 +129,7 @@ async function notifyUser(
         ? 'Открой новость в приложении.'
         : 'Новое личное сообщение в чате с ГУЛЯЙ!\nТекст виден только в приложении.'),
     news ? 'Читать новость' : 'Открыть чат 💬',
-    launch(appeal ? 'appeal' : news ? 'contactnews' : 'contact')
+    launch('contact_' + caseId)
   );
 }
 function waitForChange(key: string, res: Response) {
@@ -145,8 +145,9 @@ function waitForChange(key: string, res: Response) {
     res.once('close', finish);
   });
 }
-export function setupSupport(app: Express, mode: 'preview' | 'test' = 'preview') {
+export function setupSupport(app: Express, mode: 'live' | 'preview' = 'live') {
   const preview = mode === 'preview';
+  if (preview && process.env.NODE_ENV !== 'test') throw Error('Preview is test-only');
   const Pref = preview ? PreviewPref : LivePref;
   // Mounted before banGuard only for this exact route. Banned accounts have a separate, restricted action set.
   app.post(
@@ -317,6 +318,7 @@ export function setupSupport(app: Express, mode: 'preview' | 'test' = 'preview')
         let c = p.id ? await Case.findOne({ ...scope, _id: p.id }) : null;
         if (p.id && !c) return bad(res, 404);
         if (p.action === 'send') {
+          if (!preview && root && !desk) return bad(res);
           if (!allow('m' + tid, desk ? 45 : 10, 60000) || !allow('h' + tid, desk ? 600 : 60, 3600000))
             return bad(res, 429, 'Слишком много сообщений. Попробуй чуть позже');
           const topic = c?.topic || p.topic || 'question';
@@ -349,7 +351,7 @@ export function setupSupport(app: Express, mode: 'preview' | 'test' = 'preview')
           if (banned || (preview && !desk && topic === 'appeal')) {
             if (c && c.state !== 'waiting') return bad(res, 429, 'Дождись ответа на обжалование');
             if (!c && !preview) {
-              if (await Case.exists({ account, topic: 'appeal', state: { $ne: 'closed' } }))
+              if (await Case.exists({ ...mine, state: { $ne: 'closed' } }))
                 return bad(res, 409, 'Обжалование уже на рассмотрении');
               await Pref.updateOne({ account }, { $setOnInsert: { account } }, { upsert: true });
               if (
@@ -404,7 +406,7 @@ export function setupSupport(app: Express, mode: 'preview' | 'test' = 'preview')
                     target,
                     root ? 'Миша Спасатель, автор ГУЛЯЙ!' : name + ' · команда ГУЛЯЙ!',
                     topic === 'news',
-                    topic === 'appeal' && !preview,
+                    c.id,
                     preview
                   )
                 : preview
