@@ -54,7 +54,9 @@ const WIN = 5;
 
 export const MIN = 60 * 1000;
 export const DAY = 24 * 60 * MIN;
-export const SEARCH_STALE_MS = 20 * 1000;      // ищущий не спрашивал о партии 20 секунд — закрыл приложение
+export const SEARCH_STALE_MS = 20 * 1000;      // ищущий не спрашивал о партии 20 секунд — не на экране игры
+export const STANDBY_MS = 30 * MIN;            // открытый столик: ждём соперника до 30 минут и зовём в Telegram
+export const STANDBY_JOIN_GRACE_MS = 3 * MIN;  // сколько ждём хозяина столика после пуша в Telegram
 export const LIVE_LEFT_MS = 45 * 1000;         // соперник пропал на 45 секунд (закрыл приложение, пропала связь) — ушёл, победа за тобой
 const AWAY_MS = 15 * 1000;              // свернул приложение дольше чем на 15 секунд — тоже ушёл
 export const HOST_GRACE_MS = 2 * MIN;          // знакомый принял приглашение, а позвавший уже не в приложении: ждём его 2 минуты
@@ -169,6 +171,7 @@ const GameMatch = model(
         notifiedAnswer: { type: Boolean }
       },
       say: { from: Number, text: String, at: Date },
+      standbyUntil: { type: Date },             // столик на 30 мин: не закрываем поиск при выходе и зовём ботом
       nextId: { type: Schema.Types.ObjectId }, // «Ещё партию»: куда перейти
       v: { type: Number, default: 0 },          // версия: растёт с каждым изменением, кроме «я на месте»
       expireAt: { type: Date, default: () => expireAt('searching') },
@@ -415,6 +418,8 @@ function view(m: any, telegramId: number) {
     reason: m.reason,
     prize: formatPrizeView(m, me),
     say: m.say?.at && Date.now() - new Date(m.say.at).getTime() < 8000 ? { from: m.say.from, text: m.say.text, at: m.say.at } : undefined,
+    standbyUntil: m.status === 'searching' && m.standbyUntil ? m.standbyUntil : undefined,
+    targetGender: m.status === 'searching' ? cleanTargetGender(m.seek?.targetGender) : undefined,
     nextId: m.nextId ? String(m.nextId) : undefined,
     players: m.players.map((p: any, i: number) => {
       // В инкогнито и себе показываем зверька: так ты видишь себя глазами соперника
@@ -466,6 +471,12 @@ export function closeness(a: any, b: any): number {
   return sameCity + shared * 2 + sameArea;
 }
 
+let beaconStateCache: { at: number; seekers: any[]; activeRandom: any[] } | null = null;
+const beaconUserCache = new Map<number, { at: number; u: any }>();
+const invalidateBeaconCache = () => {
+  beaconStateCache = null;
+};
+
 // Изменить партию: версия +1, срок хранения по новому статусу, разбудить ждущих
 async function update(filter: any, set: any, extra: any = {}): Promise<any> {
   const status = set.status;
@@ -474,7 +485,10 @@ async function update(filter: any, set: any, extra: any = {}): Promise<any> {
     { ...extra, $set: { ...set, ...(status ? { expireAt: set.expireAt || expireAt(status) } : {}) }, $inc: { ...(extra.$inc || {}), v: 1 } },
     { new: true }
   ).lean();
-  if (next) changed(next._id);
+  if (next) {
+    invalidateBeaconCache();
+    changed(next._id);
+  }
   // Партия только что закончилась — в личную статистику игроков
   if (next && status === 'finished' && next.players?.length === 2) {
     recordFiveMatch(next).catch((err) => console.warn('⚠️ Игры, статистика партии:', err?.message || err));
@@ -494,11 +508,22 @@ export function leftAt(p: any): number {
   return Math.max(p.graceUntil ? new Date(p.graceUntil).getTime() : 0, Math.min(seen, away));
 }
 
+export const isSearchAlive = (m: any, now = Date.now()) =>
+  now - new Date(m.players[0].seenAt).getTime() <= SEARCH_STALE_MS ||
+  Boolean(m.standbyUntil && now <= new Date(m.standbyUntil).getTime());
+
+const activeSearchMongoFilter = (now = Date.now()) => ({
+  $or: [
+    { 'players.0.seenAt': { $gte: new Date(now - SEARCH_STALE_MS) } },
+    { standbyUntil: { $gt: new Date(now) } }
+  ]
+});
+
 // Партия устарела: соперник ушёл, приглашение никто не принял и т.п. Закрываем при чтении
 async function settle(m: any): Promise<any> {
   const now = Date.now();
   let set: any = null;
-  if (m.status === 'searching' && now - new Date(m.players[0].seenAt).getTime() > SEARCH_STALE_MS) {
+  if (m.status === 'searching' && !isSearchAlive(m, now)) {
     set = { status: 'cancelled' };
   } else if (m.status === 'waiting' && now - new Date(m.createdAt).getTime() > INVITE_WAIT_MS) {
     set = { status: 'cancelled' };
@@ -534,14 +559,15 @@ export const seekProfile = (u: any, targetGender: TargetGender = 'any') => ({
  * Не нашли — ждём сами. Повторяем на каждом опросе: двое могли встать в очередь одновременно и не увидеть друг друга
  */
 async function tryPair(mine: any): Promise<any | null> {
+  const now = Date.now();
   const me = mine.players[0];
   const others = await GameMatch.find({
     _id: { $ne: mine._id },
     game: mine.game,
     mode: 'random',
     status: 'searching',
-    'players.0.seenAt': { $gte: new Date(Date.now() - SEARCH_STALE_MS) },
-    'players.0.telegramId': { $ne: me.telegramId }
+    'players.0.telegramId': { $ne: me.telegramId },
+    ...activeSearchMongoFilter(now)
   })
     .sort({ createdAt: 1 })
     .limit(50)
@@ -549,31 +575,59 @@ async function tryPair(mine: any): Promise<any | null> {
   const mySeek = { ...mine.seek, telegramId: me.telegramId };
   const fits = others
     .filter((o: any) => compatible(mySeek, me.incognito, { ...o.seek, telegramId: o.players[0].telegramId }, o.players[0].incognito))
-    .map((o: any) => ({
-      o,
-      score:
+    .map((o: any) => {
+      const hostOnline = now - new Date(o.players[0].seenAt).getTime() <= SEARCH_STALE_MS && !o.players[0].awayAt;
+      const baseScore =
         me.incognito || o.players[0].incognito
           ? (mySeek.cityId || 'minsk') === (o.seek?.cityId || 'minsk')
             ? 10
             : 0
-          : closeness(mySeek, o.seek)
-    }))
+          : closeness(mySeek, o.seek);
+      return {
+        o,
+        hostOnline,
+        score: (hostOnline ? 100 : 0) + baseScore
+      };
+    })
     .sort((a, b) => b.score - a.score);
   if (!fits.length) return null;
 
   // Сначала снимаем свою заявку: если её уже кто-то занял — играем там
   const released = await GameMatch.findOneAndUpdate({ _id: mine._id, status: 'searching' }, { $set: { status: 'cancelled', expireAt: expireAt('cancelled') } });
   if (!released) return GameMatch.findById(mine._id).lean();
+  invalidateBeaconCache();
 
-  for (const { o } of fits) {
-    const guest = { ...me, seenAt: new Date() };
+  for (const { o, hostOnline } of fits) {
+    const guest: any = { ...me, seenAt: new Date(), awayAt: undefined, graceUntil: new Date(Date.now() + 45 * 1000) };
     if (guest.incognito && guest.nick === o.players[0].nick) [guest.nickEmoji, guest.nick] = randomNick(o.players[0].nick);
-    const players = Math.random() < 0.5 ? [o.players[0], guest] : [guest, o.players[0]];
+    const hostP: any = {
+      ...o.players[0],
+      awayAt: undefined,
+      graceUntil: new Date(Date.now() + (hostOnline ? 45 * 1000 : STANDBY_JOIN_GRACE_MS))
+    };
+    // Если хозяин столика сейчас не на экране, первым ходит гость (сразу ставит крестик, пока бот зовёт хозяина)
+    const players = !hostOnline ? [guest, hostP] : Math.random() < 0.5 ? [hostP, guest] : [guest, hostP];
     const taken = await update({ _id: o._id, status: 'searching' }, { status: 'active', players, turn: 0, lastMoveAt: new Date() });
-    if (taken) return taken;
+    if (taken) {
+      if (!hostOnline) {
+        const hostUser: any = await User.findOne({ telegramId: hostP.telegramId }, { canMessage: 1 }).lean();
+        if (hostUser?.canMessage !== false) {
+          const guestLabel = guest.incognito
+            ? `${guest.nickEmoji} ${guest.nick}`.trim()
+            : guest.rawFirstName || String(guest.firstName || 'Соперник').split(' · ')[0];
+          sendWithButtons(
+            hostP.telegramId,
+            `🎉 <b>${escapeHtml(guestLabel)}</b> принимает твой вызов в «Крестики-Нолики» на вопрос! Заходи скорее на доску, тебя ждут`,
+            [[{ text: '🎲 Перейти к партии', path: `?game=${taken._id}` }]]
+          ).catch(() => {});
+        }
+      }
+      return taken;
+    }
   }
   // Пока перебирали, всех разобрали — встаём в очередь снова
   await GameMatch.updateOne({ _id: mine._id }, { $set: { status: 'searching', expireAt: expireAt('searching'), 'players.0.seenAt': new Date() } });
+  invalidateBeaconCache();
   return null;
 }
 
@@ -730,17 +784,63 @@ async function backfillHumanDays() {
 let lobbyCache: { at: number; searching: number; playing: number; today: number } | null = null;
 async function lobbyCounts() {
   if (lobbyCache && Date.now() - lobbyCache.at < 5000) return lobbyCache;
-  const fresh = new Date(Date.now() - 40 * 1000);
+  const now = Date.now();
+  const fresh = new Date(now - 40 * 1000);
   const today = startOfMinskDay();
   const [searching, active, human, day] = await Promise.all([
-    GameMatch.countDocuments({ status: 'searching', 'players.0.seenAt': { $gte: new Date(Date.now() - SEARCH_STALE_MS) } }),
-    GameMatch.find({ status: 'active', updatedAt: { $gte: new Date(Date.now() - DAY) } }, { players: 1 }).lean(),
+    GameMatch.countDocuments({ status: 'searching', ...activeSearchMongoFilter(now) }),
+    GameMatch.find({ status: 'active', updatedAt: { $gte: new Date(now - DAY) } }, { players: 1 }).lean(),
     GameMatch.countDocuments({ status: { $in: ['active', 'finished'] }, createdAt: { $gte: today } }),
     GameDay.findOne({ day: minskDay() }, { botGames: 1 }).lean() as any
   ]);
   const playing = active.reduce((n: number, m: any) => n + m.players.filter((p: any) => new Date(p.seenAt) >= fresh).length, 0);
-  lobbyCache = { at: Date.now(), searching, playing, today: human + (day?.botGames || 0) };
+  lobbyCache = { at: now, searching, playing, today: human + (day?.botGames || 0) };
   return lobbyCache;
+}
+
+async function loadBeaconState() {
+  const now = Date.now();
+  if (beaconStateCache && now - beaconStateCache.at < 4000) return beaconStateCache;
+  const [seekers, activeRandom] = await Promise.all([
+    GameMatch.find({ game: 'five', mode: 'random', status: 'searching', ...activeSearchMongoFilter(now) })
+      .sort({ createdAt: 1 })
+      .limit(50)
+      .lean(),
+    GameMatch.find({ game: 'five', mode: 'random', status: 'active', updatedAt: { $gte: new Date(now - 10 * MIN) } })
+      .sort({ updatedAt: -1 })
+      .limit(50)
+      .lean()
+  ]);
+  beaconStateCache = { at: now, seekers, activeRandom };
+  return beaconStateCache;
+}
+
+async function getBeaconUser(telegramId: number) {
+  const now = Date.now();
+  const hit = beaconUserCache.get(telegramId);
+  if (hit && now - hit.at < 30 * 1000) return hit.u;
+  const u = await User.findOne(
+    { telegramId },
+    {
+      gender: 1,
+      age: 1,
+      preferredGender: 1,
+      preferredAgeRange: 1,
+      photoOnly: 1,
+      avatarUrl: 1,
+      photosHidden: 1,
+      goals: 1,
+      goal: 1,
+      areaName: 1,
+      cityId: 1,
+      blockedUsers: 1,
+      hasAgreedToRules: 1,
+      isBanned: 1,
+      hiddenByReports: 1
+    }
+  ).lean();
+  beaconUserCache.set(telegramId, { at: now, u });
+  return u;
 }
 
 // «Час игр» в 21:00 по Минску — один раз за день
@@ -814,7 +914,7 @@ export function setupGameRoutes(app: Express) {
         if (s.status === 'active') return res.json(view(s, myId));
         if (s.status === 'searching') await update({ _id: s._id, status: 'searching' }, { status: 'cancelled' });
       }
-      const u: any = await User.findOne({ telegramId: myId }, { gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, avatarUrl: 1, photosHidden: 1, goals: 1, goal: 1, areaName: 1, cityId: 1, cityName: 1, blockedUsers: 1, hasAgreedToRules: 1 }).lean();
+      const u: any = await User.findOne({ telegramId: myId }, { gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, avatarUrl: 1, photosHidden: 1, goals: 1, goal: 1, areaName: 1, cityId: 1, cityName: 1, blockedUsers: 1, hasAgreedToRules: 1, canMessage: 1 }).lean();
       if (!u?.hasAgreedToRules) return res.status(403).json({ error: 'Сначала прими правила «ГУЛЯЙ!»' });
       if (targetGender !== 'any' && u.gender !== 'male' && u.gender !== 'female') {
         return res.status(409).json({
@@ -823,7 +923,20 @@ export function setupGameRoutes(app: Express) {
         });
       }
       const me = await makePlayer(myId, incognito);
-      const mine: any = (await GameMatch.create({ mode: 'random', status: 'searching', players: [me], seek: seekProfile(u, targetGender), expireAt: expireAt('searching') })).toObject();
+      // Если бот может писать игроку — автоматически держим открытый столик 30 минут, даже если выйдет из игры
+      const standbyUntil = u.canMessage !== false ? new Date(Date.now() + STANDBY_MS) : undefined;
+      const mine: any = (
+        await GameMatch.create({
+          mode: 'random',
+          status: 'searching',
+          players: [me],
+          seek: seekProfile(u, targetGender),
+          ...(standbyUntil ? { standbyUntil } : {}),
+          expireAt: expireAt('searching')
+        })
+      ).toObject();
+      invalidateBeaconCache();
+      lobbyCache = null;
       const paired = await tryPair(mine);
       if (!paired) callForSeeker({ telegramId: myId, blockedUsers: u.blockedUsers, cityId: u.cityId || 'minsk', targetGender });
       res.json(view(paired || mine, myId));
@@ -851,6 +964,72 @@ export function setupGameRoutes(app: Express) {
       });
     } catch {
       res.status(500).json({ error: 'Не получилось' });
+    }
+  });
+
+  // Живой маячок для людей, которые прямо сейчас в приложении (Карта, Люди, Сходки):
+  // сообщает, нашлась ли пара по моему столику или ждёт ли подходящий мне соперник в очереди
+  app.get('/api/games/beacon', auth, async (req: AuthenticatedRequest, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const myId = req.telegramUser!.id;
+      if (!canStart(myId)) return res.json({ myActive: null, mySearch: null, waiting: null });
+      const state = await loadBeaconState();
+      const now = Date.now();
+
+      const activeCandidate = state.activeRandom.find((m: any) => m.players?.some((p: any) => p.telegramId === myId));
+      if (activeCandidate) {
+        const settled = await settle(activeCandidate);
+        if (settled?.status === 'active') {
+          return res.json({ myActive: view(settled, myId), mySearch: null, waiting: null });
+        }
+      }
+
+      const mySeeking = state.seekers.find((m: any) => m.players?.[0]?.telegramId === myId && isSearchAlive(m, now));
+      if (mySeeking) {
+        return res.json({
+          myActive: null,
+          mySearch: view(mySeeking, myId),
+          waiting: null
+        });
+      }
+
+      const otherSeekers = state.seekers.filter((m: any) => m.players?.[0]?.telegramId !== myId && isSearchAlive(m, now));
+      if (!otherSeekers.length) {
+        return res.json({ myActive: null, mySearch: null, waiting: null });
+      }
+
+      const u: any = await getBeaconUser(myId);
+      if (!u?.hasAgreedToRules || u.isBanned || u.hiddenByReports) {
+        return res.json({ myActive: null, mySearch: null, waiting: null });
+      }
+      const mySeek = { ...seekProfile(u, 'any'), telegramId: myId };
+      const fits = otherSeekers
+        .filter((o: any) => compatible(mySeek, false, { ...o.seek, telegramId: o.players[0].telegramId }, Boolean(o.players[0].incognito)))
+        .map((o: any) => {
+          const sameCity = (mySeek.cityId || 'minsk') === (o.seek?.cityId || 'minsk');
+          const liveNow = now - new Date(o.players[0].seenAt).getTime() <= SEARCH_STALE_MS;
+          return { o, sameCity, liveNow, score: (sameCity ? 20 : 0) + (liveNow ? 10 : 0) };
+        })
+        .sort((a, b) => b.score - a.score);
+
+      if (!fits.length) {
+        return res.json({ myActive: null, mySearch: null, waiting: null });
+      }
+
+      const best = fits[0];
+      return res.json({
+        myActive: null,
+        mySearch: null,
+        waiting: {
+          seekerKey: String(best.o._id),
+          sameCity: best.sameCity,
+          liveNow: best.liveNow,
+          count: fits.length
+        }
+      });
+    } catch {
+      return res.json({ myActive: null, mySearch: null, waiting: null });
     }
   });
 
@@ -1014,8 +1193,12 @@ export function setupGameRoutes(app: Express) {
       const board = m.board.slice(0, cell) + (i === 0 ? 'x' : 'o') + m.board.slice(cell + 1);
       const end = finishIfOver(board, cell);
       const set: any = { board, lastMove: cell, lastMoveAt: new Date(), turn: 1 - i, [`players.${i}.seenAt`]: new Date(), expireAt: expireAt('active'), ...(end || {}) };
-      // Защита от двойного нажатия: ход засчитываем, только если доска не поменялась
-      const next: any = await update({ _id: m._id, status: 'active', board: m.board, turn: i }, set, { $inc: { moves: 1 } });
+      // Защита от двойного нажатия: ход засчитываем, только если доска не поменялась; стартовую фору graceUntil снимаем, игрок уже на доске
+      const next: any = await update(
+        { _id: m._id, status: 'active', board: m.board, turn: i },
+        set,
+        { $inc: { moves: 1 }, $unset: { [`players.${i}.graceUntil`]: 1 } }
+      );
       if (!next) return res.status(409).json({ error: 'Ход уже сделан', game: view((await GameMatch.findById(m._id).lean()) as any, myId) });
       res.json(view(next, myId));
     } catch (err: any) {
@@ -1064,9 +1247,31 @@ export function setupGameRoutes(app: Express) {
       if (m.status === 'searching' || m.status === 'waiting') set = { status: 'cancelled' };
       else if (m.status === 'active') set = { status: 'finished', winner: 1 - i, reason: 'resign', finishedAt: new Date() };
       const next: any = set ? await update({ _id: m._id, status: m.status }, set) : m;
+      lobbyCache = null;
       res.json(view(next || m, myId));
     } catch {
       res.status(500).json({ error: 'Не получилось выйти из партии' });
+    }
+  });
+
+  // Включить или выключить 30-минутный открытый столик для текущей заявки поиска
+  app.post('/api/games/:id/standby', auth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const myId = req.telegramUser!.id;
+      if (!validId(req)) return res.sendStatus(404);
+      const on = Boolean(req.body?.on);
+      const m: any = await GameMatch.findOne({ _id: String(req.params.id), 'players.0.telegramId': myId }).lean();
+      if (!m) return res.status(404).json({ error: 'Заявка не найдена' });
+      if (m.status !== 'searching') return res.json(view(m, myId));
+      const until = on ? new Date(Date.now() + STANDBY_MS) : undefined;
+      const next: any = await update(
+        { _id: m._id, status: 'searching' },
+        { 'players.0.seenAt': new Date(), ...(until ? { standbyUntil: until } : {}) },
+        until ? {} : { $unset: { standbyUntil: 1 } }
+      );
+      res.json(view(next || m, myId));
+    } catch {
+      res.status(500).json({ error: 'Не получилось обновить столик' });
     }
   });
 
