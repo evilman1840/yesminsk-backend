@@ -76,3 +76,21 @@ test('бот отправляет спорный текст администра
   await handleModerationCallback({ from: { id: 123 }, data: buttons[2].callback_data, id: 'test' });
   assert.match(sent[1].text, /Проверено/);
 });
+
+test('санкции требуют проверки, предупреждение бота не вызывает повторный бан', () => {
+  const { AUTO_BAN_NOTICE, stopDetails } = require('../dist/stopWords');
+  const { catalog } = require('../dist/i18n/catalog');
+  for (const word of ['санкции', 'санкционка', 'санкциями']) {
+    assert.deepEqual(checkStopWords(word), { level: 'review', matches: [word] });
+  }
+  for (const notice of [AUTO_BAN_NOTICE, catalog[AUTO_BAN_NOTICE]]) {
+    assert.ok(notice);
+    assert.equal(checkStopWords('Мне пришло «' + notice.replace(/ /g, '\n') + '»'), null);
+    assert.equal(checkStopWords(notice.slice(3)), null);
+    assert.deepEqual(checkStopWords(notice + ' Митинг'), { level: 'ban', matches: ['митинг'] });
+  }
+  const text = 'О митингах, протестах и политике';
+  assert.deepEqual(stopDetails(checkStopWords(text), ['другое поле', text]), {
+    words: ['митингах', 'протестах', 'политике'], text
+  });
+});

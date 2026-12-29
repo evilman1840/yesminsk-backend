@@ -1,3 +1,4 @@
+import { BanEvidence } from './models/BanEvidence';
 import { Types } from 'mongoose';
 import { memberPortrait } from './avatars';
 import { Report, REASONS } from './moderation';
@@ -22,10 +23,14 @@ export async function inspectMember(account: Types.ObjectId, request: Request) {
     ...(since ? { createdAt: { $gte: since } } : {})
   };
   if (request.action === 'member') {
-    const [count, portrait] = await Promise.all([
+    const ids = (member.banHistory || []).flatMap(b => b.evidenceId ? [b.evidenceId] : []);
+    const [count, portrait, evidence] = await Promise.all([
       Report.countDocuments(target),
-      memberPortrait(account).catch(() => '')
+      memberPortrait(account).catch(() => ''),
+      ids.length ? BanEvidence.find({ account, _id: { $in: ids }, expiresAt: { $gt: new Date() } },
+        'words text').lean() : []
     ]);
+    const details = new Map(evidence.map(e => [String(e._id), { words: e.words, text: e.text }]));
     return {
       name: member.firstName || 'Участник',
       telegramId: member.telegramId,
@@ -37,7 +42,9 @@ export async function inspectMember(account: Types.ObjectId, request: Request) {
       portrait,
       count,
       banned: !!member.isBanned,
-      bans: (member.banHistory || []).slice().reverse().map(({ at, ban, reason, source }) => ({ at, ban, reason, source })),
+      bans: (member.banHistory || []).slice().reverse().map(({ at, ban, reason, source, evidenceId }) => ({
+        at, ban, reason, source, ...(ban && evidenceId ? { evidence: details.get(String(evidenceId)) } : {})
+      })),
       hidden: !!member.hiddenByReports,
       photosHidden: !!member.photosHidden
     };

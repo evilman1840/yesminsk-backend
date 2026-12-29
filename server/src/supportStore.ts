@@ -1,3 +1,4 @@
+import { BanEvidence } from './models/BanEvidence';
 import { Schema, model, Types } from 'mongoose';
 import { EventEmitter } from 'node:events';
 import { owner } from './adminAccess';
@@ -85,6 +86,7 @@ export const Audit = model(
 export const live = () => ({ $or: [{ expires: null }, { expires: { $gt: new Date() } }] });
 export async function forgetSupport(account: Types.ObjectId) {
   await Promise.all([
+    BanEvidence.deleteMany({ account }),
     Case.deleteMany({ account }),
     Grant.deleteMany({ account }),
     Pref.deleteMany({ account }),

@@ -12,7 +12,8 @@ import { formatWhen, eventSummaryHtml, eventAppPath } from './eventNotify';
 import { formatLocationWithCity, resolveEventCityFromLatLng } from './data/belarusCities';
 import { audienceNote } from './eventAudience';
 import { removeUserPhotos, removeEventPhotos } from './photoModeration';
-import { StopHit } from './stopWords';
+import { AUTO_BAN_NOTICE, stopDetails, StopHit } from './stopWords';
+import { BanEvidence } from './models/BanEvidence';
 import { enabled as contactEnabled,linkReport,owner as contactOwner } from './supportStore';
 import { pastAccount } from './deletedAccounts';
 
@@ -176,17 +177,24 @@ const STOP_SOURCES: Record<StopSource, string> = {
 export async function reportStopWords(hit: StopHit, source: StopSource, telegramId: number, texts: Array<string | undefined>, eventId?: string) {
   const u = await User.findOne({ telegramId }, { firstName: 1, username: 1, age: 1 }).lean();
   const who = `👤 <b>${escapeHtml(u?.firstName || '-')}</b>${u?.age ? `, ${u.age}` : ''}${u?.username ? ` · @${escapeHtml(u.username)}` : ''} · ID ${telegramId}`;
-  const quote = escapeHtml(texts.filter(Boolean).join('\n').slice(0, 1200));
-  const head = `Источник: ${STOP_SOURCES[source]}\nНашли: <b>${escapeHtml(hit.matches.join(', '))}</b>\n\n${who}\n\n📝 ${quote}`;
+  const details = stopDetails(hit, texts);
+  const quote = escapeHtml(details.text.slice(0, 1200));
+  const head = `Источник: ${STOP_SOURCES[source]}\nНашли: <b>${escapeHtml(details.words.join(', ').slice(0, 500))}</b>\n\n${who}\n\n📝 ${quote}`;
 
   if (hit.level === 'ban') {
     // Видимые сейчас сходки помечаем: если это ошибка, вернём ровно их
     await Event.updateMany({ 'creator.telegramId': telegramId, isActive: true }, { $set: { stopWordsHold: true } });
     if (eventId && mongoose.Types.ObjectId.isValid(eventId)) await Event.updateOne({ _id: eventId }, { $set: { stopWordsHold: true, isActive: false } });
-    await banUser(telegramId, 'Стоп-слова · ' + STOP_SOURCES[source], 'Автоматический фильтр');
+    const evidenceId = new mongoose.Types.ObjectId();
+    await banUser(telegramId, 'Стоп-слова · ' + STOP_SOURCES[source], 'Автоматический фильтр', evidenceId);
+    if (u?._id && details.text) {
+      await BanEvidence.create({ _id: evidenceId, account: u._id, ...details,
+        expiresAt: new Date(Date.now() + 7 * 86400000) })
+        .catch(() => console.warn('Не удалось сохранить основание автобана'));
+    }
     sendTelegramMessage(
       telegramId,
-      '🚫 Аккаунт в «ГУЛЯЙ!» заблокирован: в тексте нашлись слова о митингах, протестах или политике, а это запрещено правилами. Если это ошибка, модератор проверит и снимет блокировку.'
+      AUTO_BAN_NOTICE
     );
     notifyAdmins(`🚨 <b>Стоп-слова: автобан</b>\n${head}\n\n🙈 Человек забанен, его сходки скрыты. Реши сам.`, [
       { text: '✅ Ошибка, вернуть', data: `swok:${telegramId}` },
@@ -255,7 +263,7 @@ export async function reportChatStopWords(
 
 // Update the flag and the private timeline in the same document. A repeated click
 // still runs the existing moderation side effects but cannot invent another transition.
-async function setBanState(telegramId: number, ban: boolean, reason: string, source: string) {
+async function setBanState(telegramId: number, ban: boolean, reason: string, source: string, evidenceId?: mongoose.Types.ObjectId) {
   return User.updateOne({ telegramId }, [{
     $set: {
       isBanned: ban,
@@ -265,7 +273,7 @@ async function setBanState(telegramId: number, ban: boolean, reason: string, sou
         '$banHistory',
         { $concatArrays: [
           { $ifNull: ['$banHistory', []] },
-          [{ at: '$$NOW', ban, reason: { $literal: reason.slice(0, 240) }, source: { $literal: source } }]
+          [{ at: '$$NOW', ban, reason: { $literal: reason.slice(0, 240) }, source: { $literal: source }, ...(evidenceId ? { evidenceId } : {}) }]
         ] }
       ] }
     }
@@ -284,8 +292,8 @@ function buttonReason(kind?: string, code?: string) {
   return 'Причина не указана в старой кнопке';
 }
 
-export async function banUser(telegramId: number, reason: string, source = 'Бот') {
-  await setBanState(telegramId, true, reason, source);
+export async function banUser(telegramId: number, reason: string, source = 'Бот', evidenceId?: mongoose.Types.ObjectId) {
+  await setBanState(telegramId, true, reason, source, evidenceId);
   // Сходки забаненного скрываем
   await Event.updateMany({ 'creator.telegramId': telegramId, isActive: true }, { $set: { isActive: false } });
   await Report.updateMany({ targetType: 'user', targetId: String(telegramId), status: 'open' }, { $set: { status: 'actioned' } });

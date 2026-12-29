@@ -1,3 +1,17 @@
+import { catalog } from './i18n/catalog';
+
+export const AUTO_BAN_NOTICE = '🚫 Аккаунт в «ГУЛЯЙ!» заблокирован: в тексте нашлись слова о митингах, протестах или политике, а это запрещено правилами. Если это ошибка, модератор проверит и снимет блокировку.';
+// Убираем только дословную цитату. Текст до и после неё проверяется как обычно.
+const notices = [AUTO_BAN_NOTICE, catalog[AUTO_BAN_NOTICE]].filter(Boolean).map(message =>
+  message.replace(/^🚫\s*/, '').toLowerCase().replace(/\s+/g, ' ')
+);
+
+function prepareText(text: string) {
+  let clean = text.toLowerCase().replace(/\s+/g, ' ');
+  for (const notice of notices) clean = clean.replaceAll(notice, ' ');
+  return maskStreetName(clean);
+}
+
 /**
  * Стоп-слова о митингах, акциях протеста и политике (см. Соглашение, разделы 3 и 5).
  * ban — однозначные: автор сразу в бан, сходка скрыта, решение за администратором в боте.
@@ -28,7 +42,7 @@ const BAN: string[] = [
   '(?:свободн|честн)[а-я]*\\s+выбор(?:ы|ов|ах|ам)(?![а-я])', 'фальсифик[а-я]*\\s+выбор', 'запрещенн[а-я]*\\s+символ',
   // Политический подтекст, символика, призывы на улицу
   'политик', 'политич', 'выбор(?:ы|ов|ах|ам)(?![а-я])', 'революц(?!ионн(?:ая|ой|ую)(?![а-яa-z0-9]))',
-  'санкци', 'петици', 'сбор[а-я]*\\s+подпис', 'экстремист', 'автозак', 'омон(?:а|у|ом|е|ы|ов)?(?![а-я])', 'силовик', 'задержан',
+  'петици', 'сбор[а-я]*\\s+подпис', 'экстремист', 'автозак', 'омон(?:а|у|ом|е|ы|ов)?(?![а-я])', 'силовик', 'задержан',
   'дзяды', 'куропат', 'бнр(?![а-я])', 'ждем\\s+перемен', 'путин(?![а-я])', 'зеленск',
   // Коммерческий секс, эскорт, спонсорство (запрещено правилами и ст. 171 УК РБ)
   'эскорт', 'содержанк', 'интим[а-я]*\\s+за\\s+(?:деньг|оплат|подарк|вознагражд)',
@@ -39,6 +53,7 @@ const BAN: string[] = [
 
 // Сюда — слова, за которые не баним, а только пишем администратору
 const REVIEW: string[] = [
+  'санкци[а-я]*',
   // Двусмысленные поводы (из Соглашения)
   'в\\s+знак\\s+(?:поддержк|протест|солидарн|несоглас|памяти)',
   'выраз[а-я]*\\s+(?:сво[а-я]+\\s+|наш[а-я]+\\s+)?(?:мнени|позици|несоглас|протест|недовольств)',
@@ -148,7 +163,7 @@ function maskStreetName(text: string): string {
  * Проверка текстов сходки, анкеты или сообщения. null — всё чисто
  */
 export function checkStopWords(...texts: Array<string | undefined | null>): StopHit | null {
-  const s = normalizeForStopWords(texts.filter(Boolean).map(text => maskStreetName(String(text))).join('\n'));
+  const s = normalizeForStopWords(texts.filter(Boolean).map(text => prepareText(String(text))).join('\n'));
   if (!s.trim()) return null;
   const ban = findAll(s, banRe);
   if (ban.length) return { level: 'ban', matches: ban };
@@ -159,3 +174,32 @@ export function checkStopWords(...texts: Array<string | undefined | null>): Stop
 // Тексты из доп. полей шаблона (фильм, что взять…) — в одну строку для проверки
 export const extrasText = (extras: unknown): string =>
   extras && typeof extras === 'object' ? Object.values(extras as Record<string, unknown>).map((v) => (Array.isArray(v) ? v.join(' ') : String(v ?? ''))).join(' ') : '';
+
+// Раскрываем усечённые совпадения («митинг» → «митингах») для модератора.
+// В карточку попадают только сработавшие поля, а не все ответы анкеты.
+export function stopDetails(hit: StopHit, texts: Array<string | undefined>) {
+  const fields = texts.filter((text): text is string => !!text).map(String);
+  const words = new Set<string>();
+  const rules = hit.level === 'ban' ? banRe : reviewRe;
+  const found = new Set<string>();
+  const collect = (s: string) => {
+    let matched = false;
+    for (const re of rules) for (const m of s.matchAll(re)) {
+      if (!hit.matches.includes(m[0].trim())) continue;
+      found.add(m[0].trim());
+      const suffix = s.slice(m.index! + m[0].length).match(/^[а-яa-z]*/)?.[0] || '';
+      words.add(m[0] + suffix);
+      matched = true;
+    }
+    return matched;
+  };
+  const relevant = fields.filter(text => collect(normalizeForStopWords(prepareText(text))));
+  // Для совпадения на стыке полей оставляем только участвующие соседние поля.
+  for (let i = 1; i < fields.length && found.size < hit.matches.length; i++) {
+    const before = found.size;
+    collect(normalizeForStopWords(prepareText(fields[i-1]) + ' ' + prepareText(fields[i])));
+    if (found.size > before) relevant.push(fields[i-1], fields[i]);
+  }
+  for (const match of hit.matches) if (!found.has(match)) words.add(match);
+  return { words: [...words], text: [...new Set(relevant)].join('\n') };
+}

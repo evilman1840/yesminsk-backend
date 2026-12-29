@@ -278,7 +278,13 @@ test(
     await req(101, {...unban, reason:'x'.repeat(241)},400);
     await req(101, unban);
     assert.equal((await card()).bans[0].reason, '$firstName');
-    await reportStopWords({level:'ban',matches:['test']}, 'profile', 105, ['private']);
+    const { BanEvidence } = require('../dist/models/BanEvidence');
+    const { checkStopWords } = require('../dist/stopWords');
+    const text = 'Сообщение о митингах ' + 'я'.repeat(1250);
+    await reportStopWords(checkStopWords(text), 'directChat', 105, [text]);
+    assert.deepEqual((await card()).bans[0].evidence, {words:['митингах'], text});
+    assert(!JSON.stringify(await req(105, {action:'open', id:a.id})).includes('митингах'));
+    assert.equal((await User.findOne({telegramId:105}).lean()).banHistory, undefined);
     assert.equal((await card()).bans[0].source, 'Автоматический фильтр');
     await press(101, 'swok:105');
     await press(101, 'ban:105');
@@ -286,7 +292,10 @@ test(
     await unbanUser(105);
     const timeline=(await card()).bans;
     assert.deepEqual(timeline.map(r=>r.ban),[false,true,false,true,false,true,false]);
-    assert(!JSON.stringify(timeline).includes('private'));
+    assert.equal(timeline.filter(r=>r.evidence).length,1);
+    assert.equal(timeline[3].evidence.text,text);
+    await BanEvidence.updateMany({},{$set:{expiresAt:new Date(0)}});
+    assert.equal((await card()).bans[3].evidence,undefined);
     assert.equal(timeline[0].source,'Бот');
     assert.match(timeline[1].reason,/не указана/);
     assert(timeline.every((r,i)=>!i||r.at<=timeline[i-1].at));
