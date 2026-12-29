@@ -205,7 +205,18 @@ export function setupAvatarRoutes(app: Express) {
 export async function supportPortrait(account:mongoose.Types.ObjectId){
  const u=await User.findOne({_id:account,photosHidden:{$ne:true},isBanned:{$ne:true}},{telegramId:1}).lean();
  if(!u)return '';
- const photo=await Avatar.findOne({telegramId:u.telegramId},{data:1,img200:1}).lean();
+ return portraitThumbnail(u.telegramId);
+}
+
+// Only the authenticated owner's case inspection can show a banned member's thumbnail.
+// Never expose hidden photos, public image links or Telegram file IDs.
+export async function memberPortrait(account: mongoose.Types.ObjectId) {
+ const u = await User.findOne({_id:account, photosHidden:{$ne:true}}, {telegramId:1}).lean();
+ return u ? portraitThumbnail(u.telegramId) : '';
+}
+
+async function portraitThumbnail(telegramId:number) {
+ const photo=await Avatar.findOne({telegramId},{data:1,img200:1}).lean();
  const cached=toBuffer(photo?.img200);
  if(cached)return 'data:image/webp;base64,'+cached.toString('base64');
  const match=photo?.data?.match(/^data:image\/(?:jpeg|png|webp);base64,(.+)$/s);

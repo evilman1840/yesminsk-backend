@@ -1,3 +1,4 @@
+import { inspectMember } from './supportMember';
 import { Express, Response } from 'express';
 import { Types } from 'mongoose';
 import { z } from 'zod';
@@ -72,6 +73,9 @@ const input = z.discriminatedUnion('action', [
     id,
     decision: z.enum(['ban', 'dismiss', 'hide', 'removePhotos', 'restorePhotos', 'unban'])
   }),
+  z.strictObject({ action: z.literal('member'), id }),
+  z.strictObject({ action: z.literal('reports'), id, before: id.optional() }),
+  z.strictObject({ action: z.literal('evidence'), id, report: id }),
   z.strictObject({ action: z.literal('context'), id })
 ]);
 const userFields = {
@@ -272,6 +276,14 @@ export function setupSupport(app: Express, mode: 'live' | 'preview' = 'live') {
           await audit('grant:' + p.topics.join(',') + ':' + p.reply, to);
           changes.emit('u' + target.telegramId);
           return res.json({ ok: true });
+        }
+        if (p.action === 'member' || p.action === 'reports' || p.action === 'evidence') {
+          if (!root || preview) return bad(res);
+          const thread = await Case.findOne({ ...staff, _id: p.id }, 'account').lean();
+          if (!thread) return bad(res, 404);
+          await audit(p.action, thread._id);
+          const result = await inspectMember(thread.account, p);
+          return result ? res.json(result) : bad(res, 404);
         }
         if (!root && (p.action === 'moderate' || p.action === 'context')) return bad(res);
         const desk = 'desk' in p ? p.desk : true;

@@ -130,6 +130,15 @@ test(
     await req(101, { ...grant, topics: ['complaint'] }, 400);
     await req(101, grant);
     await req(104, { ...open, desk: true });
+    const member = { action: 'member', id };
+    assert.equal((await req(101, member)).telegramId, 102);
+    await req(101, { ...member, id: pilot.id }, 404);
+    await req(101, { ...member, telegramId: 105 }, 400);
+    for (const actor of [102, 103, 104, 105]) {
+      await req(actor, member, 403);
+      await req(actor, { action: 'reports', id }, 403);
+      await req(actor, { action: 'evidence', id, report: id }, 403);
+    }
     await req(104, message({ desk: true, id }), 403);
     await req(101, { ...grant, reply: true });
     await req(104, message({ desk: true, id }));
@@ -168,6 +177,16 @@ test(
     await req(104, message({ desk: true, id: separate.id }), 404);
     await req(105, message(), 403);
     const a = await req(105, message({ topic: 'appeal' }));
+    await mongoose.model('Avatar').collection.insertOne({ telegramId: 105, img200: Buffer.from('thumb') });
+    const appellant = await req(101, { ...member, id: a.id });
+    assert.equal(appellant.telegramId, 105);
+    assert.equal(appellant.banned, true);
+    assert.equal(appellant.count, 0);
+    assert.match(appellant.portrait, /^data:image\/webp/);
+    assert.equal(await require('../dist/avatars').supportPortrait(users[4]._id), '');
+    await User.updateOne({ telegramId: 105 }, { $set: { photosHidden: true } });
+    assert.equal((await req(101, { ...member, id: a.id })).portrait, '');
+    await req(105, { ...member, id: a.id }, 403);
     await req(105, message({ id: a.id }), 429);
     await req(105, message({ topic: 'appeal' }), 409);
     await req(101, message({ id: a.id, desk: true }));
@@ -216,12 +235,30 @@ test(
       context.lines.map((l) => l.text),
       ['Selected']
     );
+    const history = { action: 'reports', id: separate.id };
+    const reports = await req(101, history);
+    assert.equal((await req(101, { ...member, id: separate.id })).count, 2);
+    assert.deepEqual(reports.items.map(r => r.authorId), [104, 102]);
+    assert.equal(reports.items[1].comment, 'private body');
+    assert.equal((await req(101, { ...history, id: first.caseId })).items.length, 0);
+    assert.equal((await req(101, { ...history, before: reports.items[0].id })).items.length, 1);
+    const evidence = { action: 'evidence', id: separate.id, report: reports.items[0].id };
+    await req(101, { ...evidence, id: a.id }, 404);
+    await req(103, history, 403);
+    await req(104, evidence, 403);
+    assert.deepEqual((await req(101, evidence)).lines.map(m => m.text), ['Selected']);
+    await DirectMessage.updateOne({ _id: selected._id }, { expiresAt: new Date(0) });
+    assert.deepEqual((await req(101, evidence)).lines, []);
     await req(104, { action: 'moderate', id: chatReport.caseId, decision: 'ban' }, 403);
     await req(101, { action: 'moderate', id: chatReport.caseId, decision: 'dismiss' });
     assert.equal((await req(101, { action: 'context', id: chatReport.caseId })).status, 'dismissed');
     await req(101, { action: 'moderate', id: a.id, decision: 'unban' });
     assert.equal((await User.findOne({ telegramId: 105 })).isBanned, false);
+    assert.equal((await req(101, { ...member, id: a.id })).banned, false);
+    assert.equal((await req(101, { ...history, id: a.id })).actions[0].ban, false);
+    assert.equal((await req(101, history)).items[0].status, 'dismissed');
     await forgetSupport(users[1]._id);
+    await req(101, member, 404);
     await req(102, open, 404);
   }
 );
