@@ -1395,7 +1395,6 @@ export function setupGameRoutes(app: Express) {
         if (safety.stop) {
           void reportStopWords(safety.stop, 'gamePrize', myId, [raw]);
           if (safety.stop.level === 'ban') return res.status(403).json({ error: BANNED_ERROR });
-          return res.status(400).json({ error: 'Давай без запрещённых тем, выбери другой вопрос' });
         }
         if (safety.profanity) {
           return res.status(400).json({ error: 'Давай без грубости и мата: так собеседнику захочется ответить 🙂' });
@@ -1528,7 +1527,6 @@ export function setupGameRoutes(app: Express) {
       if (safety.stop) {
         void reportStopWords(safety.stop, 'gamePrize', myId, [text]);
         if (safety.stop.level === 'ban') return res.status(403).json({ error: BANNED_ERROR });
-        return res.status(400).json({ error: 'Давай без запрещённых тем' });
       }
       if (safety.profanity) {
         return res.status(400).json({ error: 'Давай без мата и грубости 🙂' });

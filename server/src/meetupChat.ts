@@ -12,7 +12,7 @@ import { joinBlockReason } from './eventJoin';
 import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
 import { avatarFor } from './avatars';
 import { checkStopWords } from './stopWords';
-import { reportChatStopWords } from './moderation';
+import { reportChatStopWords, reportStopWords } from './moderation';
 
 const MINUTE = 60_000;
 const DEFAULT_DURATION = 120;
@@ -506,7 +506,9 @@ export function setupMeetupChatRoutes(app: Express) {
       // Фильтр политических стоп-слов (тот же список, что при создании сходок):
       // сообщение не публикуем, чат временно ставим на паузу и уведомляем администратора на проверку.
       const stop = checkStopWords(text);
-      if (stop) {
+      if (stop?.level === 'review') {
+        void reportStopWords(stop, 'meetupChat', ctx.me.telegramId, [ctx.event.title, text]);
+      } else if (stop) {
         await Event.updateOne({ _id: ctx.event._id }, { $set: { chatPaused: true, chatPausedAt: now } });
         void reportChatStopWords(stop, ctx.me.telegramId, ctx.event, kind, text);
         throw new ChatError(403, 'Сообщение не отправлено: чат временно отключён на проверку модератором.', { chatPaused: true });

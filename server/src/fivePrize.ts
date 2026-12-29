@@ -98,10 +98,9 @@ export function hasPrematureContact(text: string): boolean {
 
 export function checkPrizeSafety(text: string): { stop?: StopHit; profanity?: boolean } {
   const stop = checkStopWords(text);
-  if (stop) return { stop };
+  if (stop?.level === 'ban') return { stop };
   const prof = checkProfanity(text);
-  if (prof?.length) return { profanity: true };
-  return {};
+  return { ...(stop ? { stop } : {}), ...(prof?.length ? { profanity: true } : {}) };
 }
 
 export function hasMutualRomantic(players: any[]): boolean {

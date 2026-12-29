@@ -155,7 +155,7 @@ async function decideLiveStatusReview(telegramId: number, id: string, approve: b
 
 export const BANNED_ERROR = 'Аккаунт заблокирован за нарушение правил';
 
-export type StopSource = 'event' | 'eventEdit' | 'message' | 'profile' | 'wish' | 'directChat' | 'place' | 'gamePrize';
+export type StopSource = 'event' | 'eventEdit' | 'message' | 'profile' | 'wish' | 'directChat' | 'place' | 'gamePrize' | 'meetupChat' | 'draw';
 const STOP_SOURCES: Record<StopSource, string> = {
   event: 'новая сходка',
   eventEdit: 'изменение сходки',
@@ -164,6 +164,8 @@ const STOP_SOURCES: Record<StopSource, string> = {
   wish: 'своё желание в «Хочу сходить»',
   directChat: 'личный чат 1 на 1',
   place: 'предложение места',
+  meetupChat: 'чат сходки или вопрос организатору',
+  draw: 'текст в игре «Нарисуй!»',
   gamePrize: 'вопрос или ответ в «Крестиках-Ноликах»'
 };
 
@@ -200,11 +202,11 @@ export async function reportStopWords(hit: StopHit, source: StopSource, telegram
       ? [
           { text: '🗑 Скрыть сходку', data: `delev:${eventId}` },
           { text: '🚫 Забанить', data: `ban:${telegramId}:review:${source}` },
-          { text: '✅ Всё в порядке', data: `okev:${eventId}` }
+          { text: '✅ Всё в порядке', data: 'swreviewok' }
         ]
       : [
           { text: '🚫 Забанить', data: `ban:${telegramId}:review:${source}` },
-          { text: '✅ Всё в порядке', data: `okuser:${telegramId}` }
+          { text: '✅ Всё в порядке', data: 'swreviewok' }
         ]
   );
 }
@@ -318,7 +320,7 @@ export async function clearEvent(eventId: string) {
 export async function handleModerationCallback(query: any): Promise<boolean> {
   const data: string = query.data || '';
   const [action, id, reviewId] = data.split(':');
-  if (!['ban', 'okuser', 'delev', 'okev', 'delphu', 'delphe', 'okphu', 'okphe', 'swok', 'swban', 'chatok', 'lsok', 'lsno'].includes(action)) return false;
+  if (!['ban', 'okuser', 'delev', 'okev', 'delphu', 'delphe', 'okphu', 'okphe', 'swok', 'swban', 'swreviewok', 'chatok', 'lsok', 'lsno'].includes(action)) return false;
 
   if (!isAdmin(query.from?.id)) {
     callBot('answerCallbackQuery', { callback_query_id: query.id, text: 'Только для администратора' });
@@ -333,6 +335,9 @@ export async function handleModerationCallback(query: any): Promise<boolean> {
   } else if (action === 'ban') {
     await banUser(Number(id), buttonReason(reviewId, data.split(':')[3]));
     result = '🚫 Пользователь забанен';
+  } else if (action === 'swreviewok') {
+    // Решение относится только к уведомлению. Жалобы и видимость не меняем.
+    result = '✅ Проверено, всё в порядке';
   } else if (action === 'swok') {
     await undoStopWordsBan(Number(id));
     result = '✅ Бан снят, сходки вернулись';

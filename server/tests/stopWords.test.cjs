@@ -17,10 +17,62 @@ test('варианты записи адреса в месте встречи и
 });
 
 test('исключение касается только адреса', () => {
-  for (const text of ['революция', 'революционный призыв', 'революционная идея',
-    'Революционная улица, 9А. Революция', 'революционная идея на Революционной улице']) {
+  for (const text of ['революция', 'революционный призыв',
+    'Революционная улица, 9А. Революция', 'революция на Революционной улице']) {
     assert.deepEqual(checkStopWords(text), { level: 'ban', matches: ['революц'] }, text);
   }
   assert.deepEqual(checkStopWords('митинг на ул. Революционной'), { level: 'ban', matches: ['митинг'] });
-  assert.equal(checkStopWords('Революционная', '9 человек')?.level, 'ban');
+  assert.equal(checkStopWords('Революционная', '9 человек')?.level, 'review');
+});
+
+test('адреса и названия районов не вызывают даже предупреждения', () => {
+  for (const text of ['В Красномысленском переулке', 'в Беломорской', 'В Красном Бору',
+    'в Красном Боре', 'ул. Марш. Лосика, 5', 'Марш.Лосика', 'Встречаемся на Революционной',
+    'площадь Свободы', 'улица Маршала Лосика', 'маршрут по городу']) {
+    assert.equal(checkStopWords(text), null, text);
+  }
+});
+
+test('спорные фразы отправляются на проверку, явное нарушение имеет приоритет', () => {
+  for (const text of ['Выходим на улицу Немига', 'Выйдем на улицу после кино', 'Все на улицу!',
+    'В белом', 'дресс-код в красном', 'флешмоб', 'в знак поддержки', 'революционная идея']) {
+    assert.equal(checkStopWords(text)?.level, 'review', text);
+    assert.equal(checkStopWords(text, 'митинг')?.level, 'ban', text);
+  }
+  for (const text of ['марш протеста', 'митинг в Красном Бору', 'пикет на Революционной',
+    'ул. Марш. Лосика, 5. Митинг', 'выходим на улицу на м.и.т.и.н.г']) {
+    assert.equal(checkStopWords(text)?.level, 'ban', text);
+  }
+});
+
+test('бот отправляет спорный текст администратору, одобрение не меняет базу', async t => {
+  t.mock.method(global, 'fetch', async (_url, options) => {
+    sent.push(JSON.parse(options.body));
+    return { json: async () => ({ ok: true }) };
+  });
+  const sent = [];
+  const previous = process.env.ADMIN_TELEGRAM_IDS;
+  process.env.ADMIN_TELEGRAM_IDS = '123';
+  t.after(() => {
+    if (previous === undefined) delete process.env.ADMIN_TELEGRAM_IDS;
+    else process.env.ADMIN_TELEGRAM_IDS = previous;
+  });
+  const { User } = require('../dist/models/User');
+  const { Event } = require('../dist/models/Event');
+  const { reportStopWords, handleModerationCallback, Report } = require('../dist/moderation');
+  t.mock.method(User, 'findOne', () => ({ lean: async () => ({ firstName: 'Тест' }) }));
+  for (const model of [User, Event, Report]) {
+    for (const method of ['updateOne', 'updateMany']) {
+      t.mock.method(model, method, () => assert.fail('Неожиданная запись в базу'));
+    }
+  }
+  const text = 'Выйдем на улицу после кино';
+  await reportStopWords(checkStopWords(text), 'eventEdit', 456, [text], 'abcdef123456789012345678');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].chat_id, 123);
+  assert.match(sent[0].text, /Выйдем на улицу после кино/);
+  const buttons = sent[0].reply_markup.inline_keyboard.flat();
+  assert.deepEqual(buttons.map(b => b.callback_data.split(':')[0]), ['delev', 'ban', 'swreviewok']);
+  await handleModerationCallback({ from: { id: 123 }, data: buttons[2].callback_data, id: 'test' });
+  assert.match(sent[1].text, /Проверено/);
 });

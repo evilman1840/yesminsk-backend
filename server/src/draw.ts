@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
 import { User } from './models/User';
 import { avatarFor } from './avatars';
+import { reportStopWords } from './moderation';
 import { checkProfanity, checkStopWords } from './stopWords';
 import { sendWithButtons } from './wishes';
 import { escapeHtml, markCanMessage, markCannotMessage } from './utils/telegramNotify';
@@ -756,7 +757,9 @@ export function setupDrawRoutes(app: Express) {
           return res.status(400).json({ error: 'Напиши хотя бы пару букв' });
         }
         const hit = checkStopWords(cleanText);
-        if (hit) {
+        if (hit?.level === 'review') {
+          void reportStopWords(hit, 'draw', myId, [cleanText]);
+        } else if (hit) {
           return res.status(400).json({ error: 'Пожалуйста, без запрещённых тем. Напиши что-нибудь весёлое!' });
         }
         const badWords = checkProfanity(cleanText);
