@@ -165,6 +165,52 @@ export function scoreUser(u: any, ctx: RankContext, flags?: { iLiked: boolean; l
 
 const FRESH_AFTER = 3 * DAY;
 
+// Разбавляем длинные серии до разбивки на страницы. Внутри каждого пола
+// сохраняем рейтинг. Анкеты без указанного пола остаются на своих местах.
+function mixFeedTier<T extends { u: { gender?: string }; quiet?: boolean }>(items: T[]): T[] {
+  const maxRun = 3;
+  const result = items.slice();
+  // Группа уже отсортирована по quiet. Не поднимаем тихие анкеты ради чередования.
+  const split = items.findIndex(x => x.quiet);
+  const boundary = split < 0 ? items.length : split;
+  for (const [start, end] of [[0, boundary], [boundary, items.length]]) {
+    const queues: number[][] = [[], []];
+    for (let i = start; i < end; i++) {
+      const gender = items[i].u.gender;
+      if (gender === 'male') queues[0].push(i);
+      if (gender === 'female') queues[1].push(i);
+    }
+    if (!queues[0].length || !queues[1].length) continue;
+
+    const cursor = [0, 0];
+    let last = -1;
+    let run = 0;
+    for (let i = start; i < end; i++) {
+      const gender = items[i].u.gender;
+      if (gender !== 'male' && gender !== 'female') {
+        run = 0;
+        continue;
+      }
+      const a = queues[0][cursor[0]] ?? Infinity;
+      const b = queues[1][cursor[1]] ?? Infinity;
+      let pick = a < b ? 0 : 1;
+      const other = 1 - pick;
+      const left = queues[pick].length - cursor[pick];
+      const otherLeft = queues[other].length - cursor[other];
+      // Оставляем разделители и для конца списка, иначе серия просто сменит пол.
+      const breakRun = last === pick && run >= maxRun && otherLeft > 0;
+      const saveForLater = otherLeft > maxRun * left && (last !== other || run < maxRun);
+      if (breakRun || saveForLater) {
+        pick = other;
+      }
+      result[i] = items[queues[pick][cursor[pick]++]];
+      run = last === pick ? run + 1 : 1;
+      last = pick;
+    }
+  }
+  return result;
+}
+
 /**
  * Порядок в ленте:
  * 1) Гибридная витрина: первые 5 непросмотренных карточек берём строго из лучших полных пластырей (все 3 закладки),
@@ -200,7 +246,7 @@ export function orderForFeed<T extends { u: any; score: number; quiet?: boolean 
   });
 
   if (ctx.plasterOpen === false || fresh.length === 0) {
-    return [...fresh, ...seenRecent];
+    return [...mixFeedTier(fresh), ...mixFeedTier(seenRecent)];
   }
 
   const showcase: T[] = [];
@@ -217,7 +263,7 @@ export function orderForFeed<T extends { u: any; score: number; quiet?: boolean 
     }
   }
 
-  return [...showcase, ...restFresh, ...seenRecent];
+  return [...mixFeedTier(showcase), ...mixFeedTier(restFresh), ...mixFeedTier(seenRecent)];
 }
 
 // «Почему показан»: общие планы и сходки (общие интересы карточка подсвечивает сама)

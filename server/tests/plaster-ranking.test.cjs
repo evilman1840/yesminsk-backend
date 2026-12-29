@@ -120,3 +120,34 @@ test('hybrid orderForFeed puts 5 fresh full plasters first, keeps super-matched 
   // Просмотренный полный пластырь (id=90) стоит после всех непросмотренных обычных карточек
   assert.ok(ordered.indexOf(3) < ordered.indexOf(90));
 });
+
+function rankedFeed(genders, ctx = makeCtx()) {
+  const list = genders.map((gender, i) => ({ u: { gender, telegramId: i }, score: -i }));
+  return orderForFeed(list, ctx, NOW).map(x => x.u);
+}
+
+test('mixed feed breaks long runs in both directions before pagination, preserving rank within each gender', () => {
+  for (const [first, second] of [['male', 'female'], ['female', 'male']]) {
+    const genders = [...Array(40).fill(first), ...Array(40).fill(second)];
+    const users = rankedFeed(genders);
+    for (let i = 3; i < users.length; i++) {
+      assert.ok(new Set(users.slice(i - 3, i + 1).map(u => u.gender)).size > 1, 'run ending at ' + i);
+    }
+    for (const gender of [first, second]) {
+      assert.deepEqual(users.filter(u => u.gender === gender).map(u => u.telegramId),
+        genders.flatMap((g, i) => g === gender ? [i] : []));
+    }
+  }
+});
+
+test('feed respects single-gender results, unspecified positions and recent views', () => {
+  const genders = Array(20).fill('male');
+  assert.deepEqual(rankedFeed(genders).map(u => u.telegramId), genders.map((_, i) => i));
+  const ctx = makeCtx([[20, { at: NOW, count: 1 }]]);
+  ctx.plasterOpen = false;
+  genders[2] = 'not_specified';
+  const users = rankedFeed([...genders, 'female', 'female'], ctx);
+  assert.equal(users[2].telegramId, 2);
+  assert.equal(users[6].telegramId, 21);
+  assert.equal(users.at(-1).telegramId, 20);
+});
