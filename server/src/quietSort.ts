@@ -117,7 +117,7 @@ async function refreshQuietSort() {
     if (mark || !active) continue;
     await alerts().updateOne({ telegramId: h.telegramId }, { $setOnInsert: { telegramId: h.telegramId, alertedAt: new Date() } }, { upsert: true });
     notifyAdmins(hiddenCardHtml(u, h), [
-      { text: '🚫 Забанить', data: `ban:${h.telegramId}` },
+      { text: '🚫 Забанить', data: `ban:${h.telegramId}:hidden` },
       { text: '✅ Всё в порядке', data: `okhid:${h.telegramId}` }
     ]);
   }

@@ -584,7 +584,7 @@ app.post('/api/users/agree-rules', telegramAuthMiddleware as any, async (req: Au
         .then((past) => {
           if (!past?.reports) return;
           notifyAdmins(`♻️ <b>Вернулся после удаления</b>\n${userMentionHtml({ telegramId: tgUser.id, firstName: tgUser.first_name, username: tgUser.username })} · ID ${tgUser.id}\n\n${pastAccountLine(past)}`, [
-            { text: '🚫 Забанить', data: `ban:${tgUser.id}` }
+            { text: '🚫 Забанить', data: `ban:${tgUser.id}:return` }
           ]);
         })
         .catch(() => {});

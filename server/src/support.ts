@@ -71,6 +71,7 @@ const input = z.discriminatedUnion('action', [
   z.strictObject({
     action: z.literal('moderate'),
     id,
+    reason: z.string().trim().min(1).max(240).optional(),
     decision: z.enum(['ban', 'dismiss', 'hide', 'removePhotos', 'restorePhotos', 'unban'])
   }),
   z.strictObject({ action: z.literal('member'), id }),
@@ -457,7 +458,7 @@ export function setupSupport(app: Express, mode: 'live' | 'preview' = 'live') {
           if (!root) return bad(res);
           if (c.topic === 'appeal' && person.isBanned && p.decision === 'unban') {
             await audit('unban', c._id);
-            await unbanUser(person.telegramId);
+            await unbanUser(person.telegramId, p.reason || 'По итогам обжалования', 'Админка');
             return res.json({ ok: true });
           }
           if (!report || report.status !== 'open') return bad(res, 409, 'Жалоба уже рассмотрена');
@@ -477,7 +478,10 @@ export function setupSupport(app: Express, mode: 'live' | 'preview' = 'live') {
           )
             return bad(res);
           await audit('moderate:' + p.decision, c._id);
-          if (p.decision === 'ban') await banUser(who);
+          if (p.decision === 'ban') {
+            const reason = (event ? 'Жалоба на сходку · ' : 'Жалоба на участника · ') + REASONS[report.reason];
+            await banUser(who, p.reason || reason, 'Админка');
+          }
           else if (p.decision === 'dismiss') await (event ? clearEvent(report.targetId) : clearUser(who));
           else if (p.decision === 'hide' && event) await removeEvent(report.targetId);
           else if (report.reason === 'photo' && p.decision === 'removePhotos') {

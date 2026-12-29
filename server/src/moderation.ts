@@ -181,7 +181,7 @@ export async function reportStopWords(hit: StopHit, source: StopSource, telegram
     // Видимые сейчас сходки помечаем: если это ошибка, вернём ровно их
     await Event.updateMany({ 'creator.telegramId': telegramId, isActive: true }, { $set: { stopWordsHold: true } });
     if (eventId && mongoose.Types.ObjectId.isValid(eventId)) await Event.updateOne({ _id: eventId }, { $set: { stopWordsHold: true, isActive: false } });
-    await banUser(telegramId);
+    await banUser(telegramId, 'Стоп-слова · ' + STOP_SOURCES[source], 'Автоматический фильтр');
     sendTelegramMessage(
       telegramId,
       '🚫 Аккаунт в «ГУЛЯЙ!» заблокирован: в тексте нашлись слова о митингах, протестах или политике, а это запрещено правилами. Если это ошибка, модератор проверит и снимет блокировку.'
@@ -199,11 +199,11 @@ export async function reportStopWords(hit: StopHit, source: StopSource, telegram
     isEvent
       ? [
           { text: '🗑 Скрыть сходку', data: `delev:${eventId}` },
-          { text: '🚫 Забанить', data: `ban:${telegramId}` },
+          { text: '🚫 Забанить', data: `ban:${telegramId}:review:${source}` },
           { text: '✅ Всё в порядке', data: `okev:${eventId}` }
         ]
       : [
-          { text: '🚫 Забанить', data: `ban:${telegramId}` },
+          { text: '🚫 Забанить', data: `ban:${telegramId}:review:${source}` },
           { text: '✅ Всё в порядке', data: `okuser:${telegramId}` }
         ]
   );
@@ -211,7 +211,7 @@ export async function reportStopWords(hit: StopHit, source: StopSource, telegram
 
 // «Ошибка, вернуть»: снимаем бан и возвращаем сходки, скрытые автобаном
 async function undoStopWordsBan(telegramId: number) {
-  const hasAccount = await unbanUser(telegramId);
+  const hasAccount = await unbanUser(telegramId, 'Отмена автоматической блокировки');
   await Event.updateMany({ 'creator.telegramId': telegramId, stopWordsHold: true }, { $set: { isActive: true }, $unset: { stopWordsHold: 1 } });
   const text = hasAccount
     ? '✅ Модератор проверил: всё в порядке, блокировка снята, сходки снова видны. Извини за неудобство!'
@@ -243,7 +243,7 @@ export async function reportChatStopWords(
       `⏸ Чат этой сходки временно отключён до твоей проверки.`,
     [
       { text: '✅ Включить чат', data: `chatok:${eventId}` },
-      { text: '🚫 Бан автора', data: `ban:${telegramId}` },
+      { text: '🚫 Бан автора', data: `ban:${telegramId}:chat` },
       { text: '🗑 Скрыть сходку', data: `delev:${eventId}` }
     ]
   );
@@ -251,15 +251,46 @@ export async function reportChatStopWords(
 
 /* ---------- Действия модератора ---------- */
 
-export async function banUser(telegramId: number) {
-  await User.updateOne({ telegramId }, { $set: { isBanned: true, hiddenByReports: false } });
+// Update the flag and the private timeline in the same document. A repeated click
+// still runs the existing moderation side effects but cannot invent another transition.
+async function setBanState(telegramId: number, ban: boolean, reason: string, source: string) {
+  return User.updateOne({ telegramId }, [{
+    $set: {
+      isBanned: ban,
+      hiddenByReports: false,
+      banHistory: { $cond: [
+        { $eq: [{ $ifNull: ['$isBanned', false] }, ban] },
+        '$banHistory',
+        { $concatArrays: [
+          { $ifNull: ['$banHistory', []] },
+          [{ at: '$$NOW', ban, reason: { $literal: reason.slice(0, 240) }, source: { $literal: source } }]
+        ] }
+      ] }
+    }
+  }]);
+}
+
+function buttonReason(kind?: string, code?: string) {
+  if ((kind === 'user' || kind === 'event') && code && Object.hasOwn(REASONS, code)) {
+    return (kind === 'event' ? 'Жалоба на сходку · ' : 'Жалоба на участника · ') + REASONS[code as ReportReason];
+  }
+  if (kind === 'review' && code && Object.hasOwn(STOP_SOURCES, code))
+    return 'Проверка стоп-слов · ' + STOP_SOURCES[code as StopSource];
+  if (kind === 'chat') return 'Стоп-слова в чате сходки';
+  if (kind === 'hidden') return 'Проверка частых блокировок участниками';
+  if (kind === 'return') return 'Проверка после удаления анкеты с жалобами';
+  return 'Причина не указана в старой кнопке';
+}
+
+export async function banUser(telegramId: number, reason: string, source = 'Бот') {
+  await setBanState(telegramId, true, reason, source);
   // Сходки забаненного скрываем
   await Event.updateMany({ 'creator.telegramId': telegramId, isActive: true }, { $set: { isActive: false } });
   await Report.updateMany({ targetType: 'user', targetId: String(telegramId), status: 'open' }, { $set: { status: 'actioned' } });
 }
 
-export async function unbanUser(telegramId: number): Promise<boolean> {
-  const updated = await User.updateOne({ telegramId }, { $set: { isBanned: false, hiddenByReports: false } });
+export async function unbanUser(telegramId: number, reason = 'Снято командой администратора', source = 'Бот'): Promise<boolean> {
+  const updated = await setBanState(telegramId, false, reason, source);
   await DeletedAccountBan.deleteOne({ _id: telegramId });
   return updated.matchedCount > 0;
 }
@@ -300,7 +331,7 @@ export async function handleModerationCallback(query: any): Promise<boolean> {
       ? await decideLiveStatusReview(Number(id), reviewId, action === 'lsok')
       : 'Статус не найден';
   } else if (action === 'ban') {
-    await banUser(Number(id));
+    await banUser(Number(id), buttonReason(reviewId, data.split(':')[3]));
     result = '🚫 Пользователь забанен';
   } else if (action === 'swok') {
     await undoStopWordsBan(Number(id));
@@ -546,11 +577,11 @@ export async function submitUserReport(opts: {
     isPhoto
       ? [
           { text: '🗑 Удалить фото', data: `delphu:${targetIdNum}` },
-          { text: '🚫 Забанить', data: `ban:${targetIdNum}` },
+          { text: '🚫 Забанить', data: `ban:${targetIdNum}:user:${reason}` },
           { text: '✅ Фото в порядке', data: `okphu:${targetIdNum}` }
         ]
       : [
-          { text: '🚫 Забанить', data: `ban:${targetIdNum}` },
+          { text: '🚫 Забанить', data: `ban:${targetIdNum}:user:${reason}` },
           { text: '✅ Всё в порядке', data: `okuser:${targetIdNum}` }
         ]
   );
@@ -627,12 +658,12 @@ export function setupModerationRoutes(app: Express) {
         isPhoto
           ? [
               { text: '🗑 Удалить фото', data: `delphe:${event._id}` },
-              { text: '🚫 Забанить автора', data: `ban:${event.creator.telegramId}` },
+              { text: '🚫 Забанить автора', data: `ban:${event.creator.telegramId}:event:${reason}` },
               { text: '✅ Фото в порядке', data: `okphe:${event._id}` }
             ]
           : [
               { text: '🗑 Скрыть сходку', data: `delev:${event._id}` },
-              { text: '🚫 Забанить автора', data: `ban:${event.creator.telegramId}` },
+              { text: '🚫 Забанить автора', data: `ban:${event.creator.telegramId}:event:${reason}` },
               { text: '✅ Всё в порядке', data: `okev:${event._id}` }
             ]
       );

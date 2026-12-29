@@ -108,7 +108,7 @@ export async function removeEventPhotos(eventId: string) {
 }
 
 // Кнопки под фото в канале: phm:del:<id> / phm:ban:<id>
-export async function handlePhotoModerationCallback(query: any, banUser: (id: number) => Promise<void>): Promise<boolean> {
+export async function handlePhotoModerationCallback(query: any, banUser: (id: number, reason: string) => Promise<void>): Promise<boolean> {
   const data: string = query.data || '';
   if (!data.startsWith('phm:')) return false;
   const [, action, id] = data.split(':');
@@ -124,7 +124,7 @@ export async function handlePhotoModerationCallback(query: any, banUser: (id: nu
   if (up.status !== 'deleted') await removeUpload(up);
   let result = T.deleted;
   if (action === 'ban') {
-    await banUser(up.telegramId);
+    await banUser(up.telegramId, 'Модерация фотографии');
     result = T.deletedBanned;
   } else {
     sendTelegramMessage(up.telegramId, T.ownerNotice, 'Открыть «ГУЛЯЙ!»', '?tab=profile');

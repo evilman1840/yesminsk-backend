@@ -13,7 +13,7 @@ export async function inspectMember(account: Types.ObjectId, request: Request) {
   const member = await User.findById(
     account,
     'telegramId firstName age ageConfirmed cityName bio goals isBanned createdAt hiddenByReports photosHidden'
-  ).lean();
+  ).select(request.action === 'member' ? '+banHistory' : '').lean();
   if (!member) return null;
   const since = (member as { createdAt?: Date }).createdAt;
   const target = {
@@ -37,6 +37,7 @@ export async function inspectMember(account: Types.ObjectId, request: Request) {
       portrait,
       count,
       banned: !!member.isBanned,
+      bans: (member.banHistory || []).slice().reverse().map(({ at, ban, reason, source }) => ({ at, ban, reason, source })),
       hidden: !!member.hiddenByReports,
       photosHidden: !!member.photosHidden
     };

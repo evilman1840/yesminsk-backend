@@ -148,6 +148,7 @@ export interface IUser extends Document {
   liveStatusReview?: LiveStatus & { id: string };
   availableUntil?: Date;  // «⚡ Есть время» — до этого времени
   isGuide: boolean;       // «🧭 Покажу город» — местный, готов показать город туристам
+  banHistory?: { at: Date; ban: boolean; reason: string; source: string }[];
   isBanned?: boolean;        // забанен модератором
   inviteThanksAtCount?: number; // Последний отмеченный рубеж приглашений
   invitedBy?: number;        // кто позвал в приложение
@@ -276,6 +277,16 @@ const UserSchema = new Schema<IUser>(
     },
     isGuide: { type: Boolean, default: false },
     isBanned: { type: Boolean, default: false },
+    banHistory: {
+      type: [new Schema({
+        at: { type: Date, required: true },
+        ban: { type: Boolean, required: true },
+        reason: { type: String, required: true, maxlength: 240 },
+        source: { type: String, required: true }
+      }, { _id: false })],
+      default: undefined,
+      select: false
+    },
     inviteThanksAtCount: { type: Number, select: false },
     invitedBy: { type: Number },
     savedPlaces: { type: [String], default: [] },
