@@ -411,11 +411,9 @@ export function setupDirectChatRoutes(app: Express) {
       const now = new Date();
 
       const stop = checkStopWords(text);
-      if (stop) {
+      if (stop?.level === 'ban') {
         void reportStopWords(stop, 'directChat', me.telegramId, [text]);
-        if (stop.level === 'ban') {
-          throw new DirectChatError(403, BANNED_ERROR);
-        }
+        throw new DirectChatError(403, BANNED_ERROR);
       }
 
       const [myReaction, peerReaction, existingBefore] = await Promise.all([
@@ -471,6 +469,9 @@ export function setupDirectChatRoutes(app: Express) {
 
       const insertedId = upsertRes?.upsertedId as Types.ObjectId | undefined;
       const inserted = Boolean(upsertRes?.upsertedCount && insertedId);
+      if (inserted && stop?.level === 'review') {
+        void reportStopWords(stop, 'directChat', me.telegramId, [text]);
+      }
 
       // Скользящий таймер 7 дней тишины: продлеваем срок хранения всех сообщений и записки Ани этой пары
       if (inserted) await Promise.all([

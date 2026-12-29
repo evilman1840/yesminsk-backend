@@ -13,6 +13,7 @@ test(
     const token = crypto.randomUUID();
     Object.assign(process.env, {
       TELEGRAM_BOT_TOKEN: token,
+      ADMIN_TELEGRAM_IDS: '555',
       NODE_ENV: 'test'
     });
     const { setupDirectChatRoutes } = require('../dist/directChat');
@@ -98,7 +99,7 @@ test(
     const outside = await cursor(103);
     const start = await cursor(102);
     const next = req(102, start);
-    const body = msg('first');
+    const body = msg('Выйдем на улицу после кино');
     const first = await post(101, 'chats/102/messages', body);
     const changed = await next;
     assert.notEqual(changed.direct, start.direct);
@@ -134,10 +135,10 @@ test(
     });
     const path = 'events/' + insertedId + '/chat';
     await get(103, path + '?kind=group', 403);
-    const group = msg('group', 'group');
+    const group = msg('Выходим на улицу Немига', 'group');
     const listener = req(102, await cursor(102));
     const saved = await post(101, path, group);
-    assert.equal(saved.message.text, 'group');
+    assert.equal(saved.message.text, group.text);
     assert.equal(saved.message.mine, true);
     await post(101, path, group, 204);
     const update = await listener;
@@ -161,6 +162,12 @@ test(
     await post(101, path, msg('After block', 'group'));
     await new Promise((resolve) => setTimeout(resolve, 150));
     assert.deepEqual(await cursor(102), muted);
-    assert.equal(notices.length, 0);
+    // Повторная доставка одного запроса не дублирует проверку и не ставит чат на паузу.
+    assert.equal(notices.length, 2);
+    for (const message of [body, group]) {
+      assert.equal(notices.filter(n => n.chat_id === 555 && n.text.includes(message.text)).length, 1);
+    }
+    assert.ok(!(await Event.findById(insertedId)).chatPaused);
+    assert.ok(!(await User.findOne({ telegramId: 101 })).isBanned);
   }
 );

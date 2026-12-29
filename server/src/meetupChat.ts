@@ -503,12 +503,9 @@ export function setupMeetupChatRoutes(app: Express) {
         }
       }
 
-      // Фильтр политических стоп-слов (тот же список, что при создании сходок):
-      // сообщение не публикуем, чат временно ставим на паузу и уведомляем администратора на проверку.
+      // Только явное нарушение ставит чат на паузу.
       const stop = checkStopWords(text);
-      if (stop?.level === 'review') {
-        void reportStopWords(stop, 'meetupChat', ctx.me.telegramId, [ctx.event.title, text]);
-      } else if (stop) {
+      if (stop?.level === 'ban') {
         await Event.updateOne({ _id: ctx.event._id }, { $set: { chatPaused: true, chatPausedAt: now } });
         void reportChatStopWords(stop, ctx.me.telegramId, ctx.event, kind, text);
         throw new ChatError(403, 'Сообщение не отправлено: чат временно отключён на проверку модератором.', { chatPaused: true });
@@ -559,6 +556,9 @@ export function setupMeetupChatRoutes(app: Express) {
       }
       // Reuse the canonical message without a second history request. Hide blocked quoted authors.
       if (!result?.upsertedCount) return res.sendStatus(204);
+      if (stop?.level === 'review') {
+        void reportStopWords(stop, 'meetupChat', ctx.me.telegramId, [ctx.event.title, text]);
+      }
       const hidden = new Set<number>();
       if (replyTo && kind === 'group' && replyTo.senderId !== ctx.me.telegramId) {
         const author = await User.findOne({ telegramId: replyTo.senderId }, userFields).lean();
