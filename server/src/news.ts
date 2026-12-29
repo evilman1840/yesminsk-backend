@@ -1,4 +1,7 @@
 import { Express, Request, Response } from 'express';
+import * as access from './adminAccess';
+import { canUseBelarusian } from './i18n/access';
+import { verifyTelegramWebAppData } from './middleware/telegramAuth';
 import { News, destinations } from './models/News';
 import { Tip } from './models/Tip';
 import { sendTelegramMessage } from './utils/telegramNotify';
@@ -19,23 +22,33 @@ import { sendTelegramPhoto } from './utils/telegramFile';
  * Любой человек может узнать свой ID командой /myid
  */
 
-export const adminIds = () =>
-  (process.env.ADMIN_TELEGRAM_IDS || '')
-    .split(',')
-    .map((s) => Number(s.trim()))
-    .filter(Boolean);
-
-export const isAdmin = (telegramId?: number) => Boolean(telegramId && adminIds().includes(telegramId));
+export const adminIds = access.adminIds;
+export const isAdmin = access.isAdmin;
 
 const ANNOUNCE_CMD = /^\/announce(?:@\w+)?(?:\s+|$)/i;
+// A standalone /be line separates the two editions of the same post.
+export function newsEditions(source: string, announcement = false) {
+  const [original, translation, ...extra] = source.split(/^[ \t]*\/be[ \t]*\r?$/mi);
+  const text = original.trim();
+  if (translation === undefined) return { text };
+  const lines = translation.trim().split(/\r?\n/);
+  const title = announcement ? lines.shift()?.trim() : undefined;
+  const summary = announcement ? lines.shift()?.trim() : undefined;
+  const body = lines.join('\n').trim();
+  if (!text || !body || body.length > 4000 || extra.length ||
+      (announcement && (!title || !summary || [...title].length > 46 || [...summary].length > 105))) return null;
+  return { text, be: { text: body, title, summary } };
+}
+
 export function parseAnnouncement(text: string, now = Date.now()) {
   const [header, title, summary, ...lines] = text.replace(ANNOUNCE_CMD, '').split(/\r?\n/).map(line => line.trim());
   const [target, length, extra] = header.split(/\s+/);
   const days = Number(length);
-  const body = lines.join('\n').trim();
+  const editions = newsEditions(lines.join('\n'), true);
+  const body = editions?.text;
   if (!destinations.some(t => t === target) || extra || !Number.isInteger(days) || days < 1 || days > 30 ||
     !title || [...title].length > 46 || !summary || [...summary].length > 105 || !body || body.length > 4000) return null;
-  return { text:body, announcement:{target, title, summary, until:new Date(now + days * 86400000)} };
+  return { ...editions, text:body, announcement:{target, title, summary, until:new Date(now + days * 86400000)} };
 }
 const NEWS_CMD = /^\/news(@\w+)?\s*/i;
 const TIP_CMD = /^\/tip(top)?(@\w+)?(\s+|$)/i; // /tiptop — первой карточкой
@@ -128,7 +141,12 @@ export async function handleNewsMessage(message: any): Promise<boolean> {
     return true;
   }
 
-  const body = text.replace(NEWS_CMD, '').trim();
+  const editions = newsEditions(text.replace(NEWS_CMD, ''));
+  if (!editions) {
+    await sendTelegramMessage(chatId, 'Укажи обе версии новости. Между ними добавь /be на отдельной строке.');
+    return true;
+  }
+  const body = editions.text;
   const photo = message.photo ? message.photo[message.photo.length - 1].file_id : null; // самое большое фото
   const hasCommand = NEWS_CMD.test(text);
 
@@ -136,7 +154,7 @@ export async function handleNewsMessage(message: any): Promise<boolean> {
   if (message.media_group_id) {
     const update: any = { $setOnInsert: { mediaGroupId: message.media_group_id } };
     if (photo) update.$push = { photos: photo };
-    if (hasCommand) update.$set = { text: body, isPublished: true };
+    if (hasCommand) update.$set = { ...editions, isPublished: true };
     await News.updateOne({ mediaGroupId: message.media_group_id }, update, { upsert: true });
     if (hasCommand) sendTelegramMessage(chatId, '✅ Опубликовано в «Новостях проекта».');
     return true;
@@ -147,20 +165,26 @@ export async function handleNewsMessage(message: any): Promise<boolean> {
     return true;
   }
 
-  await News.create({ text: body, photos: photo ? [photo] : [], isPublished: true });
+  await News.create({ ...editions, photos: photo ? [photo] : [], isPublished: true });
   sendTelegramMessage(chatId, '✅ Опубликовано в «Новостях проекта».');
   return true;
 }
 
 export function setupNewsRoutes(app: Express) {
   // Список новостей для приложения
-  app.get('/api/news', async (_req: Request, res: Response) => {
+  app.get('/api/news', async (req: Request, res: Response) => {
+    const token = process.env.TELEGRAM_BOT_TOKEN;
+    const init = req.get('x-telegram-init-data');
+    const viewer = init && token ? verifyTelegramWebAppData(init, token) : null;
+    const showSecondEdition = canUseBelarusian(viewer?.id);
+    res.set('Cache-Control', 'private, no-store');
     try {
       const items = await News.find({ isPublished: true }).sort({ createdAt: -1 }).limit(30).lean();
       res.json(
         items.map((n) => ({
           id: n._id.toString(),
           text: n.text,
+          be: showSecondEdition ? n.be : undefined,
           announcement: n.announcement,
           photos: n.photos.map((fileId) => `/api/news/photo/${encodeURIComponent(fileId)}?v=2`),
           createdAt: n.createdAt

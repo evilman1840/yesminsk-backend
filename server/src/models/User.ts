@@ -69,6 +69,7 @@ export interface IAnyaWeeklyPlan {
 }
 
 export interface IUser extends Document {
+  language?: 'ru' | 'be';
   telegramId: number;
   username?: string;
   firstName: string;
@@ -131,6 +132,7 @@ export interface IUser extends Document {
   };
   locationManual?: boolean; // метку на карте человек поставил сам
   cityId?: string;          // выбранный город или село Беларуси ('minsk', 'grodno', 'geo:53.6_23.8')
+  cityNameBe?: string;
   cityName?: string;        // название города или села ('Минск', 'Гродно', 'д. Коробчицы')
   cityCenter?: [number, number]; // [lng, lat] центра выбранного населённого пункта
   areaName?: string;
@@ -184,6 +186,7 @@ export interface IUser extends Document {
 
 const UserSchema = new Schema<IUser>(
   {
+    language: { type: String, enum: ['ru', 'be'], select: false },
     telegramId: { type: Number, required: true, unique: true, index: true },
     username: { type: String, trim: true },
     firstName: { type: String, required: true, trim: true },
@@ -256,6 +259,7 @@ const UserSchema = new Schema<IUser>(
     locationManual: { type: Boolean, default: false },
     cityId: { type: String, trim: true, index: { sparse: true } },
     cityName: { type: String, trim: true },
+    cityNameBe: { type: String, trim: true, maxlength: 60, select: false },
     cityCenter: { type: [Number], default: undefined },
     areaName: { type: String, default: 'Минск' },
     isTourist: { type: Boolean, default: false },

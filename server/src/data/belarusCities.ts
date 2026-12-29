@@ -1,3 +1,4 @@
+import { cities } from '../i18n/cities';
 /**
  * Справочник всех городов, райцентров и крупных посёлков/агрогородков Беларуси.
  * Для маленьких деревень, которых нет в быстром списке, работает живой добор по карте Беларуси (geo:<lat>_<lng>).
@@ -7,6 +8,7 @@ export type CityKind = 'capital' | 'regional' | 'town' | 'village';
 
 export interface BelarusSettlement {
   slug: string;
+  nameBe?: string;
   name: string;
   region: string;       // подпись области / района для поиска
   coords: [number, number]; // [lat, lng]
@@ -179,6 +181,11 @@ export const BELARUS_CITIES: BelarusSettlement[] = [
   { slug: 'khotimsk', name: 'Хотимск', region: 'Могилёвская обл.', coords: [53.4083, 32.5789], kind: 'village', aliases: ['хацімск'] },
   { slug: 'glusk', name: 'Глуск', region: 'Могилёвская обл.', coords: [52.8992, 28.6858], kind: 'village', aliases: ['глуск'] }
 ];
+
+for (const city of BELARUS_CITIES) {
+  city.nameBe = cities[city.name];
+  if (city.nameBe) city.aliases = [...(city.aliases || []), city.nameBe];
+}
 
 const BY_SLUG = new Map<string, BelarusSettlement>(BELARUS_CITIES.map((c) => [c.slug, c]));
 

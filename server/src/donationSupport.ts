@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import { Express, Response } from 'express';
 import { User } from './models/User';
 import { Reaction } from './models/Reaction';
@@ -29,7 +30,7 @@ async function telegram(method: string, body: object): Promise<boolean> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) return false;
   try {
-    const result = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    const result = await telegramFetch(`https://api.telegram.org/bot${token}/${method}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body), signal: AbortSignal.timeout(10000)
     });

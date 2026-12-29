@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import { Express, Request, Response } from 'express';
 import { Schema, model } from 'mongoose';
 import sharp from 'sharp';
@@ -529,7 +530,7 @@ export function setupDrawRoutes(app: Express) {
       form.append('parse_mode', 'HTML');
       form.append('photo', new Blob([new Uint8Array(png)], { type: 'image/png' }), `gulyai-comic-${String(chain._id).slice(-5)}.png`);
 
-      const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+      const tgRes = await telegramFetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
         method: 'POST',
         body: form
       });

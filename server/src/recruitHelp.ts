@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import mongoose, { Schema, model, Types } from 'mongoose';
 import { Event, IEvent, participantPending } from './models/Event';
 import { User } from './models/User';
@@ -77,7 +78,7 @@ export const RecruitPing = model<IRecruitPing>('RecruitPing', RecruitPingSchema)
 /* ---------- Отправка ---------- */
 
 const tg = async (method: string, body: any): Promise<any> => {
-  const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
+  const res = await telegramFetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)

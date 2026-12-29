@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import { Express, Response } from 'express';
 import mongoose, { Schema, model, Types } from 'mongoose';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
@@ -65,7 +66,7 @@ export const HostFollowPing: mongoose.Model<IHostFollowPing> =
 
 const tgCall = async (method: string, body: any): Promise<any> => {
   if (!process.env.TELEGRAM_BOT_TOKEN) return null;
-  const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
+  const res = await telegramFetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)

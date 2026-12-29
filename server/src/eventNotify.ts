@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import { Event, IEvent, participantPending } from './models/Event';
 import { priceLabel, BUDDY_TEXTS } from './texts';
 import { sendTelegramMessage, escapeHtml, markCannotMessage } from './utils/telegramNotify';
@@ -78,7 +79,7 @@ export async function sendEventButtons(chatId: number, html: string, rows: Event
   const keyboard = rows
     .map((row) => row.filter((b) => b.url || appUrl).map((b) => (b.url ? { text: b.text, url: b.url } : { text: b.text, web_app: { url: `${appUrl}/${b.path || ''}` } })))
     .filter((row) => row.length);
-  const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+  const res = await telegramFetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ chat_id: chatId, text: html, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: { inline_keyboard: keyboard } })

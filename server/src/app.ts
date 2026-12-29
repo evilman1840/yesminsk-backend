@@ -49,6 +49,7 @@ import { waveQuota, WaveLimitError, rememberWaveLimitLaunch } from './waveLimit'
 import { sendTelegramMessage, userMentionHtml, escapeHtml } from './utils/telegramNotify';
 import { setupTelegramBot, registerTelegramWebhook } from './bot';
 import { publishChatLaunch, setupAnnouncements } from './announcements';
+import { canUseBelarusian, languageSettings } from './i18n/access';
 import { setupNewsRoutes, isAdmin, adminIds } from './news';
 import { setupFundRoutes } from './fund';
 import { setupHostRoutes, ensureHostStats, hostInfo, attendedCount } from './hostStats';
@@ -393,7 +394,7 @@ app.get('/api/cities/ranking', rateLimit({ name: 'рейтинг мест', wind
 app.get('/api/users/me', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const tgUser = req.telegramUser!;
-    let user = await User.findOne({ telegramId: tgUser.id });
+    let user = await User.findOne({ telegramId: tgUser.id }).select('+language +cityNameBe');
     if (user?.isBanned) return res.json({ telegramId: tgUser.id, isBanned: true, contactEnabled: contactEnabled() });
     if (!user && await DeletedAccountBan.exists({ _id: tgUser.id })) {
       return res.json({ telegramId: tgUser.id, isBanned: true, accountDeleted: true });
@@ -458,6 +459,7 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
       delete userObj.plasterWelcomeSeenAt;
       delete userObj.boundariesAckAt;
     }
+    Object.assign(userObj, languageSettings(tgUser.id, user.language));
     if (!isDraft) userObj.waves = await waveQuota(user).catch(() => undefined); // дневной лимит 👋: сколько осталось
     userObj.liveStatus = activeLiveStatus(user);
     userObj.nearby = nearbySettingsOf(user); // блок «Сходки рядом» в анкете
@@ -496,7 +498,21 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
   }
 });
 
-// Remember the invitation on the account, not only on this device. Does not alter questionnaire completion.
+app.put('/api/users/language', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
+  if (!canUseBelarusian(req.telegramUser?.id)) return res.sendStatus(403);
+  const language = req.body?.language;
+  if (language !== 'be' && language !== 'ru') return res.sendStatus(400);
+  try {
+    const result = await User.updateOne(
+      { telegramId: req.telegramUser!.id, isBanned: { $ne: true } }, { $set: { language } }
+    );
+    if (!result.matchedCount) return res.sendStatus(404);
+    res.json({ language });
+  } catch {
+    res.sendStatus(503);
+  }
+});
+
 app.post('/api/users/profile-invite-seen', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const user = await User.findOneAndUpdate({ telegramId: req.telegramUser!.id }, { $set: { profileInviteSeenVersion: QUESTIONNAIRE_VERSION } });
@@ -567,9 +583,11 @@ app.post('/api/users/agree-rules', telegramAuthMiddleware as any, async (req: Au
     // Запись создаём только сейчас, после согласия
     if (!(await User.exists({ telegramId: tgUser.id }))) {
       const base = newUserFields(tgUser) as any;
+      if (canUseBelarusian(tgUser.id) && req.body?.language === 'be') base.language = 'be';
       if (chosenCity) {
         base.cityId = chosenCity.cityId;
         base.cityName = chosenCity.cityName;
+        base.cityNameBe = chosenCity.cityNameBe || null;
         base.cityCenter = chosenCity.cityCenter;
         const [cLng, cLat] = customCoords && inBelarusBounds(customCoords[0], customCoords[1])
           ? [customCoords[1], customCoords[0]]
@@ -593,6 +611,7 @@ app.post('/api/users/agree-rules', telegramAuthMiddleware as any, async (req: Au
     if (chosenCity) {
       cityPatch.cityId = chosenCity.cityId;
       cityPatch.cityName = chosenCity.cityName;
+      cityPatch.cityNameBe = chosenCity.cityNameBe || null;
       cityPatch.cityCenter = chosenCity.cityCenter;
       if (chosenCity.cityId !== 'minsk') {
         const [cLng, cLat] = customCoords && inBelarusBounds(customCoords[0], customCoords[1])
@@ -740,6 +759,12 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
     if (chosenCity) {
       updateData.cityId = chosenCity.cityId;
       updateData.cityName = chosenCity.cityName;
+      if (chosenCity.cityNameBe || !chosenCity.cityId.startsWith('geo:')) {
+        updateData.cityNameBe = chosenCity.cityNameBe || null;
+      } else {
+        const sameCity = await User.exists({ telegramId: tgUser.id, cityId: chosenCity.cityId, cityName: chosenCity.cityName });
+        if (!sameCity) updateData.cityNameBe = null;
+      }
       updateData.cityCenter = chosenCity.cityCenter;
       if (chosenCity.cityId !== 'minsk' && (!cleanArea || cleanArea === 'Немига / Центр' || cleanArea === 'Минск')) {
         updateData.areaName = chosenCity.cityName;

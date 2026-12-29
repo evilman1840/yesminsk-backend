@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import type { Express, Response } from 'express';
 import mongoose, { Schema, model, type Types } from 'mongoose';
 import { z } from 'zod';
@@ -809,7 +810,7 @@ function isMinskBotWindow(now = new Date()): boolean {
 
 function answerTgCallback(callbackQueryId: string, text = '') {
   if (!process.env.TELEGRAM_BOT_TOKEN) return Promise.resolve();
-  return fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+  return telegramFetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ callback_query_id: callbackQueryId, ...(text ? { text } : {}) })

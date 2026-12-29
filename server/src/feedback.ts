@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import { reserveSupportPrompt, supportUrl } from './donationSupport';
 import mongoose from 'mongoose';
 import { Event, FeedbackOutcome, IEvent, IEventFeedbackEntry, participantPending } from './models/Event';
@@ -98,7 +99,7 @@ const pendingInputs = new Map<number, { eventId: string; mode: PendingMode; unti
 
 async function callBot(method: string, body: any) {
   try {
-    const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
+    const res = await telegramFetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)

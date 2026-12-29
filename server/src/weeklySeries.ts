@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import mongoose from 'mongoose';
 import { Event, IEvent } from './models/Event';
 import { User } from './models/User';
@@ -72,7 +73,7 @@ const isDaytimeMinsk = (now = Date.now()) => {
 
 const tgCall = async (method: string, body: any): Promise<any> => {
   if (!process.env.TELEGRAM_BOT_TOKEN) return null;
-  const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
+  const res = await telegramFetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)

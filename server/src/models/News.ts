@@ -3,6 +3,7 @@ import { Schema, model, Document } from 'mongoose';
 // Пост в «Новостях проекта». Автор пишет его боту командой /news (можно с фото или альбомом)
 export const destinations = ['contact', 'feed', 'events', 'places', 'news'] as const;
 export interface INews extends Document {
+  be?: { text: string; title?: string; summary?: string };
   text: string;
   photos: string[];       // file_id фотографий в Telegram
   mediaGroupId?: string;  // альбом: несколько фото приходят отдельными сообщениями
@@ -14,6 +15,11 @@ export interface INews extends Document {
 
 const NewsSchema = new Schema<INews>(
   {
+    be: { type: new Schema({
+      text: { type: String, required: true, maxlength: 4000 },
+      title: { type: String, maxlength: 90 },
+      summary: { type: String, maxlength: 220 }
+    }, { _id: false }), default: undefined },
     text: { type: String, default: '', maxlength: 4000 },
     photos: { type: [String], default: [] },
     mediaGroupId: { type: String, index: true },

@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import { Express, Response } from 'express';
 import mongoose, { Schema, model } from 'mongoose';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
@@ -418,7 +419,7 @@ export async function handleSuggestionCallback(query: any): Promise<boolean> {
   const data: string = query.data || '';
   if (!/^(sgp|ed|edc|edm|edp):/.test(data)) return false;
   const call = (method: string, body: any) =>
-    fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});
+    telegramFetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});
   call('answerCallbackQuery', { callback_query_id: query.id });
   if (!isAdmin(query.from?.id)) return true;
   const chatId = query.message?.chat?.id;

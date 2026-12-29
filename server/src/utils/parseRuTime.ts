@@ -18,10 +18,20 @@ const WEEKDAYS: [RegExp, number][] = [
 ];
 const MONTHS = ['январ', 'феврал', 'март', 'апрел', 'ма[йя]', 'июн', 'июл', 'август', 'сентябр', 'октябр', 'ноябр', 'декабр'];
 
+// Normalize calendar words only, then use the same Minsk date arithmetic for both languages.
+const calendarWords: Record<string, string> = {
+  сёння: 'сегодня', заўтра: 'завтра', паслязаўтра: 'послезавтра', увечары: 'вечера', вечара: 'вечера',
+  панядзелак: 'понедельник', аўторак: 'вторник', серада: 'среда', сераду: 'среду', чацвер: 'четверг',
+  пятніца: 'пятница', пятніцу: 'пятницу', субота: 'суббота', суботу: 'субботу', нядзеля: 'воскресенье', нядзелю: 'воскресенье',
+  студзеня: 'января', лютага: 'февраля', сакавіка: 'марта', красавіка: 'апреля', чэрвеня: 'июня',
+  ліпеня: 'июля', жніўня: 'августа', верасня: 'сентября', кастрычніка: 'октября', лістапада: 'ноября', снежня: 'декабря',
+  у: 'в', ў: 'в', а: 'в', гадзін: 'часов'
+};
+
 export type ParsedTime = { at: Date } | { error: 'noTime' | 'bad' };
 
 export function parseRuTime(input: string, now = new Date()): ParsedTime {
-  let s = ` ${input.toLowerCase().replace(/ё/g, 'е')} `;
+  let s = ` ${input.toLowerCase().replace(/[а-яёіў]+/g, word => calendarWords[word] ?? word).replace(/ё/g, 'е')} `;
   const local = new Date(now.getTime() + MINSK); // «сейчас» по Минску в UTC-полях
   let hour: number | null = null;
   let minute = 0;

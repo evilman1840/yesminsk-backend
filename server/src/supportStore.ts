@@ -1,17 +1,13 @@
 import { Schema, model, Types } from 'mongoose';
 import { EventEmitter } from 'node:events';
-import { adminIds } from './news';
+import { owner } from './adminAccess';
+export { owner };
 import { sendTelegramMessage } from './utils/telegramNotify';
 import { User } from './models/User';
 
 export const topics = ['question', 'idea', 'bug', 'complaint', 'appeal', 'news'] as const;
 export type Topic = (typeof topics)[number];
 export const DAY = 86400000;
-export function owner() {
-  const ids = adminIds();
-  const id = Number(process.env.SUPPORT_OWNER_ID || (ids.length === 1 ? ids[0] : 0));
-  return Number.isSafeInteger(id) && id > 0 && ids.includes(id) ? id : 0;
-}
 // Fail closed if there is no unique, authorized owner. SUPPORT_CHAT=0 disables both entry and API.
 export const enabled = () => process.env.SUPPORT_CHAT !== '0' && !!owner();
 export const canPreview = (id: number) => Number.isSafeInteger(id) && id > 0 && id === owner();

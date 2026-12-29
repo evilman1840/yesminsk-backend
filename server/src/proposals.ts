@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import { calculateDistanceMeters } from './utils/geoUtils';
 import { Express, Response } from 'express';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
@@ -408,7 +409,7 @@ export async function handleProposalCallback(query: any): Promise<boolean> {
   if (!data.startsWith('prp:') && !data.startsWith('prpa:')) return false;
   const fromId: number = query.from?.id;
   const answer = (text = '') =>
-    fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+    telegramFetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ callback_query_id: query.id, text })
@@ -520,7 +521,7 @@ export async function handleOwnTimeReply(message: any): Promise<boolean> {
   if (!g?.proposal) return false;
   const reply = (html: string) => sendWithButtons(message.chat.id, html, []);
 
-  if (/^(отмена|отменить|не надо|передумал)/i.test(text)) {
+  if (/^(адмена|адмяніць|не трэба|перадумаў|перадумала|отмена|отменить|не надо|передумал)/i.test(text)) {
     await WishGroup.updateOne({ _id: g._id }, { $unset: { [askKey]: 1 } });
     await reply(T.ownCancelled);
     return true;

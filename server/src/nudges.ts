@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import { Schema, model } from 'mongoose';
 import { User, IUser } from './models/User';
 import { Event } from './models/Event';
@@ -229,7 +230,7 @@ export async function handleNudgeCallback(query: any): Promise<boolean> {
   await User.updateOne({ telegramId: query.from?.id }, { $set: { nudgeOptedOut: true } });
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const call = (method: string, body: any) =>
-    fetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});
+    telegramFetch(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});
   call('answerCallbackQuery', { callback_query_id: query.id, text: T.offOk });
   call('editMessageReplyMarkup', { chat_id: query.message?.chat?.id, message_id: query.message?.message_id, reply_markup: { inline_keyboard: [] } });
   return true;

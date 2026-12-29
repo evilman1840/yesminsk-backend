@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import { hasVisiblePhoto } from './preferences';
 import { Express, Request, Response } from 'express';
 import { Schema, model, Types } from 'mongoose';
@@ -746,7 +747,7 @@ export function callForSeeker(seeker: any, game: CallGame = 'five') {
 export async function handleGameCallback(q: any): Promise<boolean> {
   if (q?.data !== 'games:off') return false;
   await User.updateOne({ telegramId: q.from?.id }, { $set: { gameNotify: false } });
-  await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+  await telegramFetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ callback_query_id: q.id, text: 'Больше не позову. Включить снова можно в «Играх»' })

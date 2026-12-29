@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import { wishWindowCounts } from './wishCounts';
 import { Express, Response } from 'express';
 import mongoose from 'mongoose';
@@ -410,7 +411,7 @@ export async function sendWithButtons(chatId: number, html: string, rows: Btn[][
         .map((b) => (b.data ? { text: b.text, callback_data: b.data } : b.url ? { text: b.text, url: b.url } : { text: b.text, web_app: { url: `${appUrl}/${b.path || ''}` } }))
     )
     .filter((row) => row.length);
-  const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+  const res = await telegramFetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ chat_id: chatId, text: html, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: { inline_keyboard: keyboard } })
@@ -426,7 +427,7 @@ export const buildPath = (g: IWishGroup) => {
 };
 
 const callAnswer = (id: string, text = '') =>
-  fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+  telegramFetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ callback_query_id: id, text })

@@ -1,3 +1,4 @@
+import { sender } from './i18n/telegram';
 import { captureAnalytics } from './analytics';
 import { handleSupportCallback, handleSupportMessage } from './donationSupport';
 import crypto from 'crypto';
@@ -77,7 +78,7 @@ export function setupTelegramBot(app: Express) {
     if (req.body?.callback_query) {
       const q = req.body.callback_query;
       if (q.from?.is_bot === true) return;
-      (async () => (await handleSupportCallback(q)) || (await handleAnyaPlanCallback(q)) || (await handleBuddyCallback(q)) || (await handleRecruitCallback(q)) || (await handleHostFollowCallback(q)) || (await handleSmartGatherCallback(q)) || (await handleWeeklySeriesCallback(q)) || (await handleFeedbackCallback(q)) || (await handleCsvCallback(q)) || (await handleTemplatesCallback(q)) || (await handleWishCallback(q)) || (await handleNudgeCallback(q)) || (await handleProposalCallback(q)) || (await handleSuggestionCallback(q)) || (await handleThreadsCallback(q)) || (await handleAfishaCallback(q)) || (await handlePhotoModerationCallback(q, banUser)) || (await handlePlaceCallback(q)) || (await handleHiddenCallback(q)) || (await handleModerationCallback(q)) || (await handleGameCallback(q)))().catch((err) =>
+      sender.run(q.from, async () => (await handleSupportCallback(q)) || (await handleAnyaPlanCallback(q)) || (await handleBuddyCallback(q)) || (await handleRecruitCallback(q)) || (await handleHostFollowCallback(q)) || (await handleSmartGatherCallback(q)) || (await handleWeeklySeriesCallback(q)) || (await handleFeedbackCallback(q)) || (await handleCsvCallback(q)) || (await handleTemplatesCallback(q)) || (await handleWishCallback(q)) || (await handleNudgeCallback(q)) || (await handleProposalCallback(q)) || (await handleSuggestionCallback(q)) || (await handleThreadsCallback(q)) || (await handleAfishaCallback(q)) || (await handlePhotoModerationCallback(q, banUser)) || (await handlePlaceCallback(q)) || (await handleHiddenCallback(q)) || (await handleModerationCallback(q)) || (await handleGameCallback(q))).catch((err) =>
         console.warn('⚠️ Ошибка обработки кнопки:', err?.message || err)
       );
       return;
@@ -102,7 +103,7 @@ export function setupTelegramBot(app: Express) {
     // Отвечаем только в личной переписке с ботом
     if (!chatId || message.chat.type !== 'private' || message.from?.is_bot === true) return;
 
-    handleMessage(message, chatId).catch((err) => console.warn('⚠️ Ошибка обработки сообщения боту:', err?.message || err));
+    sender.run(message.from, () => handleMessage(message, chatId)).catch((err) => console.warn('⚠️ Ошибка обработки сообщения боту:', err?.message || err));
   });
 }
 

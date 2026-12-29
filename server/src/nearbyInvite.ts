@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import { Express, Response } from 'express';
 import { Schema, model, Types } from 'mongoose';
 import { telegramAuthMiddleware, AuthenticatedRequest } from './middleware/telegramAuth';
@@ -113,7 +114,7 @@ export const NearbyPing = model<INearbyPing>('NearbyPing', NearbyPingSchema);
 /* ---------- Отправка ---------- */
 
 const tg = async (method: string, body: any): Promise<any> => {
-  const res = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
+  const res = await telegramFetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)

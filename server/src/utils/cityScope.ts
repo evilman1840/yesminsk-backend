@@ -1,3 +1,4 @@
+import { telegramFetch } from '../i18n/telegram';
 import { Schema, model } from 'mongoose';
 import { User } from '../models/User';
 import { calculateDistanceMeters } from './geoUtils';
@@ -338,7 +339,7 @@ export async function maybeCelebrateCityIgnition(status: CityStatus, adminIds: n
   ];
 
   for (const r of residents.slice(0, 50)) {
-    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    await telegramFetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -444,6 +445,7 @@ export async function greetExistingCityPioneers(): Promise<number> {
 export function resolveCitySelection(input: { cityId?: unknown; cityName?: unknown; cityCoords?: unknown }): {
   cityId: string;
   cityName: string;
+  cityNameBe?: string;
   cityCenter: [number, number]; // [lng, lat]
   kind: BelarusSettlement['kind'];
 } | null {
@@ -476,6 +478,7 @@ export function resolveCitySelection(input: { cityId?: unknown; cityName?: unkno
     return {
       cityId: slug,
       cityName: rawName,
+      cityNameBe: villageNames.get(slug)?.get(rawName),
       cityCenter: [Number(lng.toFixed(5)), Number(lat.toFixed(5))],
       kind: 'village'
     };
@@ -484,6 +487,8 @@ export function resolveCitySelection(input: { cityId?: unknown; cityName?: unkno
 }
 
 // Кэш геопоиска мелких деревень Беларуси (OpenStreetMap Nominatim)
+// Reuse the map result rather than accepting an arbitrary second name from a client.
+const villageNames = new Map<string, Map<string, string>>();
 const osmVillageCache = new Map<string, { at: number; items: BelarusSettlement[] }>();
 const ALLOWED_OSM_PLACES = new Set(['city', 'town', 'village', 'hamlet', 'suburb', 'settlement', 'isolated_dwelling', 'administrative']);
 
@@ -499,7 +504,7 @@ export async function searchBelarusSettlementsWithVillages(query: string, limit 
     remote = cached.items;
   } else {
     try {
-      const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=by&limit=10&q=${encodeURIComponent(q)}`;
+      const url = `https://nominatim.openstreetmap.org/search?format=json&namedetails=1&addressdetails=1&countrycodes=by&limit=10&q=${encodeURIComponent(q)}`;
       const res = await fetch(url, {
         signal: AbortSignal.timeout(3500),
         headers: { 'User-Agent': 'YesMinskApp/1.0 (https://yesminsk.com)', 'Accept-Language': 'ru' }
@@ -528,7 +533,14 @@ export async function searchBelarusSettlementsWithVillages(query: string, limit 
           const name = `${prefix}${rawTitle}`.slice(0, 60);
           const slug = `geo:${lat.toFixed(3)}_${lng.toFixed(3)}`;
           if (!remote.some((r) => r.slug === slug)) {
-            remote.push({ slug, name, region: district, coords: [Number(lat.toFixed(5)), Number(lng.toFixed(5))], kind: 'village' });
+            const be = item.namedetails?.['name:be'];
+            const nameBe = typeof be === 'string' && be.trim() ? (prefix + be.trim()).slice(0, 60) : undefined;
+            if (nameBe) {
+              if (!villageNames.has(slug)) villageNames.set(slug, new Map());
+              villageNames.get(slug)!.set(name, nameBe);
+              if (villageNames.size > 2000) villageNames.delete(villageNames.keys().next().value!);
+            }
+            remote.push({ slug, name, nameBe, region: district, coords: [Number(lat.toFixed(5)), Number(lng.toFixed(5))], kind: 'village' });
           }
         }
         osmVillageCache.set(key, { at: Date.now(), items: remote });

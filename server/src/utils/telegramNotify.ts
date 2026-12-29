@@ -1,3 +1,4 @@
+import { telegramFetch } from '../i18n/telegram';
 import { User } from '../models/User';
 /**
  * Отправка уведомлений пользователям через Telegram-бота.
@@ -54,7 +55,7 @@ export async function sendTelegramMessage(
   }
 
   try {
-    const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+    const res = await telegramFetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)

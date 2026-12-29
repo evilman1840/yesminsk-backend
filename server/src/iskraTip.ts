@@ -1,3 +1,4 @@
+import { telegramFetch } from './i18n/telegram';
 import { recordTip, tipTrigger, type StaleReason, type TipMetric } from './tipStats';
 import { tipRequest, publicInterests } from './anyaPrivacy';
 import { hasVisiblePhoto } from './preferences';
@@ -1357,7 +1358,7 @@ export function registerIskraRoutes(
       form.append('parse_mode', 'HTML');
       form.append('photo', new Blob([new Uint8Array(buf)], { type: `image/${ext}` }), `gulyai-postcard.${ext === 'jpeg' ? 'jpg' : ext}`);
 
-      const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+      const tgRes = await telegramFetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
         method: 'POST',
         body: form
       });
