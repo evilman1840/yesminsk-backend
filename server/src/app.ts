@@ -49,7 +49,7 @@ import { waveQuota, WaveLimitError, rememberWaveLimitLaunch } from './waveLimit'
 import { sendTelegramMessage, userMentionHtml, escapeHtml } from './utils/telegramNotify';
 import { setupTelegramBot, registerTelegramWebhook } from './bot';
 import { publishChatLaunch, setupAnnouncements } from './announcements';
-import { canUseBelarusian, languageSettings } from './i18n/access';
+import { canUseBelarusian, languageSettings, refreshLanguagePreview } from './i18n/access';
 import { setupNewsRoutes, isAdmin, adminIds } from './news';
 import { setupFundRoutes } from './fund';
 import { setupHostRoutes, ensureHostStats, hostInfo, attendedCount } from './hostStats';
@@ -172,8 +172,11 @@ const connectDb = (attempt = 1): Promise<void> =>
 mongoose.connection.on('disconnected', () => console.warn('⚠️ MongoDB отключилась, переподключаемся'));
 mongoose.connection.on('reconnected', () => console.log('✅ MongoDB снова на связи'));
 connectDb()
-  .then(() => {
+  .then(async () => {
     console.log('✅ MongoDB успешно подключена');
+    const loadPreview = () => refreshLanguagePreview(mongoose.connection.db!);
+    await loadPreview();
+    setInterval(loadPreview, 60_000).unref();
     void publishChatLaunch().catch(() => console.warn('Не удалось опубликовать новость о чате'));
     removeTestProfiles();
     runPlaceImports();

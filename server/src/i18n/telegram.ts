@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { User } from '../models/User';
 import { cities, inBelarusian } from './cities';
 import { translate } from './translate';
-import { canUseBelarusian } from './access';
+import { canUseBelarusian, languageSettings } from './access';
 
 // Callback answers have no chat_id. Keep the sender scoped to this webhook only.
 export const sender = new AsyncLocalStorage<{ id: number; language_code?: string }>();
@@ -10,7 +10,7 @@ export const sender = new AsyncLocalStorage<{ id: number; language_code?: string
 export async function prefersBelarusian(id: number) {
   if (!canUseBelarusian(id)) return false;
   const account = await User.findOne({ telegramId: id }).select('_id language').lean();
-  return account?.language === 'be';
+  return !!account && languageSettings(id, account.language).language === 'be';
 }
 
 const months = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];

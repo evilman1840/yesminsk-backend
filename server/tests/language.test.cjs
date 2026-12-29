@@ -110,3 +110,43 @@ test('quoted duel titles are translated in real invitation templates',()=>{
   assert.match(telegramText(DUEL_TEXTS.invite('Ян','«Морской бой»')), /«Марскі бой»/);
   assert.match(telegramText(DUEL_TEXTS.invite('Ян','«Крестики-Нолики»')), /«Крыжыкі-Нулікі»/);
 });
+
+test('one language reviewer has no admin or support privileges and may switch back to Russian',async t=>{
+  const {refreshLanguagePreview,languageSettings,canUseBelarusian}=require('../dist/i18n/access');
+  const {owner,isAdmin}=require('../dist/adminAccess');
+  const {canPreview}=require('../dist/supportStore');
+  const {prefersBelarusian}=require('../dist/i18n/telegram');
+  admins(t,'1,2','1');
+  let slot={telegramId:42};
+  const db={collection:name=>{
+    assert.equal(name,'belarusian_preview');
+    return {findOne:async filter=>{assert.deepEqual(filter,{_id:'reviewer'});return slot},updateOne:async()=>({})};
+  }};
+  t.after(async()=>{slot=null;await refreshLanguagePreview(db)});
+  await refreshLanguagePreview(db);
+  assert.equal(owner(),1);
+  assert.equal(isAdmin(42),false);
+  assert.equal(canPreview(42),false);
+  assert.equal(canPreview(1),true);
+  assert.deepEqual([1,2,3,42,43].map(canUseBelarusian),[true,false,false,true,false]);
+  assert.deepEqual(languageSettings(42),{languageAvailable:true,language:'be'});
+  assert.equal(languageSettings(1).language,'ru');
+  const account={};
+  t.mock.method(User,'findOne',({telegramId})=>({select:()=>({lean:async()=>telegramId===42?account:null})}));
+  for(const lang of [undefined,'ru','be','ru']){
+    account.language=lang;
+    await refreshLanguagePreview(db);
+    assert.equal(languageSettings(42,lang).language,lang??'be');
+    assert.equal(await prefersBelarusian(42),lang!=='ru');
+    assert.equal(await prefersBelarusian(43),false);
+  }
+  for(const telegramId of [2,'42',0,-1,1.5,undefined]){
+    slot={telegramId};
+    await refreshLanguagePreview(db);
+    assert.equal(canUseBelarusian(42),false);
+    assert.equal(canUseBelarusian(2),false);
+  }
+  assert.equal(telegramText('Показать на карте'),'Паказаць на мапе');
+  assert.equal(telegramText('Открыть карту'),'Адкрыць мапу');
+  assert.equal(catalog['онлайн на карту'],'анлайн на карту');
+});
