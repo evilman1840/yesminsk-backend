@@ -227,7 +227,7 @@ test(
       createdAt: new Date(),
       expiresAt: new Date(Date.now() + 60000)
     });
-    const signal = { messageId: String(selected._id), reason: 'rude' };
+    const signal = { messageId: String(selected._id), reason: 'rude', comment: 'Комментарий к сообщению' };
     await req(102, signal, 404, 'chats/103/report');
     const chatReport = await req(104, signal, 200, 'chats/103/report');
     const context = await req(101, { action: 'context', id: chatReport.caseId });
@@ -235,10 +235,12 @@ test(
       context.lines.map((l) => l.text),
       ['Selected']
     );
+    assert.equal(context.comment, signal.comment);
     const history = { action: 'reports', id: separate.id };
     const reports = await req(101, history);
     assert.equal((await req(101, { ...member, id: separate.id })).count, 2);
     assert.deepEqual(reports.items.map(r => r.authorId), [104, 102]);
+    assert.equal(reports.items[0].comment, signal.comment);
     assert.equal(reports.items[1].comment, 'private body');
     assert.equal((await req(101, { ...history, id: first.caseId })).items.length, 0);
     assert.equal((await req(101, { ...history, before: reports.items[0].id })).items.length, 1);

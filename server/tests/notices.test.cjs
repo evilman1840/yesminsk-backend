@@ -20,22 +20,30 @@ test('accepts only fixed notice categories; strips texts, IDs and arbitrary attr
 test('clients cannot forge successful signup events',()=>{
  assert.throws(()=>cleanClientBatch([{...e,event:'gulyai_meetup_signup_saved'}],100000));
 });
-test('notice origin is recorded only after a new successful signup, not errors or repeat joins',async()=>{
+test('notice origin is recorded only after a new successful signup, not errors or repeat joins',async t=>{
  const analytics=require(join(out,'analytics/index.js'));
- const telegram=require(join(out,'utils/telegramNotify.js'));
- const saved=[], originalCapture=analytics.captureAnalytics, originalSend=telegram.sendTelegramMessage;
- analytics.captureAnalytics=(...args)=>saved.push(args);telegram.sendTelegramMessage=async()=>true;
+ const {User}=require(join(out,'models/User.js'));
+ const {Event}=require(join(out,'models/Event.js'));
  const {joinEvent}=require(join(out,'eventJoin.js'));
- let writes=0;
- const ev={_id:'000000000000000000000001',creator:{telegramId:999},participants:[],title:'Walk',category:'walk',dateTime:new Date(),locationName:'Park',save:async()=>{writes++}};
- try {
-   const tg={id:101,first_name:'A'};
-   const opts={guests:0,withKids:false,analyticsEntryPoint:'bottom_notice'};
-   const result=await joinEvent(ev,null,tg,opts);
-   assert.equal(result.ok,true);assert.equal(writes,1);
-   assert.equal(saved[0][1],'gulyai_meetup_signup_saved');assert.deepEqual(saved[0][2],{entry_point:'bottom_notice'});
-   await joinEvent(ev,null,tg,opts);assert.equal(saved.length,2);
-   const full={...ev,maxParticipants:1,participants:[{telegramId:999}],save:async()=>{throw Error('should not save')}};
-   const fail=await joinEvent(full,null,{id:102},opts);assert.equal(fail.ok,false);assert.equal(saved.length,2);
- } finally {analytics.captureAnalytics=originalCapture;telegram.sendTelegramMessage=originalSend;}
+ const saved=[];
+ t.mock.method(analytics,'captureAnalytics',(...args)=>saved.push(args));
+ t.mock.method(globalThis,'fetch',async()=>({ok:true}));
+ t.mock.method(User,'exists',async()=>null);
+ t.mock.method(User,'updateOne',async()=>({matchedCount:1}));
+ t.mock.method(Event,'countDocuments',()=>({limit:async()=>0}));
+ const ev=new Event({creator:{telegramId:999},participants:[],title:'Walk',category:'walk',dateTime:new Date(),locationName:'Park',maxParticipants:1});
+ const save=t.mock.method(ev,'save',async()=>ev);
+ const tg={id:101,first_name:'A'};
+ const account={telegramId:101,hasAgreedToRules:true};
+ const opts={guests:0,withKids:false,analyticsEntryPoint:'bottom_notice'};
+ assert.deepEqual(await joinEvent(ev,account,tg,opts),{ok:true,changed:true});
+ assert.equal(saved[0][1],'gulyai_meetup_signup_saved');
+ assert.deepEqual(saved[0][2],{entry_point:'bottom_notice'});
+ assert.equal(saved.length,2);
+ assert.deepEqual(await joinEvent(ev,account,tg,opts),{ok:true,changed:false});
+ const fail=await joinEvent(ev,{...account,telegramId:102},{id:102},opts);
+ assert.equal(fail.status,400);
+ assert.match(fail.error,/Все места заняты/);
+ assert.equal(save.mock.callCount(),1);
+ assert.equal(saved.length,2);
 });

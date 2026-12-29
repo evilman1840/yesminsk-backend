@@ -39,7 +39,7 @@ function mockAccount(t) {
 }
 test('only explicit opt-in, a full meetup for queue, and a real heart for reminders',async t=>{
   let route;
-  setupMeetupHelp({get(){},post:(path,...handlers)=>{route=handlers.at(-1)}});
+  setupMeetupHelp({get(){},post:(path,...handlers)=>{if(path==="/api/events/:id/interest") route=handlers.at(-1)}});
   const ev=makeEvent();ev.dateTime=new Date(Date.now()+43*h);
   const blocked=mockAccount(t);
   t.mock.method(Event,'findOne',async()=>ev);
