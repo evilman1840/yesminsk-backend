@@ -1,3 +1,4 @@
+import { maskReviewContexts } from './safeContexts';
 import { catalog } from './i18n/catalog';
 
 export const AUTO_BAN_NOTICE = '🚫 Аккаунт в «ГУЛЯЙ!» заблокирован: в тексте нашлись слова о митингах, протестах или политике, а это запрещено правилами. Если это ошибка, модератор проверит и снимет блокировку.';
@@ -80,7 +81,6 @@ const compile = (rules: string[]) => rules.map(p => new RegExp(L + p, 'g'));
 const politicalBanRe = compile(POLITICAL_BAN);
 const commercialRe = compile(COMMERCIAL_BAN);
 const politicalReviewRe = compile(POLITICAL_REVIEW);
-const politicalDirectRe = [...politicalBanRe, ...politicalReviewRe];
 const banRe = [...politicalBanRe, ...commercialRe];
 const reviewRe = [...politicalReviewRe, ...compile(REVIEW)];
 
@@ -177,12 +177,17 @@ function maskStreetName(text: string): string {
 /**
  * Проверка текстов сходки, анкеты или сообщения. null — всё чисто
  */
+function reviewText(fields: string[]) {
+  return normalizeForStopWords(fields.map(field => maskReviewContexts(prepareText(field).replace(/ё/g, 'е'))).join('\n'));
+}
+
 export function checkStopWords(...texts: Array<string | undefined | null>): StopHit | null {
-  const s = normalizeForStopWords(texts.filter(Boolean).map(text => prepareText(String(text))).join('\n'));
+  const fields = texts.filter(Boolean).map(String);
+  const s = normalizeForStopWords(fields.map(prepareText).join('\n'));
   if (!s.trim()) return null;
   const ban = findAll(s, banRe);
   if (ban.length) return { level: 'ban', matches: ban };
-  const review = findAll(s, reviewRe);
+  const review = findAll(reviewText(fields), reviewRe);
   return review.length ? { level: 'review', matches: review } : null;
 }
 
@@ -191,9 +196,10 @@ export function checkDirectStopWords(text: string): StopHit | null {
   const s = normalizeForStopWords(prepareText(text));
   const commercial = findAll(s, commercialRe);
   if (commercial.length) return { level: 'ban', matches: commercial };
-  const political = findAll(s, politicalDirectRe);
+  const filtered = reviewText([text]);
+  const political = [...findAll(s, politicalBanRe), ...findAll(filtered, politicalReviewRe)];
   if (political.length) return { level: 'review', withheld: true, matches: political };
-  const review = findAll(s, reviewRe);
+  const review = findAll(filtered, reviewRe);
   return review.length ? { level: 'review', matches: review } : null;
 }
 
@@ -206,9 +212,8 @@ export const extrasText = (extras: unknown): string =>
 export function stopDetails(hit: StopHit, texts: Array<string | undefined>) {
   const fields = texts.filter((text): text is string => !!text).map(String);
   const words = new Set<string>();
-  const rules = hit.withheld ? politicalDirectRe : hit.level === 'ban' ? banRe : reviewRe;
   const found = new Set<string>();
-  const collect = (s: string) => {
+  const collect = (s: string, rules: RegExp[]) => {
     let matched = false;
     for (const re of rules) for (const m of s.matchAll(re)) {
       if (!hit.matches.includes(m[0].trim())) continue;
@@ -219,13 +224,56 @@ export function stopDetails(hit: StopHit, texts: Array<string | undefined>) {
     }
     return matched;
   };
-  const relevant = fields.filter(text => collect(normalizeForStopWords(prepareText(text))));
+  const collectFields = (parts: string[]) => {
+    const original = normalizeForStopWords(parts.map(prepareText).join('\n'));
+    if (hit.level === 'ban') return collect(original, banRe);
+    const red = hit.withheld && collect(original, politicalBanRe);
+    return collect(reviewText(parts), hit.withheld ? politicalReviewRe : reviewRe) || red;
+  };
+  const relevant = fields.filter(text => collectFields([text]));
   // Для совпадения на стыке полей оставляем только участвующие соседние поля.
   for (let i = 1; i < fields.length && found.size < hit.matches.length; i++) {
     const before = found.size;
-    collect(normalizeForStopWords(prepareText(fields[i-1]) + ' ' + prepareText(fields[i])));
+    collectFields([fields[i-1], fields[i]]);
     if (found.size > before) relevant.push(fields[i-1], fields[i]);
   }
   for (const match of hit.matches) if (!found.has(match)) words.add(match);
   return { words: [...words], text: [...new Set(relevant)].join('\n') };
+}
+
+// Выучить можно только конкретный жёлтый оборот с дополнительным контекстом.
+// Нельзя разрешить сам триггер, два триггера сразу или произвольное правило.
+export function learnablePhrase(phrase: string): boolean {
+  if (phrase.length > 56 || !/^[а-я]+(?: [а-я]+){1,4}$/.test(phrase)) return false;
+  if (findAll(phrase, banRe).length || normalizeForStopWords(phrase) !== phrase || / [а-я]{1,2}$/.test(phrase)) return false;
+  const hits = reviewRe.flatMap(re => [...phrase.matchAll(re)]);
+  if (hits.length !== 1) return false;
+  const m = hits[0];
+  const rest = phrase.slice(0, m.index) + ' ' + phrase.slice(m.index! + m[0].length).replace(/^[а-я]*/, '');
+  return rest.split(' ').some(word => word.length >= 4 &&
+    !/^(?:это[тйму]?|здесь|там|если|есть|сейчас|вот|просто|будет|быть|давай|сегодня|завтра|потом|наша|наши|прошу|против|вместе|как[а-я]*|после|перед|через|вчера|нужн[а-я]*|этой|этом|меня|тебя|происходит|только|даже|слово|очень|можно|такая|тоже|была|всем|ваша|ваши|будем)$/.test(word));
+}
+
+export function phraseSuggestions(text: string): string[] {
+  const clean = maskReviewContexts(text.toLowerCase().replace(/ё/g, 'е')
+    .replace(/\S*(?:@|https?:|www\.|\d)\S*/gu, '#').replace(/[ \t]+/g, ' '));
+  const suggestions = new Set<string>();
+  // Берём только соседние слова в пределах одной реплики, без ссылок и контактов.
+  for (const match of clean.matchAll(/(?<![\p{L}\d_@])[а-я]+(?: [а-я]+)+(?![\p{L}\d_@])/gu)) {
+    const run = match[0];
+    const words = run.split(' ');
+    for (const re of reviewRe) for (const hit of run.matchAll(re)) {
+      const start = run.slice(0, hit.index).split(' ').length - 1;
+      const end = start + hit[0].trim().split(' ').length;
+      for (let size = end - start + 1; size <= 5; size++) {
+        for (let left = start; left >= Math.max(0, end - size); left--) {
+          if (left + size > words.length) continue;
+          const phrase = words.slice(left, left + size).join(' ');
+          if (learnablePhrase(phrase)) suggestions.add(phrase);
+          if (suggestions.size === 6) return [...suggestions];
+        }
+      }
+    }
+  }
+  return [...suggestions];
 }

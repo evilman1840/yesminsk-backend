@@ -72,7 +72,7 @@ test('бот отправляет спорный текст администра
   assert.equal(sent[0].chat_id, 123);
   assert.match(sent[0].text, /Выйдем на улицу после кино/);
   const buttons = sent[0].reply_markup.inline_keyboard.flat();
-  assert.deepEqual(buttons.map(b => b.callback_data.split(':')[0]), ['delev', 'ban', 'swreviewok']);
+  assert.deepEqual(buttons.map(b => b.callback_data.split(':')[0]), ['delev', 'ban', 'swreviewok', 'phrase']);
   await handleModerationCallback({ from: { id: 123 }, data: buttons[2].callback_data, id: 'test' });
   assert.match(sent[1].text, /Проверено/);
 });
@@ -96,8 +96,8 @@ test('санкции требуют проверки, предупреждени
 });
 
 test('жёлтые правила и пересечения с красными', () => {
-  for (const text of ['поезд задержан', 'политика возврата', 'политический', 'куропатки',
-    'революция', 'праздничное шествие', 'выборы', 'на выборах', 'сбор подписей', 'сбор подписчиков',
+  for (const text of ['задержан', 'политика', 'политический', 'куропатки',
+    'революция', 'шествие', 'выборы', 'на выборах', 'сбор подписей',
     'акция памяти', 'прайс на услуги', 'прайс услуг', 'протест', 'в знак протеста', 'выразить протест',
     'Лукашенко', 'Тихановская', 'Бабарико', 'Цепкало', 'Латушко', 'Статкевич', 'Навальный', 'Путин', 'Зеленский']) {
     assert.equal(checkStopWords(text)?.level, 'review', text);
@@ -122,4 +122,42 @@ test('личка отделяет политику от бытовых совп�
   assert.equal(direct('Поезд задержан')?.withheld, undefined);
   assert.equal(direct(AUTO_BAN_NOTICE), null);
   assert.equal(direct('Встречаемся на Революционной'), null);
+});
+
+test('бытовой контекст пропускается без проверки и в личке, и в общих полях', () => {
+  const { checkDirectStopWords } = require('../dist/stopWords');
+  for (const text of [
+    'Какая политика возврата билетов?', 'Уточни политику возврата билета', 'О ПОЛИТИКЕ   КОНФИДЕНЦИАЛЬНОСТИ',
+    'Ценовая политика', 'Техническая революция', 'Революция в кино', 'Внутренний протест', 'Протест организма',
+    'Выборы старосты', 'На выборах капитана команды', 'штрафные санкции', 'Санкции за отмену бронирования',
+    'Мой поезд задержан', 'Рейс задержан', 'Задержан самолёт', 'Праздничное шествие', 'карнавальное шествие',
+    'Свадебный марш', 'марш Мендельсона', 'демонстрация экрана', 'демонстрацию фильма', 'рисовать плакаты',
+    'плакат любимой группы', 'Акция в магазине', 'скидочная акция', 'Сбор подписчиков в Threads'
+  ]) {
+    assert.equal(checkStopWords(text), null, text);
+    assert.equal(checkDirectStopWords(text), null, text);
+  }
+});
+
+test('исключение локально, опасные сочетания не исчезают и поля не склеиваются', () => {
+  const { checkDirectStopWords, stopDetails } = require('../dist/stopWords');
+  const text = 'Политика возврата билетов, потом митинг и протест';
+  assert.equal(checkStopWords(text).level, 'ban');
+  const hit = checkDirectStopWords(text);
+  assert.equal(hit.withheld, true);
+  assert.deepEqual(stopDetails(hit,[text]), {words:['митинг','протест'],text});
+  assert.equal(checkDirectStopWords('политика возврата билетов и политика').withheld, true);
+  assert.equal(checkDirectStopWords('политика возвратанесуществующего').withheld, true);
+  assert.equal(checkStopWords('политика', 'возврата билетов').level, 'review');
+  assert.equal(checkStopWords('честные выборы старосты').level,'ban');
+  assert.equal(checkStopWords('марш Мендельсона и эскорт').level,'ban');
+});
+
+test('предложения не включают широкие или уже разрешённые совпадения', () => {
+  const { phraseSuggestions, learnablePhrase } = require('../dist/stopWords');
+  for (const phrase of ['протест','политика','какая политика','политика и протест','митинг клуба','шествие 2026','протест .*','политика обмена книг в']) {
+    assert.equal(learnablePhrase(phrase), false, phrase);
+  }
+  assert.deepEqual(phraseSuggestions('Политика возврата билетов и митинг'), []);
+  assert.ok(phraseSuggestions('Какова политика обмена книг?').includes('политика обмена книг'));
 });

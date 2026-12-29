@@ -66,6 +66,7 @@ import { liveStatusReviewReason } from './liveStatusModeration';
 import { pastAccount } from './deletedAccounts';
 import { DeletedAccountBan } from './models/DeletedAccountBan';
 import { checkStopWords, extrasText } from './stopWords';
+import { startPhraseDictionary } from './phraseDictionary';
 import { markInviteJoined, recordDirectInvite, ensureInvitedCounts, invitedCountOf } from './invites';
 import { inBelarusBounds, resolveEventCityFromLatLng } from './data/belarusCities';
 import {
@@ -175,6 +176,7 @@ connectDb()
   .then(async () => {
     console.log('✅ MongoDB успешно подключена');
     const loadPreview = () => refreshLanguagePreview(mongoose.connection.db!);
+    void startPhraseDictionary();
     await loadPreview();
     setInterval(loadPreview, 60_000).unref();
     void publishChatLaunch().catch(() => console.warn('Не удалось опубликовать новость о чате'));

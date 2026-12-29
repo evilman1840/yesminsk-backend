@@ -1,3 +1,4 @@
+import { phraseRow, handlePhraseButton } from './phraseButtons';
 import { Express, Request, Response, NextFunction } from 'express';
 import { Schema, model, Document } from 'mongoose';
 import mongoose from 'mongoose';
@@ -101,14 +102,14 @@ async function callBot(method: string, body: any, signal?: AbortSignal) {
   }
 }
 
-export async function notifyAdmins(html: string, buttons: { text: string; data: string }[], recipients = adminIds()): Promise<boolean> {
+export async function notifyAdmins(html: string, buttons: { text: string; data: string }[], recipients = adminIds(), reviewQuote = ''): Promise<boolean> {
   const sent = await Promise.all(recipients.map(async (id) => {
     const response = await callBot('sendMessage', {
       chat_id: id,
       text: html,
       parse_mode: 'HTML',
       disable_web_page_preview: true,
-      reply_markup: { inline_keyboard: [buttons.map((b) => ({ text: b.text, callback_data: b.data }))] }
+      reply_markup: { inline_keyboard: [buttons.map((b) => ({ text: b.text, callback_data: b.data })), ...(reviewQuote ? phraseRow(id, reviewQuote) : [])] }
     }, AbortSignal.timeout(5000)).catch(() => null);
     return response?.ok === true;
   }));
@@ -211,7 +212,7 @@ export async function reportStopWords(hit: StopHit, source: StopSource, telegram
         { text: '🚫 Забанить', data: `ban:${telegramId}:review:directChat` },
         { text: '✅ Всё в порядке', data: 'swreviewok' }
       ],
-      owner ? [owner] : adminIds()
+      owner ? [owner] : adminIds(), details.text.slice(0, 1200)
     );
   }
 
@@ -227,7 +228,8 @@ export async function reportStopWords(hit: StopHit, source: StopSource, telegram
       : [
           { text: '🚫 Забанить', data: `ban:${telegramId}:review:${source}` },
           { text: '✅ Всё в порядке', data: 'swreviewok' }
-        ]
+        ],
+    adminIds(), details.text.slice(0, 1200)
   );
 }
 
@@ -338,6 +340,7 @@ export async function clearEvent(eventId: string) {
  * Нажатие кнопки под жалобой в боте. Возвращает true, если это была кнопка модерации
  */
 export async function handleModerationCallback(query: any): Promise<boolean> {
+  if (await handlePhraseButton(query, callBot)) return true;
   const data: string = query.data || '';
   const [action, id, reviewId] = data.split(':');
   if (!['ban', 'okuser', 'delev', 'okev', 'delphu', 'delphe', 'okphu', 'okphe', 'swok', 'swban', 'swreviewok', 'chatok', 'lsok', 'lsno'].includes(action)) return false;

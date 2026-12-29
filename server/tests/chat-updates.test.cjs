@@ -131,10 +131,11 @@ test(
     assert.notEqual((await cursor(101)).direct, read.direct);
     await DirectMessage.updateMany({}, { $set: { expiresAt: new Date(Date.now() - 1000) } });
     assert.deepEqual((await get(102, 'chats/summary')).threads, {});
-    await post(102, 'chats/101/messages', msg('second'));
+    const ordinary = 'Какая у них политика возврата билетов?';
+    await post(102, 'chats/101/messages', msg(ordinary));
     assert.deepEqual(
       (await get(101, 'chats/102')).messages.map((m) => m.text),
-      ['second']
+      [ordinary]
     );
     const { insertedId } = await Event.collection.insertOne({
       title: 'Test',
