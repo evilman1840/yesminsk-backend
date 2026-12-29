@@ -165,47 +165,54 @@ export function scoreUser(u: any, ctx: RankContext, flags?: { iLiked: boolean; l
 
 const FRESH_AFTER = 3 * DAY;
 
-// Разбавляем длинные серии до разбивки на страницы. Внутри каждого пола
-// сохраняем рейтинг. Анкеты без указанного пола остаются на своих местах.
-function mixFeedTier<T extends { u: { gender?: string }; quiet?: boolean }>(items: T[]): T[] {
-  const maxRun = 3;
-  const result = items.slice();
-  // Группа уже отсортирована по quiet. Не поднимаем тихие анкеты ради чередования.
-  const split = items.findIndex(x => x.quiet);
-  const boundary = split < 0 ? items.length : split;
-  for (const [start, end] of [[0, boundary], [boundary, items.length]]) {
-    const queues: number[][] = [[], []];
-    for (let i = start; i < end; i++) {
-      const gender = items[i].u.gender;
-      if (gender === 'male') queues[0].push(i);
-      if (gender === 'female') queues[1].push(i);
-    }
-    if (!queues[0].length || !queues[1].length) continue;
-
-    const cursor = [0, 0];
-    let last = -1;
-    let run = 0;
-    for (let i = start; i < end; i++) {
-      const gender = items[i].u.gender;
-      if (gender !== 'male' && gender !== 'female') {
-        run = 0;
-        continue;
+// Три очереди в порядке рейтинга. На каждом шаге выбираем группу,
+// которая больше всего отстаёт от своей доли. Остатки от округления
+// переносятся между страницами, а первые места витрины идут в общий зачёт.
+function proportionalFeed<T extends { u: { gender?: string }; quiet?: boolean }>(
+  showcase: T[], fresh: T[], recent: T[]
+): T[] {
+  const group = (x: T) => x.u.gender === 'male' ? 0 : x.u.gender === 'female' ? 1 : 2;
+  const result: T[] = [];
+  for (const quiet of [false, true]) {
+    const tiers = [
+      quiet ? [] : showcase,
+      fresh.filter(x => !!x.quiet === quiet),
+      recent.filter(x => !!x.quiet === quiet)
+    ];
+    const weights = [0, 0, 0];
+    for (const tier of tiers) for (const x of tier) weights[group(x)]++;
+    const total = weights[0] + weights[1] + weights[2];
+    const balance = [0, 0, 0];
+    for (const tier of tiers) {
+      const queues: number[][] = [[], [], []];
+      tier.forEach((item, index) => queues[group(item)].push(index));
+      const cursor = [0, 0, 0];
+      // Если в свежих анкетах группа закончилась, делим места между оставшимися.
+      // Дефицит не переносим в просмотренные, иначе они начнутся длинной серией.
+      const isShowcase = tier === tiers[0];
+      let activeWeight = total;
+      if (!isShowcase) {
+        for (let g = 0; g < 3; g++) if (!queues[g].length) activeWeight -= weights[g];
+        if (tier === tiers[2] || activeWeight !== total) balance.fill(0);
       }
-      const a = queues[0][cursor[0]] ?? Infinity;
-      const b = queues[1][cursor[1]] ?? Infinity;
-      let pick = a < b ? 0 : 1;
-      const other = 1 - pick;
-      const left = queues[pick].length - cursor[pick];
-      const otherLeft = queues[other].length - cursor[other];
-      // Оставляем разделители и для конца списка, иначе серия просто сменит пол.
-      const breakRun = last === pick && run >= maxRun && otherLeft > 0;
-      const saveForLater = otherLeft > maxRun * left && (last !== other || run < maxRun);
-      if (breakRun || saveForLater) {
-        pick = other;
+      for (let i = 0; i < tier.length; i++) {
+        let pick = -1;
+        for (let g = 0; g < 3; g++) {
+          const next = queues[g][cursor[g]];
+          if (isShowcase || next !== undefined) balance[g] += weights[g];
+          if (next === undefined) continue;
+          if (pick < 0 || balance[g] > balance[pick] ||
+              (balance[g] === balance[pick] && next < queues[pick][cursor[pick]])) {
+            pick = g;
+          }
+        }
+        result.push(tier[queues[pick][cursor[pick]++]]);
+        balance[pick] -= activeWeight;
+        if (!isShowcase && cursor[pick] === queues[pick].length) {
+          activeWeight -= weights[pick];
+          balance.fill(0);
+        }
       }
-      result[i] = items[queues[pick][cursor[pick]++]];
-      run = last === pick ? run + 1 : 1;
-      last = pick;
     }
   }
   return result;
@@ -246,7 +253,7 @@ export function orderForFeed<T extends { u: any; score: number; quiet?: boolean 
   });
 
   if (ctx.plasterOpen === false || fresh.length === 0) {
-    return [...mixFeedTier(fresh), ...mixFeedTier(seenRecent)];
+    return proportionalFeed([], fresh, seenRecent);
   }
 
   const showcase: T[] = [];
@@ -263,7 +270,7 @@ export function orderForFeed<T extends { u: any; score: number; quiet?: boolean 
     }
   }
 
-  return [...mixFeedTier(showcase), ...mixFeedTier(restFresh), ...mixFeedTier(seenRecent)];
+  return proportionalFeed(showcase, restFresh, seenRecent);
 }
 
 // «Почему показан»: общие планы и сходки (общие интересы карточка подсвечивает сама)

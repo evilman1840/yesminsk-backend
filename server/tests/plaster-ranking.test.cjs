@@ -140,14 +140,50 @@ test('mixed feed breaks long runs in both directions before pagination, preservi
   }
 });
 
-test('feed respects single-gender results, unspecified positions and recent views', () => {
+test('feed respects single-gender results, unspecified profiles and recent views', () => {
   const genders = Array(20).fill('male');
   assert.deepEqual(rankedFeed(genders).map(u => u.telegramId), genders.map((_, i) => i));
   const ctx = makeCtx([[20, { at: NOW, count: 1 }]]);
   ctx.plasterOpen = false;
   genders[2] = 'not_specified';
   const users = rankedFeed([...genders, 'female', 'female'], ctx);
-  assert.equal(users[2].telegramId, 2);
-  assert.equal(users[6].telegramId, 21);
+  assert.equal(users.find(u => u.gender === 'not_specified').telegramId, 2);
+  assert.ok(users.slice(0, -1).some(u => u.telegramId === 21));
   assert.equal(users.at(-1).telegramId, 20);
+});
+
+test('first page follows all eligible profiles even when recent views and showcase are skewed', () => {
+  const genders = [...Array(752).fill('male'), ...Array(1209).fill('female'), ...Array(336).fill('not_specified')];
+  const ctx = makeCtx(Array.from({ length: 234 }, (_, i) => [752 + i, { at: NOW, count: 1 }]));
+  const list = genders.map((gender, i) => ({
+    u: { gender, telegramId: i, anyaPlaster: i < 5 ? makePlaster() : undefined }, score: -i
+  }));
+  const result = orderForFeed(list, ctx, NOW);
+  assert.deepEqual(result.slice(0, 5), list.slice(0, 5));
+  const page = result.slice(0, 30);
+  assert.deepEqual(['male', 'female', 'not_specified'].map(g => page.filter(x => x.u.gender === g).length), [10, 16, 4]);
+  assert.equal(new Set(result).size, list.length);
+  assert.equal(result.length, list.length);
+  assert.ok(result.slice(-234).every(x => ctx.seen.has(x.u.telegramId)));
+});
+
+test('each page carries rounding forward and never promotes quiet profiles', () => {
+  const list = Array.from({ length: 301 }, (_, i) => ({
+    u: { telegramId: i, gender: i < 100 ? 'male' : i < 260 ? 'female' : 'not_specified' },
+    score: -i, quiet: i === 260
+  }));
+  const result = orderForFeed(list, makeCtx(), NOW);
+  assert.equal(result.at(-1), list[260]);
+  for (let i = 0; i < 300; i += 30) {
+    const page = result.slice(i, i + 30);
+    assert.deepEqual(['male', 'female', 'not_specified'].map(g => page.filter(x => x.u.gender === g).length), [10, 16, 4]);
+  }
+});
+
+test('a group missing from fresh results does not take over the start of recently viewed results', () => {
+  const ctx = makeCtx(Array.from({ length: 60 }, (_, i) => [120 + i, { at: NOW, count: 1 }]));
+  const genders = [...Array(120).fill('male'), ...Array(30).fill('female'), ...Array(30).fill('male')];
+  const users = rankedFeed(genders, ctx);
+  assert.ok(users.slice(0, 120).every(u => u.gender === 'male'));
+  assert.equal(users.slice(120, 150).filter(u => u.gender === 'female').length, 5);
 });
