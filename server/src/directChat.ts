@@ -10,7 +10,7 @@ import { rateLimit } from './middleware/security';
 import { isMatch } from './buddyInvites';
 import { avatarFor } from './avatars';
 import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
-import { checkStopWords } from './stopWords';
+import { checkDirectStopWords } from './stopWords';
 import { BANNED_ERROR, reportStopWords, submitUserReport } from './moderation';
 import { captureAnalytics } from './analytics';
 import { canStart } from './games';
@@ -135,6 +135,9 @@ export async function recentDirectMessagesForReport(myId: number, peerId: number
 }
 
 export function setupDirectChatRoutes(app: Express) {
+  // Отклонённые сообщения не попадают в DirectMessage. На случай повтора запроса
+  // ненадолго запоминаем только идентификатор отправки, без текста.
+  const reported = new Set<string>();
   const auth = telegramAuthMiddleware as any;
   const readLimit = rateLimit({ name: 'личный чат', windowMs: MINUTE, max: 90 });
   const sendLimit = rateLimit({ name: 'личные сообщения', windowMs: MINUTE, max: 15 });
@@ -410,10 +413,23 @@ export function setupDirectChatRoutes(app: Express) {
       const { me, peer, pairKey } = await directContext(req);
       const now = new Date();
 
-      const stop = checkStopWords(text);
+      const stop = checkDirectStopWords(text);
       if (stop?.level === 'ban') {
         void reportStopWords(stop, 'directChat', me.telegramId, [text]);
         throw new DirectChatError(403, BANNED_ERROR);
+      }
+
+      if (stop?.withheld) {
+        const key = [me.telegramId, peer.telegramId, clientId].join(':');
+        if (!reported.has(key)) {
+          reported.add(key);
+          const clear = () => reported.delete(key);
+          setTimeout(clear, 10 * MINUTE).unref();
+          void reportStopWords(stop, 'directChat', me.telegramId, [text])
+            .then(sent => { if (!sent) clear(); })
+            .catch(clear);
+        }
+        throw new DirectChatError(400, 'Сообщение не отправлено. Фильтр заметил возможное нарушение правил. Попробуй переформулировать.');
       }
 
       const [myReaction, peerReaction, existingBefore] = await Promise.all([

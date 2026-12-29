@@ -19,7 +19,7 @@ test('варианты записи адреса в месте встречи и
 test('исключение касается только адреса', () => {
   for (const text of ['революция', 'революционный призыв',
     'Революционная улица, 9А. Революция', 'революция на Революционной улице']) {
-    assert.deepEqual(checkStopWords(text), { level: 'ban', matches: ['революц'] }, text);
+    assert.deepEqual(checkStopWords(text), { level: 'review', matches: ['революц'] }, text);
   }
   assert.deepEqual(checkStopWords('митинг на ул. Революционной'), { level: 'ban', matches: ['митинг'] });
   assert.equal(checkStopWords('Революционная', '9 человек')?.level, 'review');
@@ -90,7 +90,36 @@ test('санкции требуют проверки, предупреждени
     assert.deepEqual(checkStopWords(notice + ' Митинг'), { level: 'ban', matches: ['митинг'] });
   }
   const text = 'О митингах, протестах и политике';
-  assert.deepEqual(stopDetails(checkStopWords(text), ['другое поле', text]), {
+  assert.deepEqual(stopDetails(require('../dist/stopWords').checkDirectStopWords(text), ['другое поле', text]), {
     words: ['митингах', 'протестах', 'политике'], text
   });
+});
+
+test('жёлтые правила и пересечения с красными', () => {
+  for (const text of ['поезд задержан', 'политика возврата', 'политический', 'куропатки',
+    'революция', 'праздничное шествие', 'выборы', 'на выборах', 'сбор подписей', 'сбор подписчиков',
+    'акция памяти', 'прайс на услуги', 'прайс услуг', 'протест', 'в знак протеста', 'выразить протест',
+    'Лукашенко', 'Тихановская', 'Бабарико', 'Цепкало', 'Латушко', 'Статкевич', 'Навальный', 'Путин', 'Зеленский']) {
+    assert.equal(checkStopWords(text)?.level, 'review', text);
+  }
+  for (const text of ['маршрут за город', 'маршрут против ветра', 'протестировать игру']) {
+    assert.equal(checkStopWords(text), null, text);
+  }
+  for (const text of ['марш за мир', 'акция протеста', 'митинг и политика', 'прайс на интим', 'прайс встреч']) {
+    assert.equal(checkStopWords(text)?.level, 'ban', text);
+  }
+});
+
+test('личка отделяет политику от бытовых совпадений и коммерческих нарушений', () => {
+  const { checkDirectStopWords: direct, AUTO_BAN_NOTICE } = require('../dist/stopWords');
+  for (const text of ['м.и.т.и.н.г', 'митинг', 'пикет', 'политика', 'акция протеста', 'выборы', 'БЧБ', 'Путин', 'протест', 'санкции']) {
+    assert.equal(direct(text)?.level, 'review', text);
+    assert.equal(direct(text)?.withheld, true, text);
+  }
+  for (const text of ['эскорт', 'митинг и ищу спонсора', 'протест, секс за деньги']) {
+    assert.equal(direct(text)?.level, 'ban', text);
+  }
+  assert.equal(direct('Поезд задержан')?.withheld, undefined);
+  assert.equal(direct(AUTO_BAN_NOTICE), null);
+  assert.equal(direct('Встречаемся на Революционной'), null);
 });

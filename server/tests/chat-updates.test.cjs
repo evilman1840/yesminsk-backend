@@ -14,6 +14,7 @@ test(
     Object.assign(process.env, {
       TELEGRAM_BOT_TOKEN: token,
       ADMIN_TELEGRAM_IDS: '555',
+      SUPPORT_OWNER_ID: '555',
       NODE_ENV: 'test'
     });
     const { setupDirectChatRoutes } = require('../dist/directChat');
@@ -98,6 +99,15 @@ test(
     await req(0, {}, 401);
     const outside = await cursor(103);
     const start = await cursor(102);
+    const held = msg('Про митинги, протесты и политику <тест>');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const denied = await post(101, 'chats/102/messages', held, 400);
+      assert.match(denied.error, /Сообщение не отправлено/);
+    }
+    assert.equal(await DirectMessage.countDocuments({senderId:101}), 0);
+    assert.deepEqual(await cursor(102), start);
+    const sender = await User.findOne({telegramId:101}).select('+banHistory').lean();
+    assert.ok(!sender.isBanned && !sender.banHistory?.length);
     const next = req(102, start);
     const body = msg('Выйдем на улицу после кино');
     const first = await post(101, 'chats/102/messages', body);
@@ -163,7 +173,12 @@ test(
     await new Promise((resolve) => setTimeout(resolve, 150));
     assert.deepEqual(await cursor(102), muted);
     // Повторная доставка одного запроса не дублирует проверку и не ставит чат на паузу.
-    assert.equal(notices.length, 2);
+    assert.equal(notices.length, 3);
+    const checks = notices.filter(n => n.chat_id === 555 && n.text.includes('не доставлено'));
+    assert.equal(checks.length, 1);
+    assert.match(checks[0].text, /митинги, протесты, политику/);
+    assert.match(checks[0].text, /Про митинги, протесты и политику &lt;тест&gt;/);
+    assert.ok(checks[0].reply_markup.inline_keyboard.flat().some(b => b.callback_data === 'swreviewok'));
     for (const message of [body, group]) {
       assert.equal(notices.filter(n => n.chat_id === 555 && n.text.includes(message.text)).length, 1);
     }

@@ -101,8 +101,8 @@ async function callBot(method: string, body: any, signal?: AbortSignal) {
   }
 }
 
-export async function notifyAdmins(html: string, buttons: { text: string; data: string }[]): Promise<boolean> {
-  const sent = await Promise.all(adminIds().map(async (id) => {
+export async function notifyAdmins(html: string, buttons: { text: string; data: string }[], recipients = adminIds()): Promise<boolean> {
+  const sent = await Promise.all(recipients.map(async (id) => {
     const response = await callBot('sendMessage', {
       chat_id: id,
       text: html,
@@ -201,6 +201,18 @@ export async function reportStopWords(hit: StopHit, source: StopSource, telegram
       { text: '🚫 Бан оставить', data: `swban:${telegramId}` }
     ]);
     return;
+  }
+
+  if (source === 'directChat' && hit.withheld) {
+    const owner = contactOwner();
+    return notifyAdmins(
+      `👀 <b>Проверь личное сообщение</b>\n${head}\n\nСообщение не доставлено собеседнику. Аккаунт не заблокирован. Одобрение не отправит сообщение.`,
+      [
+        { text: '🚫 Забанить', data: `ban:${telegramId}:review:directChat` },
+        { text: '✅ Всё в порядке', data: 'swreviewok' }
+      ],
+      owner ? [owner] : adminIds()
+    );
   }
 
   const isEvent = Boolean(eventId) && (source === 'event' || source === 'eventEdit' || source === 'message');
