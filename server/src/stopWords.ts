@@ -126,11 +126,20 @@ const findAll = (s: string, list: RegExp[]) => {
   return [...found];
 };
 
+// До нормализации, пока «ул.Революционная» не склеилось и цифры дома не стали буквами.
+// Заменяем только название, сохраняя для проверки остальные слова и границы полей.
+const streetFirst = /(?<![\p{L}\d])(ул(?:иц[аыеу]|ицей)?(?:\.\s*|\s+))революционн(?:ая|ой|ую)(?![\p{L}\d])/giu;
+const nameFirst = /(?<![\p{L}\d])революционн(?:ая|ой|ую)(?=\s+ул(?:иц[аыеу]|ицей)?(?![\p{L}\d])|(?:\s*,\s*|\s+)(?:д(?:ом)?\.?\s*)?\d)/giu;
+
+function maskStreetName(text: string): string {
+  return text.replace(streetFirst, '$1рев-я').replace(nameFirst, 'рев-я');
+}
+
 /**
  * Проверка текстов сходки, анкеты или сообщения. null — всё чисто
  */
 export function checkStopWords(...texts: Array<string | undefined | null>): StopHit | null {
-  const s = normalizeForStopWords(texts.filter(Boolean).join('\n'));
+  const s = normalizeForStopWords(texts.filter(Boolean).map(text => maskStreetName(String(text))).join('\n'));
   if (!s.trim()) return null;
   const ban = findAll(s, banRe);
   if (ban.length) return { level: 'ban', matches: ban };
