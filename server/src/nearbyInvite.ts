@@ -6,7 +6,7 @@ import { User } from './models/User';
 import { joinBlockReason, freeSeats } from './eventJoin';
 import { eventSummaryHtml, eventAppPath, formatWhen } from './eventNotify';
 import { audienceUsersQuery } from './eventAudience';
-import { theirPreferencesAllow } from './preferences';
+import { theirPreferencesAllow, preferencesAllow } from './preferences';
 import { RecruitPing } from './recruitHelp';
 import { invitePoint, isDefaultPoint, isKnownArea, isMinskUser, nearestArea } from './utils/userLocation';
 import { inCityPhrase } from './data/belarusCities';
@@ -305,6 +305,7 @@ async function runNearby() {
 }
 
 export function startNearbyLoop() {
+  setTimeout(() => squashOnce().catch(() => console.warn('Squash invitation interrupted')), 10000);
   const run = () => runNearby().catch((err) => console.warn('⚠️ «Сходки рядом»:', err?.message || err));
   setTimeout(run, 4 * 60 * 1000);
   setInterval(run, 5 * 60 * 1000);
@@ -372,4 +373,70 @@ export async function nearbyStatsLines(): Promise<string[]> {
     T.statsOff(off, tuned),
     T.statsStopped(stoppedAfter, lastPing.size, stoppedAll)
   ];
+}
+
+async function squashOnce() {
+  const now = Date.now();
+  const eventId = new Types.ObjectId('6b33925136c9d3923330aa37');
+  const dateTime = new Date('2026-12-29T17:00:00Z');
+  if (now < +dateTime - 6 * HOUR || now > +dateTime - HOUR || !isDaytime(now) || !process.env.TELEGRAM_BOT_TOKEN) return;
+  const filter = { _id: eventId, isActive: true, stopWordsHold: { $ne: true }, dateTime, price: 20,
+    maxParticipants: 2, 'extras.sport': 'squash', locationName: /Городская/i, category: 'sport', isPaid: true };
+  const ev = await Event.findOne(filter);
+  if (!ev || freeSeats(ev) !== 1 || ev.participants.some(p => p.telegramId !== ev.creator.telegramId) || await NearbyPing.exists({eventId})) return;
+  const hostId = ev.creator.telegramId;
+  const host = await User.findOne({telegramId: hostId, gender:'female', age:{$gte:18}, isBanned:{$ne:true}})
+    .select('gender age blockedUsers preferredGender preferredAgeRange photoOnly avatarUrl photosHidden').lean();
+  if (!host) return;
+  const busy = await Event.find({isActive:true, dateTime:{$gte:new Date(+dateTime-90*MIN),$lte:new Date(+dateTime+90*MIN)}})
+    .select('creator.telegramId participants.telegramId').lean();
+  const skip = [hostId,...(host.blockedUsers||[]), ...(ev.cancellations||[]).map(c=>c.telegramId),
+    ...busy.flatMap(b=>[b.creator.telegramId,...b.participants.map(p=>p.telegramId)]),...await RecruitPing.distinct('toId',{eventId})];
+  const query = {
+    gender:'female', age:{$gte:Math.max(18,host.age-10),$lte:host.age+10}, hasAgreedToRules:true, isBanned:{$ne:true},
+    hiddenByReports:{$ne:true}, nearbyNotify:true, canMessage:true, blockedUsers:{$ne:hostId},
+    hiddenEvents:{$ne:String(eventId)}, lastActiveAt:{$gte:new Date(now-ACTIVE_DAYS*DAY)},
+    'questionnaire.availability':{$in:['В будни вечером','У меня плавающий график']},
+    'questionnaire.budget.0':{$in:['Больше 15, но не больше 35 BYN','Больше 35 BYN','Зависит от события, обсужу заранее']},
+    $or:[{'questionnaire.activities':'Спорт и тренировки'},{goals:'sport'},{goal:'sport'}],
+    $and:theirPreferencesAllow(host)
+  };
+  const fields = 'telegramId gender age areaName cityId locationExact locationManual isTourist nearbyPerDay nearbyRadiusKm avatarUrl photosHidden photoOnly isEmpath questionnaire.activities questionnaire.favouriteActivity questionnaire.availability questionnaire.budget questionnaire.meetingAreas goals goal';
+  const area = nearestArea(ev.location.coordinates);
+  function eligible(u:any) {
+    if (!isMinskUser(u) || !preferencesAllow(host,u) || joinBlockReason(ev!,u,u.telegramId)) return false;
+    const point = invitePoint(u);
+    if (!point) return false;
+    const [lng,lat] = ev!.location.coordinates;
+    return fits(u,calculateDistanceMeters(point[1],point[0],lat,lng),userAreaOf(u,point),area);
+  }
+  const users = await User.find({...query,telegramId:{$nin:skip}}).select(fields).lean();
+  const today = await sentToday(users.map(u=>u.telegramId),now);
+  const candidates = users.filter(u=>eligible(u) && (!perDayOf(u)||(today.get(u.telegramId)||0)<perDayOf(u)))
+    .sort((a,b)=>nearbyMatchScore(ev,b,area)-nearbyMatchScore(ev,a,area)).slice(0,15);
+  const url = appUrl();
+  let first = true;
+  for (const candidate of candidates) {
+    const toId = candidate.telegramId;
+    const u = await User.findOne({...query,telegramId:toId}).select(fields).lean();
+    if (!u || !eligible(u) || await RecruitPing.exists({eventId,toId})) continue;
+    if (perDayOf(u) && ((await sentToday([toId],Date.now())).get(toId)||0)>=perDayOf(u)) continue;
+    const current = await Event.findOne({...filter,'creator.telegramId':hostId});
+    if (!current || freeSeats(current)!==1 || current.participants.some(p=>p.telegramId!==hostId) || Date.now()>+dateTime-HOUR) break;
+    // Unique first reservation across concurrent workers. Pending is never counted as a delivery.
+    const _id = first ? eventId : new Types.ObjectId();
+    await NearbyPing.create({_id,eventId,toId,status:'undelivered'});
+    first = false;
+    const res = await tg('sendMessage',{
+      chat_id:toId,
+      text:'🟡 Сыграешь сегодня в сквош?\n\nСегодня в 20:00 на Городской улице в Минске девушке не хватает пары для игры.\n\nМожно с нуля, тебе покажут, как играть 🤗 Игра для удовольствия, без счёта. Аренду корта делите пополам, по 20 руб. с человека.',
+      reply_markup:{inline_keyboard:[
+        [{text:'Посмотреть сходку',...(url ? {web_app:{url:url+'/'+eventAppPath(ev)+'&near='+_id}} : {url:'https://t.me/yesminsk_app_bot/start?startapp=event_'+eventId})}],
+        ...(url ? [[{text:T.settingsBtn,web_app:{url:url+'/?settings=nearby'}}]] : [])
+      ]}
+    });
+    if (res?.ok) await NearbyPing.updateOne({_id,status:'undelivered'},{$set:{status:'sent'}});
+    if (!res || res.error_code===429 || res.error_code===401) break;
+    await new Promise(resolve=>setTimeout(resolve,700));
+  }
 }
