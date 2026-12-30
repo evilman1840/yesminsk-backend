@@ -46,7 +46,7 @@ test('feed, map and links: failed Telegram image blocks access, recovery is imme
   assert.ok(allowed);
   assert.ok(rules.some(x=>x.avatarUrl));
   assert.ok(rules[0].preferredGender.$in.includes('female'));
-  assert.equal(rules[1].$or[2]['preferredAgeRange.min'].$lte,33);
+  assert.equal(rules[1].$or.at(-1)['preferredAgeRange.min'].$lte,33);
 });
 
 test('local upload must exist for that owner and version and decode', async t => {

@@ -198,7 +198,7 @@ const UserSchema = new Schema<IUser>(
     analyticsId: { type: String, select: false },
     questionnaire: { type: Schema.Types.Mixed, default: undefined },
     profileInviteSeenVersion: { type: Number },
-    age: { type: Number, default: 25, min: 16, max: 99 },
+    age: { type: Number, default: 25, min: 18, max: 99, validate: Number.isInteger },
     ageConfirmed: { type: Boolean },
     profileCompleted: { type: Boolean, index: true },
     gameNotify: { type: Boolean, index: { sparse: true } },

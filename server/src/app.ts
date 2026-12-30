@@ -103,7 +103,7 @@ import { setupWishRoutes, startWishLoop, onMeetupFromWish, notifyWishersOfMeetup
 import { EVENT_MESSAGE_TEXTS, BOT_ACCESS_TEXTS, WAVE_GATE_TEXTS } from './texts';
 import { setupHelloRoutes, startHelloLoop } from './hello';
 import { Wish, WishGroup, WISH_WINDOWS, WishWindow } from './models/Wish';
-import { searchPreferenceRules } from './preferences';
+import { searchPreferenceRules, validProfileAge } from './preferences';
 import { discoveryPreferences, photoAccessAllowed, publicAvatar, serveTelegramPhoto } from './photoAccess';
 import { startNudgeLoop } from './nudges';
 import { startProposalLoop, setupProposalRoutes, fixAutoMeetupHosts } from './proposals';
@@ -723,7 +723,8 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
     if (age !== undefined) {
       // ГУЛЯЙ! — только для взрослых
       if (!Number.isFinite(Number(age)) || Number(age) < 18) return res.status(400).json({ error: '«ГУЛЯЙ!» только для тех, кому 18+' });
-      updateData.age = Math.min(99, Math.floor(Number(age)));
+      if (!validProfileAge(age)) return res.status(400).json({ error: 'Укажи возраст целым числом от 18 до 99 лет' });
+      updateData.age = Number(age);
       if (ageConfirmed) updateData.ageConfirmed = true;
       // Возраст указан сам и интересы выбраны — анкету можно показывать
       if (ageConfirmed && Array.isArray(goals) && goals.length) updateData.profileCompleted = true;
@@ -1071,6 +1072,7 @@ async function nearbyQuery(tgUser: { id: number }, currentUser: any, goal: any) 
   const query: any = {
     isProfileActive: true,
     hasAgreedToRules: true,
+    age: { $gte: 18, $lte: 99, $mod: [1, 0] },
     profileCompleted: true, // пока человек не указал возраст и интересы, анкету не показываем
     telegramId: { $ne: tgUser.id }
   };

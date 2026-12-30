@@ -3,8 +3,11 @@
  * Везде, где показываем людей друг другу (лента, «Тоже хотят», приглашения, 👋), уважаем настройки того, кого показываем
  */
 
-// Раньше анкета по умолчанию сохраняла «возраст компании 18–45» — такие значения считаем «не указано»
-export const LEGACY_DEFAULT_AGE = { min: 18, max: 45 };
+export function validProfileAge(value: unknown): boolean {
+  if (typeof value !== 'number' && typeof value !== 'string') return false;
+  const age = Number(value);
+  return Number.isInteger(age) && age >= 18 && age <= 99;
+}
 
 // Проверяем наличие главного фото. В снимке игрового поиска хранится только признак.
 const stub = /images\.unsplash\.com|no-photo\.svg|favicon\.svg|dicebear|^\s*$/i;
@@ -35,7 +38,6 @@ export function theirPreferencesAllow(me: any): any[] {
     {
       $or: [
         { preferredAgeRange: { $exists: false } },
-        { 'preferredAgeRange.min': LEGACY_DEFAULT_AGE.min, 'preferredAgeRange.max': LEGACY_DEFAULT_AGE.max },
         { 'preferredAgeRange.min': { $lte: myAge }, 'preferredAgeRange.max': { $gte: myAge } }
       ]
     },
@@ -52,12 +54,12 @@ export function preferencesAllow(them: any, me: any): boolean {
   const pg = them?.preferredGender;
   if (pg && pg !== 'all' && pg !== me?.gender) return false;
   const range = them?.preferredAgeRange;
-  if (!range || (range.min === LEGACY_DEFAULT_AGE.min && range.max === LEGACY_DEFAULT_AGE.max)) return true;
+  if (!range) return true;
   const myAge = Number(me?.age) || 25;
   return myAge >= range.min && myAge <= range.max;
 }
 
-const AGE_BUCKETS: Record<string, [number, number]> = { '18-25': [0, 25], '26-35': [26, 35], '36-50': [36, 50], '50+': [51, 200] };
+const AGE_BUCKETS: Record<string, [number, number]> = { '18-25': [18, 25], '26-35': [26, 35], '36-49': [36, 49], '36-50': [36, 50], '50+': [50, 99] };
 
 // Только мои условия поиска. Ограничения человека, которого показываем, остаются в theirPreferencesAllow.
 // При myPrefs=1 отсутствие поля означает «из анкеты», а all явно снимает ограничение.
@@ -72,7 +74,7 @@ export function searchPreferenceRules(q: { gender?: unknown; ages?: unknown; myP
   const range = profile?.preferredAgeRange;
   if (ages.length) {
     rules.push({ $or: ages.map(id => ({ age: { $gte: AGE_BUCKETS[id][0], $lte: AGE_BUCKETS[id][1] } })) });
-  } else if (q.ages !== 'all' && range && !(range.min === 18 && (range.max === LEGACY_DEFAULT_AGE.max || range.max === 99))) {
+  } else if (q.ages !== 'all' && range && !(range.min === 18 && range.max === 99)) {
     rules.push({ age: { $gte: range.min, $lte: range.max } });
   }
   return rules;
