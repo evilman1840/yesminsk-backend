@@ -24,3 +24,17 @@ export function peopleCityFilter(value: unknown) {
 export function visitsCity(user: { frequentCityIds?: string[] }, cityId: string) {
   return user.frequentCityIds?.includes(cityId) === true;
 }
+
+// Только ручное применение поиска. Карта, фоновая загрузка и свой город не считаются.
+export function citySearchScope(q: Record<string, unknown>, home: string): 'all' | 'selected' | undefined {
+  if (q.surface !== 'people' || q.applyCities !== '1' || q.offset !== undefined) return;
+  if (typeof q.peopleCities === 'string') {
+    const ids = cityIds(q.peopleCities.split(','), 10);
+    return ids?.some(id => id !== home) ? 'selected' : undefined;
+  }
+  return q.scope === 'all' ? 'all' : undefined;
+}
+
+export function addedVisit(previous: string[] | undefined, saved: string[] | undefined, home: string) {
+  return !!saved?.some(id => id !== home && !previous?.includes(id));
+}

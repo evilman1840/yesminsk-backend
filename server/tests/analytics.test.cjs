@@ -168,3 +168,12 @@ test('accepts Iskra funnel telemetry, strips tip text, and enforces required Isk
   assert.throws(() => cleanClientBatch([{ ...event, event: 'gulyai_iskra_shown', properties: { screen: 'map' } }], 100000));
   assert.deepEqual(cleanProperties({ iskra_step: 9, iskra_mode: 'custom', iskra_action: 'arbitrary' }), {});
 });
+
+test('city events are server-only and never contain locations or user input', () => {
+  const raw = {screen:'people',cityId:'minsk',coordinates:[1,2],frequentCityIds:['nesvizh'],element:'people_filters',search_scope:'selected'};
+  for (const name of ['gulyai_city_search_used','gulyai_frequent_cities_saved','gulyai_cross_city_wave_sent']) {
+    assert.throws(()=>cleanClientBatch([{...event,event:name,properties:raw}],100000));
+    assert.deepEqual(cleanProperties(raw,name),name==='gulyai_city_search_used'?{search_scope:'selected'}:{});
+  }
+  assert.deepEqual(cleanProperties({search_scope:'nesvizh'},'gulyai_city_search_used'),{});
+});

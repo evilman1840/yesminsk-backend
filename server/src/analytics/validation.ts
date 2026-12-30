@@ -5,6 +5,10 @@ export function analyticsAllowed(configured: boolean, user: { hasAgreedToRules?:
 }
 export function cleanProperties(value: unknown, event?: string): AnalyticsProperties {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  if (event === 'gulyai_city_search_used') {
+    return raw.search_scope === 'all' || raw.search_scope === 'selected' ? { search_scope: raw.search_scope } : {};
+  }
+  if (event === 'gulyai_frequent_cities_saved' || event === 'gulyai_cross_city_wave_sent') return {};
   const output: AnalyticsProperties = {};
   if (event?.startsWith('gulyai_invitation_')) {
     const card = INVITATION_CARDS.find(value => value === raw.invitation_card);

@@ -99,6 +99,9 @@ export async function sendLike(
     }
     if (isMatch) isMatch = Boolean(await Reaction.exists({ fromTelegramId: target.telegramId, toTelegramId: me.telegramId, type: 'like' }));
     captureAnalytics(me.telegramId,'gulyai_wave_sent');
+    if ((me.cityId || 'minsk') !== (target.cityId || 'minsk')) {
+      captureAnalytics(me.telegramId, 'gulyai_cross_city_wave_sent');
+    }
     if (isMatch) captureAnalytics(me.telegramId,'gulyai_connection_created');
     if (lastOne) markWaveLimitHit(me.telegramId);
   }

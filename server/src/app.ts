@@ -68,7 +68,7 @@ import { DeletedAccountBan } from './models/DeletedAccountBan';
 import { checkStopWords, extrasText } from './stopWords';
 import { startPhraseDictionary } from './phraseDictionary';
 import { markInviteJoined, recordDirectInvite, ensureInvitedCounts, invitedCountOf } from './invites';
-import { cityIds, peopleCityFilter, visitsCity } from './peopleCities';
+import { addedVisit, cityIds, citySearchScope, peopleCityFilter, visitsCity } from './peopleCities';
 import { inBelarusBounds, resolveEventCityFromLatLng } from './data/belarusCities';
 import {
   arePointsWithinMeters,
@@ -810,7 +810,7 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
 
     // Тексты анкеты: проверяем только изменившиеся, чтобы не писать модератору при каждом сохранении
     const textKeys = ['firstName', 'bio', 'customGoal', 'guideAbout', 'areaName'].filter((k) => typeof updateData[k] === 'string' && updateData[k]);
-    const prevTexts: any = textKeys.length || updateData.questionnaire ? await User.findOne({ telegramId: tgUser.id }, { ...Object.fromEntries(textKeys.map((k) => [k, 1])), questionnaire: 1 }).lean() : null;
+    const prevTexts: any = textKeys.length || updateData.questionnaire || updateData.frequentCityIds?.length ? await User.findOne({ telegramId: tgUser.id }, { ...Object.fromEntries(textKeys.map((k) => [k, 1])), questionnaire: 1, frequentCityIds: 1 }).lean() : null;
     const changedTexts = textKeys.filter((k) => prevTexts?.[k] !== updateData[k]).map((k) => updateData[k] as string);
     if (updateData.questionnaire) changedTexts.push(updateData.questionnaire.wantDetails || '', updateData.questionnaire.offerDetails || '');
     const stop = changedTexts.length ? checkStopWords(...changedTexts) : null;
@@ -826,6 +826,9 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
     if (updateData.avatarUrl) syncEventAvatars(tgUser.id, updateData.avatarUrl).catch((err) => console.warn('⚠️ Фото в сходках:', err?.message || err));
 
     captureAnalytics(tgUser.id,'gulyai_profile_saved');
+    if (updateData.frequentCityIds?.length && addedVisit(prevTexts?.frequentCityIds, updatedUser.frequentCityIds, updatedUser.cityId || 'minsk')) {
+      captureAnalytics(tgUser.id, 'gulyai_frequent_cities_saved');
+    }
     if (updateData.questionnaire && questionnaireCount(updateData.questionnaire)>0 && JSON.stringify(prevTexts?.questionnaire)!==JSON.stringify(updateData.questionnaire)) {
       const answered_count=questionnaireCount(updateData.questionnaire);
       captureAnalytics(tgUser.id,'gulyai_questionnaire_saved',{answered_count,completed:answered_count===8});
@@ -1433,7 +1436,10 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
       const availableCount = peopleFeed && scopeAll && !maxKm
         ? await User.countDocuments({ ...query, $and: [...(query.$and || []), { availableUntil: { $gt: new Date(nowMs) } }] })
         : candidates.filter((u) => u.availableUntil && new Date(u.availableUntil).getTime() > nowMs).length;
-      return res.json({ users: formatted, total, availableCount, all: await appUsersCount(), cityStatus });
+      const all = await appUsersCount();
+      const search_scope = citySearchScope(req.query, cityStatus.cityId);
+      if (search_scope) captureAnalytics(tgUser.id, 'gulyai_city_search_used', { search_scope });
+      return res.json({ users: formatted, total, availableCount, all, cityStatus });
     }
 
     res.json(formatted);

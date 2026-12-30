@@ -69,6 +69,7 @@ export const CLIENT_EVENTS = [
 ] as const;
 export const INVITATION_CARDS = ['note','own','coffee','cinema'] as const;
 export const SERVER_EVENTS = [
+  'gulyai_city_search_used','gulyai_frequent_cities_saved','gulyai_cross_city_wave_sent',
   'gulyai_invitation_seen','gulyai_invitation_clicked','gulyai_invitation_form_opened','gulyai_invitation_created',
   'gulyai_donation_message_sent','gulyai_donation_stars_paid','gulyai_donation_opted_out',
   'gulyai_profile_saved','gulyai_questionnaire_saved','gulyai_questionnaire_completed',
@@ -81,6 +82,7 @@ export const SERVER_EVENTS = [
 export type ClientEventName = typeof CLIENT_EVENTS[number];
 export type ServerEventName = typeof SERVER_EVENTS[number];
 export interface AnalyticsProperties {
+  search_scope?: 'all' | 'selected';
   invitation_card?: typeof INVITATION_CARDS[number];
   navigation_layout?: 'drawer_v1';
   has_badge?: boolean;

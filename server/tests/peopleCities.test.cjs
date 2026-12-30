@@ -63,3 +63,21 @@ test('Одно пояснение на двоих отправителей и п
   await Promise.all([send(), send()]);
   assert.deepEqual(messages.map(x=>x.includes('Теперь в ГУЛЯЙ')), [true,true,false]);
 });
+
+test('Поиск по городам учитывает только явный выбор за пределами своего города', () => {
+  const {citySearchScope} = require('../dist/peopleCities');
+  const q = {surface:'people', applyCities:'1', scope:'all'};
+  assert.equal(citySearchScope(q,'minsk'), 'all');
+  assert.equal(citySearchScope({...q,peopleCities:'minsk,nesvizh'},'minsk'), 'selected');
+  for (const patch of [{surface:'map'}, {applyCities:undefined}, {offset:'30'}, {scope:'city'}, {peopleCities:'minsk'}, {peopleCities:'invalid'}]) {
+    assert.equal(citySearchScope({...q,...patch},'minsk'), undefined);
+  }
+});
+
+test('Добавление города в анкету не повторяется при сохранении других настроек', () => {
+  const {addedVisit} = require('../dist/peopleCities');
+  assert.equal(addedVisit(undefined,['minsk'],'nesvizh'),true);
+  assert.equal(addedVisit(['minsk'],['minsk'],'nesvizh'),false);
+  assert.equal(addedVisit(['minsk'],[],'nesvizh'),false);
+  assert.equal(addedVisit(undefined,['nesvizh'],'nesvizh'),false);
+});
