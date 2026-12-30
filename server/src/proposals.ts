@@ -152,14 +152,31 @@ export async function proposeForGroup(group: IWishGroup, force = false, override
   return true;
 }
 
+// У старых сообщений есть только индекс. После повторного предложения на его месте
+// может быть другая дата, поэтому новые кнопки также содержат время начала.
+const slotButton = (action: 'yes' | 'solo', group: IWishGroup, index: number) =>
+  `prp:${action}:${group._id}:${index}:${+group.proposal!.options[index].at}`;
+
+function openSlot(group: IWishGroup, index: number) {
+  return {
+    _id: group._id, status: 'open',
+    'proposal.createdAt': group.proposal!.createdAt,
+    [`proposal.options.${index}.at`]: { $eq: group.proposal!.options[index].at, $gt: new Date() }
+  };
+}
+
 // Текст предложения: место и варианты времени кнопками
 async function offerMessage(group: IWishGroup) {
   const p = group.proposal!;
   const what = await phraseFor(group.kind, group.sport);
+  const size = await groupSize(group._id);
+  const now = Date.now();
+  const slots = p.options.map((o, index) => ({ at: o.at, index })).filter(o => +o.at > now);
+  if (!slots.length) return null;
   return {
-    html: (group.proposalRounds ? `${T.reofferLead}\n\n` : '') + T.offer(await groupSize(group._id), escapeHtml(what), escapeHtml(p.placeName), p.note, p.options.map((o) => formatWhen(o.at)), CONFIRM_MIN()),
+    html: (group.proposalRounds ? `${T.reofferLead}\n\n` : '') + T.offer(size, escapeHtml(what), escapeHtml(p.placeName), p.note, slots.map((o) => formatWhen(o.at)), CONFIRM_MIN()),
     rows: [
-      ...p.options.map((o, i) => [{ text: T.optionBtn(shortWhen(o.at)), data: `prp:yes:${group._id}:${i}` }]),
+      ...slots.map(({ at, index }) => [{ text: T.optionBtn(shortWhen(at)), data: slotButton('yes', group, index) }]),
       [{ text: T.ownBtn, data: `prp:own:${group._id}` }],
       [{ text: T.noBtn, data: `prp:no:${group._id}` }],
       ...(p.canSuggestPlace ? [[{ text: SG.groupAskBtn, path: `?wishGroup=${group._id}&suggest=1` }]] : []),
@@ -169,7 +186,12 @@ async function offerMessage(group: IWishGroup) {
 }
 
 // Набралось «Пойду» — создаём официальную сходку от ГУЛЯЙ!
-async function createEventFromProposal(group: IWishGroup, optionIndex: number, minimum: number) {
+async function createEventFromProposal(snapshot: IWishGroup, optionIndex: number, minimum: number, onCreated?: () => void) {
+  // Один и тот же барьер для «Пойду», самостоятельной публикации и фонового выбора.
+  const group = await WishGroup.findOneAndUpdate(
+    openSlot(snapshot, optionIndex), { $set: { status: 'fulfilled' } }, { new: true }
+  );
+  if (!group) return false;
   const p = group.proposal!;
   const option = p.options[optionIndex];
   const yesUsers = await User.find({
@@ -209,6 +231,15 @@ async function createEventFromProposal(group: IWishGroup, optionIndex: number, m
 
   // Хозяин встречи — первый, кто нажал «Пойду» (а не автор проекта): он в списке и может написать остальным
   const host = yesUsers.find((u) => u.telegramId === option.yes[0]) || yesUsers[0];
+  const maxParticipants = Math.max(tpl?.seats || 0, (await groupSize(group._id)) + 2);
+  // Пока читали анкеты и шаблон, последний доступный момент мог пройти.
+  if (!(+option.at > Date.now())) {
+    await WishGroup.updateOne(
+      { _id: group._id, status: 'fulfilled', meetupId: { $exists: false }, 'proposal.createdAt': p.createdAt },
+      { $set: { status: 'open' } }
+    );
+    return false;
+  }
   const event = await Event.create({
     title: title.slice(0, 100),
     description: description.slice(0, 600),
@@ -226,7 +257,7 @@ async function createEventFromProposal(group: IWishGroup, optionIndex: number, m
     dateTime: option.at,
     creator: { telegramId: host.telegramId, name: host.firstName, username: host.username, avatarUrl: host.avatarUrl || '' },
     participants: yesUsers.map((u) => ({ telegramId: u.telegramId, name: u.firstName, username: u.username, avatarUrl: u.avatarUrl || '', joinedAt: new Date() })),
-    maxParticipants: Math.max(tpl?.seats || 0, (await groupSize(group._id)) + 2),
+    maxParticipants,
     isActive: true
   });
 
@@ -236,13 +267,16 @@ async function createEventFromProposal(group: IWishGroup, optionIndex: number, m
   // Остальным (не ответили или выбрали другое время) — «Сходку собрали», кроме «Не смогу ни в один»
   await Wish.updateMany({ groupId: group._id, telegramId: { $nin: [...yesIds, ...ineligibleIds, ...p.no] }, status: 'matched' }, { $set: { meetupId: eventId, pending: 'built' } });
 
+  onCreated?.();
   const when = formatWhen(event.dateTime);
   for (const id of yesIds) {
+    if (+event.dateTime <= Date.now()) break;
     const text = id === host?.telegramId ? T.createdForHost(escapeHtml(event.title), when, escapeHtml(event.locationName)) : T.createdForYes(escapeHtml(event.title), when, escapeHtml(event.locationName));
     await sendWithButtons(id, text, [[{ text: T.openEvent, path: `?event=${eventId}` }]]);
   }
   const city = groupCityInfo(yesUsers);
   for (const id of adminIds()) {
+    if (+event.dateTime <= Date.now()) break;
     sendTelegramMessage(id, T.adminCreated(escapeHtml(event.title), when, yesIds.length, escapeHtml(city.cityName)), T.openEvent, `?event=${eventId}`);
   }
   return true;
@@ -260,7 +294,7 @@ const bestOption = (g: IWishGroup) => {
   let best = -1;
   let yes = 0;
   g.proposal!.options.forEach((o, i) => {
-    if (new Date(o.at).getTime() < Date.now() + 2 * HOUR) return;
+    if (!(+o.at >= Date.now() + 2 * HOUR)) return;
     if (o.yes.length > yes) {
       best = i;
       yes = o.yes.length;
@@ -287,8 +321,7 @@ export async function followUpProposals() {
     }
     // Порог набран (например, после снижения CONFIRM_MIN) или время вышло и есть хотя бы двое — собираем
     if (best >= 0 && (yes >= CONFIRM_MIN() || (age > WINNER_AFTER && yes >= 2))) {
-      const claimed = await WishGroup.findOneAndUpdate({ _id: g._id, status: 'open' }, { $set: { status: 'fulfilled' } }, { new: true });
-      if (claimed) await createEventFromProposal(claimed, best, age > WINNER_AFTER ? 2 : CONFIRM_MIN());
+      await createEventFromProposal(g, best, age > WINNER_AFTER ? 2 : CONFIRM_MIN());
       continue;
     }
     // «Пойду» только у одного: спрашиваем его, опубликовать ли сходку — остальные увидят и присоединятся
@@ -296,7 +329,7 @@ export async function followUpProposals() {
       await WishGroup.updateOne({ _id: g._id }, { $set: { 'proposal.soloAskedAt': new Date() } });
       const option = p.options[best];
       await sendWithButtons(option.yes[0], T.soloAsk(escapeHtml(await phraseFor(g.kind, g.sport)), formatWhen(option.at), escapeHtml(p.placeName), await groupSize(g._id)), [
-        [{ text: T.soloYesBtn, data: `prp:solo:${g._id}:${best}` }],
+        [{ text: T.soloYesBtn, data: slotButton('solo', g, best) }],
         [{ text: T.soloWaitBtn, data: `prp:wait:${g._id}` }]
       ]);
       continue;
@@ -310,6 +343,7 @@ export async function followUpProposals() {
       const what = escapeHtml(await phraseFor(g.kind, g.sport));
       const when = best >= 0 ? formatWhen(p.options[best].at) : '';
       const msg = await offerMessage(g);
+      if (!msg) continue;
       for (const id of silent) {
         await sendWithButtons(id, T.remind(yes, what, when, escapeHtml(p.placeName)), msg.rows);
         await new Promise((r) => setTimeout(r, 60));
@@ -368,7 +402,7 @@ export async function runProposals() {
         const when = shortWhen(new Date(o.at));
         for (const id of members.filter((m) => m !== o.by && !o.yes.includes(m))) {
           await sendWithButtons(id, T.ownNotify(escapeHtml(author?.firstName || 'Кто-то из группы'), what, formatWhen(new Date(o.at)), escapeHtml(p.placeName)), [
-            [{ text: T.ownGoBtn(when), data: `prp:yes:${g._id}:${idx}` }],
+            [{ text: T.ownGoBtn(when), data: slotButton('yes', g, idx) }],
             [{ text: T.ownBtn, data: `prp:own:${g._id}` }],
             [{ text: T.whoBtn, path: `?wishGroup=${g._id}` }]
           ]);
@@ -381,8 +415,9 @@ export async function runProposals() {
       const g = await WishGroup.findById(w.groupId);
       w.pending = null;
       await w.save();
-      if (!g || g.status !== 'open' || !g.proposal || !g.proposal.options.some((o) => o.at.getTime() > Date.now())) continue;
+      if (!g || g.status !== 'open' || !g.proposal) continue;
       const msg = await offerMessage(g);
+      if (!msg) continue;
       await sendWithButtons(w.telegramId, msg.html, msg.rows);
       await new Promise((r) => setTimeout(r, 60));
     }
@@ -425,13 +460,16 @@ export async function handleProposalCallback(query: any): Promise<boolean> {
     return true;
   }
 
-  const [, action, id, idxRaw] = data.split(':');
+  const [, action, id, idxRaw, stamp] = data.split(':');
   const g = mongoose.Types.ObjectId.isValid(id) ? await WishGroup.findById(id) : null;
   const inGroup = g ? await Wish.exists({ groupId: g._id, telegramId: fromId }) : null;
   if (!g || !g.proposal || !inGroup) return answer(T.gone), true;
   const idx = Number(idxRaw);
-  const option = action === 'yes' ? g.proposal.options[idx] : null;
-  if (action === 'yes' && !option) return answer(T.gone), true;
+  const option = g.proposal.options[idx];
+  if (action === 'yes' || action === 'solo') {
+    if (!Number.isInteger(idx) || !option || !(+option.at > Date.now())) return answer(T.gone), true;
+    if (stamp === undefined ? !!g.proposalRounds : stamp !== String(+option.at)) return answer(T.gone), true;
+  }
   const fromUser = action === 'yes' || action === 'solo' ? await User.findOne({ telegramId: fromId }).lean() : null;
   if (action === 'yes' || action === 'solo') {
     const accountError = joinAccountError(fromUser);
@@ -439,9 +477,9 @@ export async function handleProposalCallback(query: any): Promise<boolean> {
   }
 
   // Сходку уже собрали: «Пойду» на то же время — записываем, на другое — подсказываем
-  if (g.status === 'fulfilled' && g.meetupId && option) {
+  if (g.status === 'fulfilled' && g.meetupId && action === 'yes') {
     const ev = mongoose.Types.ObjectId.isValid(g.meetupId) ? await Event.findById(g.meetupId) : null;
-    if (!ev || !ev.isActive) return answer(T.gone), true;
+    if (!ev || !ev.isActive || !(+ev.dateTime > Date.now())) return answer(T.gone), true;
     if (ev.dateTime.getTime() !== new Date(option.at).getTime()) return answer(T.otherTime(formatWhen(ev.dateTime))), true;
     if (!ev.participants.some((p) => p.telegramId === fromId)) {
       const joined = await joinEvent(ev, fromUser, { id: fromId, first_name: query.from?.first_name }, { guests: 0, withKids: false });
@@ -469,9 +507,7 @@ export async function handleProposalCallback(query: any): Promise<boolean> {
     const picked = g.proposal.options[idx];
     // Публиковать может только тот, кто нажал «Пойду» на это время, и пока до него больше часа
     if (!picked?.yes.includes(fromId) || new Date(picked.at).getTime() < Date.now() + HOUR) return answer(T.gone), true;
-    const claimed = await WishGroup.findOneAndUpdate({ _id: g._id, status: 'open' }, { $set: { status: 'fulfilled' } }, { new: true });
-    if (!claimed) return answer(T.gone), true;
-    answer(await createEventFromProposal(claimed, idx, 1) ? T.soloDone : T.gone);
+    answer(await createEventFromProposal(g, idx, 1) ? T.soloDone : T.gone);
     return true;
   }
 
@@ -487,19 +523,18 @@ export async function handleProposalCallback(query: any): Promise<boolean> {
     return true;
   }
 
+  if (action !== 'yes') return answer(T.gone), true;
   const updated = await WishGroup.findOneAndUpdate(
-    { _id: g._id, status: 'open' },
+    openSlot(g, idx),
     { $addToSet: { [`proposal.options.${idx}.yes`]: fromId }, $pull: { 'proposal.no': fromId } },
     { new: true }
   );
-  if (!updated?.proposal) return answer(T.gone), true;
+  if (!updated?.proposal || !(+updated.proposal.options[idx].at > Date.now())) return answer(T.gone), true;
   const yes = updated.proposal.options[idx].yes.length;
-  answer(T.yesOk(yes, CONFIRM_MIN(), shortWhen(new Date(updated.proposal.options[idx].at))));
-  if (yes >= CONFIRM_MIN()) {
-    // Защита от двойного создания: забираем группу атомарно
-    const claimed = await WishGroup.findOneAndUpdate({ _id: g._id, status: 'open' }, { $set: { status: 'fulfilled' } }, { new: true });
-    if (claimed) await createEventFromProposal(claimed, idx, CONFIRM_MIN());
-  }
+  const minimum = CONFIRM_MIN();
+  const confirm = () => answer(T.yesOk(yes, minimum, shortWhen(option.at)));
+  if (yes < minimum) confirm();
+  else if (!(await createEventFromProposal(updated, idx, minimum, confirm))) answer(T.gone);
   return true;
 }
 
@@ -536,8 +571,8 @@ export async function handleOwnTimeReply(message: any): Promise<boolean> {
   // Такое время уже есть — просто «Пойду» на него
   const same = g.proposal.options.findIndex((o) => new Date(o.at).getTime() === at.getTime());
   if (same >= 0) {
-    await WishGroup.updateOne({ _id: g._id }, { $addToSet: { [`proposal.options.${same}.yes`]: fromId }, $pull: { 'proposal.no': fromId }, $unset: { [askKey]: 1 } });
-    await reply(T.ownExists(shortWhen(at)));
+    const vote = await WishGroup.updateOne(openSlot(g, same), { $addToSet: { [`proposal.options.${same}.yes`]: fromId }, $pull: { 'proposal.no': fromId }, $unset: { [askKey]: 1 } });
+    await reply(vote.matchedCount ? T.ownExists(shortWhen(at)) : T.gone);
     return true;
   }
   const updated = await WishGroup.findOneAndUpdate(

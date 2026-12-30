@@ -482,7 +482,7 @@ export async function sendPending() {
     // 2. «Сходку собрали»
     for (const w of await Wish.find({ pending: 'built' })) {
       const ev = w.meetupId && mongoose.Types.ObjectId.isValid(w.meetupId) ? await Event.findById(w.meetupId) : null;
-      if (ev && ev.isActive) {
+      if (ev && ev.isActive && +ev.dateTime > Date.now()) {
         await sendWithButtons(w.telegramId, T.built(escapeHtml(ev.title), formatWhen(ev.dateTime), escapeHtml(ev.locationName)), [
           [{ text: T.builtBtn, path: `?event=${ev._id}` }]
         ]);
