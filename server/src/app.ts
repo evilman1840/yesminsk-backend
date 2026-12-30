@@ -103,7 +103,7 @@ import { setupWishRoutes, startWishLoop, onMeetupFromWish, notifyWishersOfMeetup
 import { EVENT_MESSAGE_TEXTS, BOT_ACCESS_TEXTS, WAVE_GATE_TEXTS } from './texts';
 import { setupHelloRoutes, startHelloLoop } from './hello';
 import { Wish, WishGroup, WISH_WINDOWS, WishWindow } from './models/Wish';
-import { theirPreferencesAllow } from './preferences';
+import { discoveryPreferences, photoAccessAllowed } from './photoAccess';
 import { startNudgeLoop } from './nudges';
 import { startProposalLoop, setupProposalRoutes, fixAutoMeetupHosts } from './proposals';
 import { setupAccountRoutes } from './account';
@@ -1066,7 +1066,7 @@ app.post('/api/users/block', telegramAuthMiddleware as any, async (req: Authenti
 // 4. ПОЛЬЗОВАТЕЛИ РЯДОМ (ДЛЯ КАРТЫ И ЛЕНТЫ)
 // ==========================================
 // Кого показывать человеку на карте и в «Людях»: общий фильтр для списка и для счётчика
-function nearbyQuery(tgUser: { id: number }, currentUser: any, goal: any) {
+async function nearbyQuery(tgUser: { id: number }, currentUser: any, goal: any) {
   const query: any = {
     isProfileActive: true,
     hasAgreedToRules: true,
@@ -1091,7 +1091,7 @@ function nearbyQuery(tgUser: { id: number }, currentUser: any, goal: any) {
   }
 
   // Уважаем предпочтения других: не показываем меня тем, кто не хочет встречаться с моим полом или возрастом
-  query.$and = theirPreferencesAllow(currentUser);
+  query.$and = await discoveryPreferences(currentUser);
   // Не принял новую редакцию Соглашения за 2 недели — анкету не показываем
   Object.assign(query, legalVisibleQuery());
 
@@ -1243,10 +1243,10 @@ app.get('/api/users/nearby-count', telegramAuthMiddleware as any, async (req: Au
     const scopeAll = req.query.scope === 'all' || !!cities;
     const currentUser = await User.findOne(
       { telegramId: tgUser.id },
-      { blockedUsers: 1, skipped: 1, gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, avatarUrl: 1, photosHidden: 1, locationExact: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1, hasAgreedToRules: 1, openToSerious: 1 }
+      { telegramId: 1, blockedUsers: 1, skipped: 1, gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, avatarUrl: 1, photosHidden: 1, locationExact: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1, hasAgreedToRules: 1, openToSerious: 1 }
     ).lean();
     const cityStatus = await cityStatusForUser(currentUser);
-    const query = nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined);
+    const query = await nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined);
     if (req.query.surface === 'people') {
       const liked = await Reaction.find({ fromTelegramId: tgUser.id, type: 'like' }, { toTelegramId: 1 }).lean();
       if (liked.length) {
@@ -1287,7 +1287,7 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
     const scopeAll = req.query.scope === 'all' || !!cities;
     const currentUser = await User.findOne({ telegramId: tgUser.id });
     const cityStatus = await cityStatusForUser(currentUser);
-    const query = nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined);
+    const query = await nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined);
     const { and, maxKm } = peopleFilters(req.query, currentUser, tgUser.id);
     if (cities) and.push(cities);
     if (and.length) query.$and = [...(query.$and || []), ...and];
@@ -1484,7 +1484,9 @@ app.get('/api/users/:telegramId/public', telegramAuthMiddleware as any, peopleRe
     if (!Number.isFinite(targetId)) return res.sendStatus(404);
     const me = await User.findOne({ telegramId: req.telegramUser!.id });
     const target = await User.findOne(visibleUserQuery(me, targetId));
-    if (!target) return res.status(404).json({ error: 'Анкета скрыта или удалена' });
+    if (!target || !(await photoAccessAllowed(me, target))) {
+      return res.status(404).json({ error: 'Анкета скрыта или удалена' });
+    }
     const flags = await getReactionFlags(req.telegramUser!.id, [targetId]);
     res.json({
       ...formatPublicUser(target, me, flags.get(targetId)),
@@ -1514,7 +1516,7 @@ app.get('/api/wishes/kind/:kind/people', telegramAuthMiddleware as any, async (r
     const wishes = await Wish.find({ ...sameWish, ...exact, telegramId: { $ne: myId } }, { telegramId: 1 }).lean();
     const ids = [...new Set(wishes.map((w) => w.telegramId))];
     // Только те, чьи настройки «с кем хочу общаться» (пол, возраст) допускают меня
-    const rawPeople = await User.find({ ...visibleUserQuery(me, 0), telegramId: { $in: ids, $nin: me?.blockedUsers || [] }, $and: theirPreferencesAllow(me) })
+    const rawPeople = await User.find({ ...visibleUserQuery(me, 0), telegramId: { $in: ids, $nin: me?.blockedUsers || [] }, $and: await discoveryPreferences(me) })
       .sort({ lastActiveAt: -1 })
       .limit(150);
     const myAnchor = userAnchorLngLat(me);
@@ -1546,7 +1548,7 @@ app.get('/api/wishes/groups/:id/members', telegramAuthMiddleware as any, async (
     if (!group || !(await Wish.exists({ groupId: group._id, telegramId: myId }))) return res.sendStatus(404);
     const ids = (await Wish.find({ groupId: group._id, status: { $in: ['matched', 'fulfilled'] }, telegramId: { $ne: myId } }).lean()).map((w) => w.telegramId);
     const me = await User.findOne({ telegramId: myId });
-    const others = await User.find({ ...visibleUserQuery(me, 0), telegramId: { $in: ids, $nin: me?.blockedUsers || [] }, $and: theirPreferencesAllow(me) });
+    const others = await User.find({ ...visibleUserQuery(me, 0), telegramId: { $in: ids, $nin: me?.blockedUsers || [] }, $and: await discoveryPreferences(me) });
     const flags = await getReactionFlags(myId, others.map((u) => u.telegramId));
     res.json({
       kind: group.kind,

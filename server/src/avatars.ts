@@ -99,10 +99,10 @@ export async function syncAllEventAvatars() {
   }
 }
 
-// Исходник загруженного фото профиля
-export async function avatarBytes(telegramId: number): Promise<Buffer | null> {
-  const stored = await Avatar.findOne({ telegramId }, { data: 1 }).lean();
-  const m = stored?.data?.match(/^data:image\/[\w.+-]+;base64,(.+)$/s);
+// Для фильтра нужна именно та версия, которую хранит анкета.
+export async function avatarBytes(telegramId: number, version?: string): Promise<Buffer | null> {
+  const stored = await Avatar.findOne({ telegramId, ...(version === undefined ? {} : { v: version }) }, { data: 1 }).lean();
+  const m = stored?.data?.match(/^data:image\/(?:jpeg|png|webp);base64,(.+)$/s);
   return m ? Buffer.from(m[1], 'base64') : null;
 }
 

@@ -5,6 +5,7 @@ import { IUser } from './models/User';
 import { Reaction } from './models/Reaction';
 import { notifyWave } from './cityWave';
 import { escapeHtml } from './utils/telegramNotify';
+import { photoAccessAllowed } from './photoAccess';
 import { preferencesAllow } from './preferences';
 import { minskDayStart, waveQuota, markWaveLimitHit, WaveLimitError } from './waveLimit';
 import { noteIncomingWave } from './waveNotify';
@@ -49,7 +50,7 @@ export async function sendLike(
     Reaction.findOne({ fromTelegramId: target.telegramId, toTelegramId: me.telegramId, type: 'like' })
   ]);
   // Его настройки «с кем хочу общаться» меня не допускают — привет не передаём (если он сам передал мне 👋 — можно ответить)
-  if (!preferencesAllow(target, me) && !reverse) return null;
+  if (!reverse && (!preferencesAllow(target, me) || !(await photoAccessAllowed(me, target)))) return null;
   // Массовый привет не возвращает в «На связи» тех, кого я оттуда убрал
   if (previous?.type === 'dislike') return null;
   if (previous?.type === 'unmatch' && (opts.bulk || Date.now() - previous.updatedAt.getTime() < 24 * 60 * 60 * 1000)) return null;
