@@ -76,3 +76,54 @@ test('only Telegram avatar endpoints can be fetched, including redirects', async
   assert.ok(await availablePhoto(profile(1,telegram)));
   assert.deepEqual(calls,[telegram,telegram,cdn]);
 });
+
+test('Telegram .svg link: JPEG via telesco.pe is visible, Telegram letter is not', async t => {
+  const {publicAvatar, serveTelegramPhoto} = require('../dist/photoAccess');
+  const User = require('mongoose').model('User');
+  const original = 'https://t.me/i/userpic/320/sample.svg';
+  const user = profile(123, original);
+  const viewer = profile(321, await inline(32), true);
+  const jpeg = await sharp(await photo(320)).jpeg().toBuffer();
+  const letter = '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320"><text>A</text></svg>';
+  const cdn = 'https://cdn4.telesco.pe/file/sample.jpg';
+  let location = cdn;
+  let stored = user;
+  t.mock.method(User, 'findOne', query => {
+    assert.equal(query.telegramId, user.telegramId);
+    assert.deepEqual(query.photosHidden, {$ne:true});
+    return {lean:async()=>stored};
+  });
+  const fetch = t.mock.method(globalThis, 'fetch', async url => {
+    if(url.href === cdn) return new Response(jpeg);
+    if(url.href !== original) throw Error('unexpected destination');
+    return location ? new Response(null,{status:302, headers:{location}}) : new Response(letter);
+  });
+  assert.equal(publicAvatar(user,false), original);
+  assert.equal(publicAvatar({...user,photosHidden:true},true),'');
+  assert.match(publicAvatar(profile(123,'avatar:v1'),true),/\/avatar\?v=v1$/);
+  const url = new URL(publicAvatar(user,true));
+  assert.equal(url.href.includes('sample.svg'),false);
+  const version = url.pathname.split('/').pop();
+  const load = () => serveTelegramPhoto({params:{telegramId:'123',version}},{
+    set(){}, type(mime){assert.equal(mime,'image/jpeg')},
+    send(data){assert.deepEqual(data,jpeg);return 200}, sendStatus(status){return status}
+  });
+  assert.equal(await load(),200);
+  assert.equal(excludesProtected(await discoveryPreferences(user)),false);
+  assert.ok(await photoAccessAllowed(user,viewer));
+  assert.ok(await photoAccessAllowed(viewer,user));
+  location=null;
+  assert.equal(await load(),404);
+  assert.ok(excludesProtected(await discoveryPreferences(user)));
+  assert.equal(await photoAccessAllowed(user,viewer),false);
+  assert.equal(await photoAccessAllowed(viewer,user),false);
+  for (location of ['https://cdn4.telesco.pe.evil.invalid/file/x','https://cdn4.telesco.pe/other/x','http://cdn4.telesco.pe/file/x']) {
+    const before=fetch.mock.callCount();
+    assert.equal(await load(),404);
+    assert.equal(fetch.mock.callCount(),before+1);
+  }
+  stored=profile(123,telegram);
+  const before=fetch.mock.callCount();
+  assert.equal(await load(),404);
+  assert.equal(fetch.mock.callCount(),before);
+});

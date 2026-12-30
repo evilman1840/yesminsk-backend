@@ -50,15 +50,15 @@ export async function replaceOldStubAvatar() {
   }
 }
 
-const baseUrl = () => (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${process.env.PORT || 4000}`).replace(/\/+$/, '');
+export const avatarBaseUrl = () => (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${process.env.PORT || 4000}`).replace(/\/+$/, '');
 
 // Версия в ссылке — новое фото получит новую ссылку, старое можно кешировать надолго
 const version = (data: string) => crypto.createHash('md5').update(data).digest('hex').slice(0, 10);
 
 export function avatarFor(telegramId: number, avatarUrl?: string): string {
   if (!avatarUrl) return '';
-  if (avatarUrl.startsWith('avatar:')) return `${baseUrl()}/api/users/${telegramId}/avatar?v=${avatarUrl.slice(7)}`;
-  if (avatarUrl.startsWith('data:')) return `${baseUrl()}/api/users/${telegramId}/avatar?v=${version(avatarUrl)}`;
+  if (avatarUrl.startsWith('avatar:')) return `${avatarBaseUrl()}/api/users/${telegramId}/avatar?v=${avatarUrl.slice(7)}`;
+  if (avatarUrl.startsWith('data:')) return `${avatarBaseUrl()}/api/users/${telegramId}/avatar?v=${version(avatarUrl)}`;
   return avatarUrl;
 }
 

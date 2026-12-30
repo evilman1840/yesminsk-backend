@@ -103,7 +103,7 @@ import { setupWishRoutes, startWishLoop, onMeetupFromWish, notifyWishersOfMeetup
 import { EVENT_MESSAGE_TEXTS, BOT_ACCESS_TEXTS, WAVE_GATE_TEXTS } from './texts';
 import { setupHelloRoutes, startHelloLoop } from './hello';
 import { Wish, WishGroup, WISH_WINDOWS, WishWindow } from './models/Wish';
-import { discoveryPreferences, photoAccessAllowed } from './photoAccess';
+import { discoveryPreferences, photoAccessAllowed, publicAvatar, serveTelegramPhoto } from './photoAccess';
 import { startNudgeLoop } from './nudges';
 import { startProposalLoop, setupProposalRoutes, fixAutoMeetupHosts } from './proposals';
 import { setupAccountRoutes } from './account';
@@ -1377,7 +1377,7 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
       const detailById = new Map((detailDocs as any[]).map((d: any) => [d.telegramId, d]));
       const users = selected.map((u) => ({ ...u, ...(detailById.get(u.telegramId) || {}) }));
       formatted = users.map((u) => ({
-        ...formatPublicUser(u, currentUser, flags.get(u.telegramId)),
+        ...formatPublicUser(u, currentUser, flags.get(u.telegramId), Boolean(currentUser?.photoOnly)),
         _mapNoGallery: true
       }));
     } else {
@@ -1411,7 +1411,7 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
       const users = selected.map((u) => ({ ...u, ...(detailById.get(u.telegramId) || {}) }));
 
       formatted = users.map((u) => ({
-        ...formatPublicUser(u, currentUser, flags.get(u.telegramId)),
+        ...formatPublicUser(u, currentUser, flags.get(u.telegramId), Boolean(currentUser?.photoOnly)),
         ...(ctx ? { why: whyShown(u.telegramId, ctx), wishKinds: sharedKinds(u.telegramId, ctx) } : {}),
         sharedAnswers: sharedPeopleAnswers(currentUser?.questionnaire, u.questionnaire)
       }));
@@ -1603,7 +1603,7 @@ function activeLiveStatus(user: Pick<IUser, 'liveStatus'>) {
   return { want: status.want, offer: status.offer, expiresAt: status.expiresAt };
 }
 
-function formatPublicUser(u: any, currentUser: any, flags?: ReactionFlags) {
+function formatPublicUser(u: any, currentUser: any, flags?: ReactionFlags, checkTelegramPhoto = false) {
   // Не ставил точку сам — метка в его районе из анкеты, а не в центре Минска по умолчанию
   const fuzzyCoords = shownPoint(u) || [27.5615, 53.9045];
   const distanceMeters = metersBetween(currentUser, u) ?? 350;
@@ -1616,7 +1616,7 @@ function formatPublicUser(u: any, currentUser: any, flags?: ReactionFlags) {
     firstName: u.firstName,
     username: matchedUsername(currentUser, u, isMatch),
     // Жалоба «неприличное фото» — фото не показываем до решения модератора
-    avatarUrl: u.photosHidden ? '' : avatarFor(u.telegramId, u.avatarUrl),
+    avatarUrl: publicAvatar(u, checkTelegramPhoto),
     age: u.age,
     gender: u.gender,
     goal: u.goal,
@@ -3238,6 +3238,7 @@ setupAccountRoutes(app);
 // Люди предлагают места
 setupPlaceSuggestionRoutes(app);
 setupAvatarRoutes(app);
+app.get('/api/users/:telegramId/telegram-photo/:version', serveTelegramPhoto);
 setupProposalRoutes(app);
 
 // Афиша города из Telegram-каналов
