@@ -11,7 +11,8 @@ import { removeUserPhotos, removeEventPhotos } from './photoModeration';
 import { Report, REASONS, banUser, clearUser, clearEvent, removeEvent, unbanUser } from './moderation';
 import { LEGAL_VERSION } from './legalVersion';
 import { sendTelegramMessage, escapeHtml } from './utils/telegramNotify';
-import { supportPortrait } from './avatars';
+import { hasVisiblePhoto } from './preferences';
+import { memberPortrait, supportPortrait } from './avatars';
 import {
   Case,
   Grant,
@@ -449,7 +450,9 @@ export function setupSupport(app: Express, mode: 'live' | 'preview' = 'live') {
           await c.save();
           return res.json({ ok: true });
         }
-        const person = desk ? await User.findById(c.account, userFields).lean() : me;
+        const person = desk ? await User.findById(c.account, p.action === 'context'
+          ? { ...userFields, age: 1, ageConfirmed: 1, cityName: 1 }
+          : userFields).lean() : me;
         if (!person) return bad(res, 404);
         const report = c.report
           ? await Report.findOne({ _id: c.report, fromTelegramId: person.telegramId }).lean()
@@ -493,6 +496,11 @@ export function setupSupport(app: Express, mode: 'live' | 'preview' = 'live') {
           } else return bad(res);
           return res.json({ ok: true });
         }
+        const reportedUser = (telegramId: number) => ({
+          telegramId,
+          // A re-registered account is not the profile that was reported.
+          $or: [{ createdAt: { $lte: report?.createdAt } }, { createdAt: null }]
+        });
         if (p.action === 'context') {
           if (!root || !report) return bad(res);
           await audit('context', c._id);
@@ -504,8 +512,9 @@ export function setupSupport(app: Express, mode: 'live' | 'preview' = 'live') {
             report.targetType === 'event' && !ev
               ? null
               : await User.findOne(
-                  { telegramId: ev?.creator.telegramId || Number(report.targetId) },
-                  { ...userFields, bio: 1, hiddenByReports: 1 }
+                  reportedUser(ev?.creator.telegramId || Number(report.targetId)),
+                  { ...userFields, bio: 1, hiddenByReports: 1, age: 1, ageConfirmed: 1,
+                    cityName: 1, goals: 1, avatarUrl: 1, photos: 1 }
                 ).lean();
           const evidence =
             target && report.targetType === 'user'
@@ -524,6 +533,17 @@ export function setupSupport(app: Express, mode: 'live' | 'preview' = 'live') {
                   .lean()
               : [];
           return res.json({
+            reporter: { name: person.firstName || 'Участник', age: person.ageConfirmed ? person.age : undefined, city: person.cityName },
+            reason: REASONS[report.reason],
+            targetType: report.targetType,
+            profile: target ? {
+              age: target.ageConfirmed ? target.age : undefined,
+              city: target.cityName,
+              goals: target.goals,
+              photosHidden: !!target.photosHidden,
+              photoCount: target.photosHidden ? undefined : Number(hasVisiblePhoto(target)) + (target.photos?.length || 0),
+              portrait: hasVisiblePhoto(target) ? await memberPortrait(target._id).catch(() => '') : ''
+            } : undefined,
             photo: report.reason === 'photo',
             bio: target?.bio,
             hidden: target?.hiddenByReports,
@@ -548,7 +568,16 @@ export function setupSupport(app: Express, mode: 'live' | 'preview' = 'live') {
         for (const e of c.entries)
           if (e.by === 'helper' && e.author && !(String(e.author) in portraits))
             portraits[String(e.author)] = await supportPortrait(e.author).catch(() => '');
+        let complaint;
+        if (desk && root && report && c.topic === 'complaint') {
+          const event = report.targetType === 'event';
+          const name = event
+            ? (await Event.findById(report.targetId, 'title').lean())?.title
+            : (await User.findOne(reportedUser(Number(report.targetId)), 'firstName').lean())?.firstName;
+          complaint = { event, name, comment: report.comment };
+        }
         return res.json({
+          complaint,
           version: [c.size, c.teamRead, c.userRead, c.state].join(':'),
           ownerPortrait,
           canUnban: root && desk && person.isBanned && c.topic === 'appeal',

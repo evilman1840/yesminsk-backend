@@ -168,7 +168,22 @@ test(
     await req(103, { action: 'open', id: first.caseId }, 404);
     const ctx = { action: 'context', id: first.caseId };
     await req(103, ctx, 403);
-    assert.equal((await req(101, ctx)).target.name, 'Test103');
+    await req(102, ctx, 403);
+    await User.updateOne({ telegramId: 103 }, { $set: { bio: 'Target bio', cityName: 'Минск', avatarUrl: '', photos: [] } });
+    const threadRequest = { action: 'open', id: first.caseId };
+    assert.deepEqual((await req(101, { ...threadRequest, desk: true })).complaint,
+      { event: false, name: 'Test103', comment: report.comment });
+    assert.equal((await req(102, threadRequest)).complaint, undefined);
+    const details = await req(101, ctx);
+    assert.equal(details.reporter.name, 'Test102');
+    assert.equal(details.target.name, 'Test103');
+    assert.equal(details.targetType, 'user');
+    assert.equal(details.comment, report.comment);
+    assert.equal(details.reason, require('../dist/moderation').REASONS.boundary);
+    assert.equal(details.bio, 'Target bio');
+    assert.equal(details.profile.city, 'Минск');
+    assert.equal(details.profile.photoCount, 0);
+    assert.equal(details.profile.portrait, '');
     const separate = await req(101, message({ desk: true, to: String(users[2]._id), text: 'Привет' }));
     assert(!JSON.stringify(await req(103, { action: 'open', id: separate.id })).includes('private body'));
     await req(101, { ...grant, topics: ['question'], reply: true });
