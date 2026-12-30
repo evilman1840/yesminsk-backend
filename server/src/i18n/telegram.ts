@@ -64,7 +64,7 @@ export function telegramText(text: string) {
       const n = Number(digest[1]);
       const single = n % 10 === 1 && n % 100 !== 11;
       const few = n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14);
-      return `👋 <b>Сёння з табой ${single ? 'хоча' : 'хочуць'} пагутарыць яшчэ ${n} ${single ? 'чалавек' : few ? 'чалавекі' : 'чалавек'}</b>`;
+      return `👋 <b>Сёння ${single ? 'хоча' : 'хочуць'} камунікаваць з табой яшчэ ${n} ${single ? 'чалавек' : few ? 'чалавекі' : 'чалавек'}</b>`;
     }
     if (/^🕒 [а-я]+, \d+ [а-я]+/.test(line)) {
       return line.replace(/^🕒 ([а-я]+), (\d+) ([а-я]+)/, (raw, day, date, month) =>

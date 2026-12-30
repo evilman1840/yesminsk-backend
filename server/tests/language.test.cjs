@@ -80,7 +80,7 @@ test('Belarusian time suggestions use the same Minsk date as the Russian example
 
 test('multi-line notices preserve names and leave the original title intact',()=>{
   assert.equal(telegramText('🤝 <b>Вы на связи!</b>\n\nВы и <b>Анна</b> оба хотите пообщаться. Можно написать прямо сейчас!'),
-    '🤝 <b>Можна пісаць!</b>\n\n<b>Анна</b> таксама хоча пагутарыць. Напішы хоць зараз!');
+    '🤝 <b>Вы на сувязі!</b>\n\nВы і <b>Анна</b> хочаце камунікаваць. Можна напісаць ужо зараз!');
   assert.equal(telegramText('🕒 <b>Время сходки изменилось!</b>\n\n«Открыть чат» теперь пройдёт <b>19:00</b>.'),
     '🕒 <b>Час сустрэчы змяніўся!</b>\n\n«Открыть чат» адбудзецца <b>19:00</b>.');
   assert.match(telegramText('🕒 Когда тебе удобно погулять? Напиши день и время, например:\n• пятница 19:00'),/Калі табе зручна .*пятніца 19:00/s);
@@ -102,7 +102,7 @@ test('photo uploads localize only the caption for the recipient',async t=>{
 test('a standard wish and time window are localized without touching custom wishes',()=>{
   const {WISH_TEXTS} = require('../dist/texts');
   assert.match(telegramText(WISH_TEXTS.matchOne(5,'на кофе','на выходных')), /на каву на выхадных!/);
-  assert.match(telegramText(WISH_TEXTS.kindMeetup('погулять','В кино','19:00','Лес')), /Хочаш пагуляць\?.*<b>В кино<\/b>/s);
+  assert.match(telegramText(WISH_TEXTS.kindMeetup('погулять','В кино','19:00','Лес')), /Табе хацелася шпацыр, і якраз арганізавалі сустрэчу!.*<b>В кино<\/b>/s);
   assert.match(telegramText(WISH_TEXTS.kindMeetup('собрать пазл','Название','19:00','Лес')), /собрать пазл/);
 });
 test('quoted duel titles are translated in real invitation templates',()=>{
@@ -149,4 +149,43 @@ test('one language reviewer has no admin or support privileges and may switch ba
   assert.equal(telegramText('Показать на карте'),'Паказаць на мапе');
   assert.equal(telegramText('Открыть карту'),'Адкрыць мапу');
   assert.equal(catalog['онлайн на карту'],'анлайн на карту');
+});
+
+test('reviewed notification lines keep Telegram markup and recent map and donation terms',()=>{
+  assert.equal(telegramText('👋 <b>Сегодня с тобой хотят пообщаться ещё 22 человека</b>\n\nЗагляни, вдруг там кто-то с общими интересами.'),
+    '👋 <b>Сёння хочуць камунікаваць з табой яшчэ 22 чалавекі</b>\n\nПаглядзі, можа там хто-небудзь з агульнымі інтарэсамі.');
+  assert.equal(telegramText('👋 <b>Анна</b> передаёт тебе привет и хочет пообщаться!'),
+    '👋 <b>Анна</b> прывітае цябе і хоча камунікаваць!');
+  assert.equal(telegramText('Если передумается, напиши «отмена».'),'Калі перадумаеш, напішы «скасаваць».');
+  assert.equal(telegramText('Донат'),'Данат');
+  assert.equal(telegramText('На карте'),'На мапе');
+  assert.equal(telegramText('＋ Предложить своё'),'＋ Прапанаваць сваё');
+});
+test('the cancellation word in the reviewed time prompt works without losing earlier commands',async t=>{
+  const {WishGroup}=require('../dist/models/Wish');
+  const wishes=require('../dist/wishes');
+  const {handleOwnTimeReply}=require('../dist/proposals');
+  const {PROPOSAL_TEXTS}=require('../dist/texts');
+  const prompt=telegramText(PROPOSAL_TEXTS.ownAsk('на кофе'));
+  assert.equal(prompt.split('пятніца 19:00').length,2);
+  assert.match(prompt,/«скасаваць»/);
+  t.mock.method(WishGroup,'findOne',()=>({sort:async()=>({_id:'group',proposal:{}})}));
+  const update=t.mock.method(WishGroup,'updateOne',async()=>({}));
+  const send=t.mock.method(wishes,'sendWithButtons',async()=>{});
+  for(const text of ['Скасаваць','адмена','отмена']){
+    assert.equal(await handleOwnTimeReply({text,from:{id:42},chat:{id:42}}),true);
+  }
+  assert.equal(update.mock.callCount(),3);
+  assert.equal(send.mock.callCount(),3);
+  for(const call of send.mock.calls)assert.equal(call.arguments[1],PROPOSAL_TEXTS.ownCancelled);
+});
+
+test('messages distinguish a single recipient from everyone in the group',()=>{
+  const {WISH_TEXTS}=require('../dist/texts');
+  assert.equal(telegramText('в твоём районе собирают сходку'),'у тваім раёне арганізуюць сустрэчу');
+  const message=telegramText(WISH_TEXTS.matchOne(5,'на кофе','на выходных'));
+  assert.match(message,/Вас ужо 5, хто хоча на каву на выхадных!/);
+  assert.match(message,/Можа, арганізуеш сустрэчу\?/);
+  const wave=telegramText('Загляни в «Хотят пообщаться». Если тоже захочешь, нажми 👋, и сможете написать друг другу.');
+  assert.match(wave,/Калі таксама хочаш, націсні 👋, і вы зможаце напісаць адно аднаму/);
 });

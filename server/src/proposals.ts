@@ -556,7 +556,7 @@ export async function handleOwnTimeReply(message: any): Promise<boolean> {
   if (!g?.proposal) return false;
   const reply = (html: string) => sendWithButtons(message.chat.id, html, []);
 
-  if (/^(адмена|адмяніць|не трэба|перадумаў|перадумала|отмена|отменить|не надо|передумал)/i.test(text)) {
+  if (/^(адмена|адмяніць|скасаваць|не трэба|перадумаў|перадумала|отмена|отменить|не надо|передумал)/i.test(text)) {
     await WishGroup.updateOne({ _id: g._id }, { $unset: { [askKey]: 1 } });
     await reply(T.ownCancelled);
     return true;
