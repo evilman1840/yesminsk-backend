@@ -129,7 +129,7 @@ export async function sendTelegramPhoto(res: Response, fileId: string, small = f
 }
 
 // Полное фото (до 1000 px): из памяти, из базы или из Telegram
-async function getPhoto(fileId: string): Promise<{ type: string; body: Buffer } | null> {
+export async function getPhoto(fileId: string): Promise<{ type: string; body: Buffer } | null> {
   let item = cache.get(fileId);
   if (item) {
     // Свежие — в конец очереди

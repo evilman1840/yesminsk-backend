@@ -48,8 +48,11 @@ test(
     const url = 'http://127.0.0.1:' + server.address().port + '/api/';
     const send = global.fetch;
     const notices = [];
+    const telegramPhoto = 'https://t.me/i/userpic/320/test.svg';
+    const png = await require('sharp')({ create: { width: 64, height: 64, channels: 3, background: 'orange' } }).png().toBuffer();
     global.fetch = async (u, o) => {
       if (String(u).startsWith(url)) return send(u, o);
+      if (String(u) === telegramPhoto) return new Response(png, { headers: { 'content-type': 'image/png' } });
       notices.push(JSON.parse(o.body));
       return { ok: true, json: async () => ({ ok: true }) };
     };
@@ -184,8 +187,44 @@ test(
     assert.equal(details.profile.city, 'Минск');
     assert.equal(details.profile.photoCount, 0);
     assert.equal(details.profile.portrait, '');
+    const photo = { action: 'profilePhoto', id: first.caseId, side: 'target', index: 0 };
+    for (const actor of [102,103,104]) await req(actor, photo, 403);
+    await req(101, { ...photo, telegramId: 102 }, 400);
+    await req(101, { ...photo, index: 6 }, 400);
+    await req(101, { ...photo, id }, 403);
+    assert.deepEqual(await req(101, photo), { count: 0 });
+    assert(png.length > 100);
+    await mongoose.model('SmallPhoto').collection.insertOne({fileId: 'private_file', data: png});
+    const changePhotos = fields => User.updateOne({ telegramId: 103 }, { $set: fields });
+    await changePhotos({ avatarUrl: telegramPhoto, photos: ['private_file'] });
+    const main = await req(101, photo);
+    assert.equal(main.count, 2);
+    assert.equal(main.source, 'telegram');
+    assert.match(main.image, /^data:image\/webp;base64,/);
+    assert(!JSON.stringify(main).includes(telegramPhoto));
+    const other = await req(101, { ...photo, index: 1 });
+    assert.equal(other.source, 'extra');
+    assert.match(other.image, /^data:image\/webp;base64,/);
+    assert(!JSON.stringify(other).includes('private_file'));
+    await req(101, { ...photo, index: 2 }, 404);
+    await changePhotos({ photosHidden: true });
+    await req(101, photo, 404);
+    await changePhotos({ photosHidden: false, avatarUrl: '' });
+    assert.equal((await req(101, photo)).source, 'extra');
+    await changePhotos({ photos: [], avatarUrl: 'avatar:test' });
+    assert.deepEqual(await req(101, photo), { source: 'main', count: 1 });
+    await mongoose.model('Avatar').collection.insertOne({
+      telegramId: 103, v: 'test', data: 'data:image/png;base64,' + png.toString('base64')
+    });
+    const upload = await req(101, photo);
+    assert.equal(upload.source, 'main');
+    assert.match(upload.image, /^data:image\/webp;base64,/);
+    await changePhotos({ avatarUrl: '' });
     const separate = await req(101, message({ desk: true, to: String(users[2]._id), text: 'Привет' }));
     assert(!JSON.stringify(await req(103, { action: 'open', id: separate.id })).includes('private body'));
+    await changePhotos({ avatarUrl: telegramPhoto });
+    assert.equal((await req(101, { ...photo, side: 'member', id: separate.id })).source, 'telegram');
+    await changePhotos({ avatarUrl: '' });
     await req(101, { ...grant, topics: ['question'], reply: true });
     await req(104, { action: 'open', desk: true, id: separate.id }, 404);
     await req(104, { action: 'open', desk: true, id: first.caseId }, 404);

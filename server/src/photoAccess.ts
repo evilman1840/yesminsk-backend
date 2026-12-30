@@ -77,7 +77,7 @@ async function checkImage(id: number, address: string): Promise<Buffer | null> {
 }
 
 // Одновременные запросы карты, ленты и счётчика делят проверку. После неё результат не сохраняем.
-async function checkedBytes(user?: Profile | null): Promise<Buffer | null> {
+export async function checkedBytes(user?: Profile | null): Promise<Buffer | null> {
   if (!user?.telegramId || !user.avatarUrl || !hasVisiblePhoto(user)) return null;
   const key = user.telegramId + ':' + user.avatarUrl;
   const existing = pending.get(key);

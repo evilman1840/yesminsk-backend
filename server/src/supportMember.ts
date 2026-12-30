@@ -1,3 +1,7 @@
+import sharp from 'sharp';
+import { checkedBytes } from './photoAccess';
+import { hasVisiblePhoto } from './preferences';
+import { getPhoto, limited } from './utils/telegramFile';
 import { BanEvidence } from './models/BanEvidence';
 import { Types } from 'mongoose';
 import { memberPortrait } from './avatars';
@@ -5,6 +9,26 @@ import { Report, REASONS } from './moderation';
 import { User } from './models/User';
 import { DirectMessage } from './models/DirectMessage';
 import { Audit, Case } from './supportStore';
+
+// Only a case-derived account can be passed here. Never send photo URLs or file IDs.
+export async function inspectPhoto(account: Types.ObjectId, index: number) {
+  const user = await User.findById(account, 'telegramId avatarUrl photos photosHidden').lean();
+  if (!user || user.photosHidden) return null;
+  const main = hasVisiblePhoto(user);
+  const photos = (user.photos || []).slice(0, 5);
+  const count = Number(main) + photos.length;
+  if (!count) return { count };
+  if (index >= count) return null;
+  const first = main && index === 0;
+  const source = first ? (user.avatarUrl.startsWith('https://') ? 'telegram' : 'main') : 'extra';
+  const file = photos[index - Number(main)];
+  const bytes = first ? await checkedBytes(user) : (await getPhoto(file))?.body;
+  if (!bytes) return { count, source };
+  const image = await limited(() => sharp(bytes, { limitInputPixels: 16_000_000 })
+    .rotate().resize(1000, 1000, { fit: 'inside', withoutEnlargement: true })
+    .webp({ quality: 82 }).toBuffer());
+  return { count, source, image: 'data:image/webp;base64,' + image.toString('base64') };
+}
 
 type Request =
   { action: 'member' } | { action: 'reports'; before?: string } | { action: 'evidence'; report: string };

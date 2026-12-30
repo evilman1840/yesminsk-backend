@@ -1,4 +1,4 @@
-import { inspectMember } from './supportMember';
+import { inspectMember, inspectPhoto } from './supportMember';
 import { Express, Response } from 'express';
 import { Types } from 'mongoose';
 import { z } from 'zod';
@@ -78,6 +78,7 @@ const input = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('member'), id }),
   z.strictObject({ action: z.literal('reports'), id, before: id.optional() }),
   z.strictObject({ action: z.literal('evidence'), id, report: id }),
+  z.strictObject({ action: z.literal('profilePhoto'), id, side: z.enum(['member', 'target']), index: z.number().int().min(0).max(5) }),
   z.strictObject({ action: z.literal('context'), id })
 ]);
 const userFields = {
@@ -287,6 +288,7 @@ export function setupSupport(app: Express, mode: 'live' | 'preview' = 'live') {
           const result = await inspectMember(thread.account, p);
           return result ? res.json(result) : bad(res, 404);
         }
+        if (p.action === 'profilePhoto' && !root) return bad(res);
         if (!root && (p.action === 'moderate' || p.action === 'context')) return bad(res);
         const desk = 'desk' in p ? p.desk : true;
         if (desk && (!scopes.length || (!reply && ['send', 'status', 'read'].includes(p.action)))) return bad(res);
@@ -450,6 +452,11 @@ export function setupSupport(app: Express, mode: 'live' | 'preview' = 'live') {
           await c.save();
           return res.json({ ok: true });
         }
+        if (p.action === 'profilePhoto' && p.side === 'member') {
+          await audit('memberPhoto', c._id);
+          const photo = await inspectPhoto(c.account, p.index);
+          return photo ? res.json(photo) : bad(res, 404);
+        }
         const person = desk ? await User.findById(c.account, p.action === 'context'
           ? { ...userFields, age: 1, ageConfirmed: 1, cityName: 1 }
           : userFields).lean() : me;
@@ -501,9 +508,9 @@ export function setupSupport(app: Express, mode: 'live' | 'preview' = 'live') {
           // A re-registered account is not the profile that was reported.
           $or: [{ createdAt: { $lte: report?.createdAt } }, { createdAt: null }]
         });
-        if (p.action === 'context') {
+        if (p.action === 'context' || p.action === 'profilePhoto') {
           if (!root || !report) return bad(res);
-          await audit('context', c._id);
+          await audit(p.action, c._id);
           const ev =
             report.targetType === 'event'
               ? await Event.findById(report.targetId, 'title creator.telegramId').lean()
@@ -513,9 +520,13 @@ export function setupSupport(app: Express, mode: 'live' | 'preview' = 'live') {
               ? null
               : await User.findOne(
                   reportedUser(ev?.creator.telegramId || Number(report.targetId)),
-                  { ...userFields, bio: 1, hiddenByReports: 1, age: 1, ageConfirmed: 1,
+                  p.action === 'profilePhoto' ? { _id: 1 } : { ...userFields, bio: 1, hiddenByReports: 1, age: 1, ageConfirmed: 1,
                     cityName: 1, goals: 1, avatarUrl: 1, photos: 1 }
                 ).lean();
+          if (p.action === 'profilePhoto') {
+            const photo = target && await inspectPhoto(target._id, p.index);
+            return photo ? res.json(photo) : bad(res, 404);
+          }
           const evidence =
             target && report.targetType === 'user'
               ? await DirectMessage.find(
