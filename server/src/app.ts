@@ -103,6 +103,7 @@ import { setupWishRoutes, startWishLoop, onMeetupFromWish, notifyWishersOfMeetup
 import { EVENT_MESSAGE_TEXTS, BOT_ACCESS_TEXTS, WAVE_GATE_TEXTS } from './texts';
 import { setupHelloRoutes, startHelloLoop } from './hello';
 import { Wish, WishGroup, WISH_WINDOWS, WishWindow } from './models/Wish';
+import { searchPreferenceRules } from './preferences';
 import { discoveryPreferences, photoAccessAllowed, publicAvatar, serveTelegramPhoto } from './photoAccess';
 import { startNudgeLoop } from './nudges';
 import { startProposalLoop, setupProposalRoutes, fixAutoMeetupHosts } from './proposals';
@@ -1103,13 +1104,9 @@ async function nearbyQuery(tgUser: { id: number }, currentUser: any, goal: any) 
  * «50+» находил 4 человека из 50, «мужчины 26–35» — 49 из 482.
  * Параметры те же, что в шторке фильтров: gender, ages (через запятую), maxKm, who, available, recent, goesWith, myPrefs
  */
-const AGE_BUCKETS: Record<string, [number, number]> = { '18-25': [0, 25], '26-35': [26, 35], '36-50': [36, 50], '50+': [51, 200] };
 function peopleFilters(q: any, me: any, viewerId?: number): { and: any[]; maxKm: number } {
-  const and: any[] = [];
+  const and = searchPreferenceRules(q, me);
   const str = (v: any) => (typeof v === 'string' ? v : '');
-  if (['male', 'female'].includes(str(q.gender))) and.push({ gender: q.gender });
-  const ages = str(q.ages).split(',').filter((a) => AGE_BUCKETS[a]);
-  if (ages.length) and.push({ $or: ages.map((a) => ({ age: { $gte: AGE_BUCKETS[a][0], $lte: AGE_BUCKETS[a][1] } })) });
   if (q.who === 'locals') and.push({ isTourist: { $ne: true } });
   if (q.who === 'tourists') and.push({ isTourist: true });
   if (q.available === '1') and.push({ availableUntil: { $gt: new Date() } });
@@ -1154,12 +1151,6 @@ function peopleFilters(q: any, me: any, viewerId?: number): { and: any[]; maxKm:
         });
       }
     }
-  }
-  // «С кем хочу общаться» из моей анкеты (возраст 18-45 раньше сохранялся сам - не считаем его выбором)
-  if (q.myPrefs === '1' && me) {
-    if (['male', 'female'].includes(me.preferredGender)) and.push({ gender: me.preferredGender });
-    const r = me.preferredAgeRange;
-    if (r && !(r.min === 18 && r.max === 45) && !(r.min === 18 && r.max === 99)) and.push({ age: { $gte: r.min, $lte: r.max } });
   }
   const maxKm = [1, 3, 10].includes(Number(q.maxKm)) ? Number(q.maxKm) : 0;
   return { and, maxKm };
