@@ -68,6 +68,7 @@ import { DeletedAccountBan } from './models/DeletedAccountBan';
 import { checkStopWords, extrasText } from './stopWords';
 import { startPhraseDictionary } from './phraseDictionary';
 import { markInviteJoined, recordDirectInvite, ensureInvitedCounts, invitedCountOf } from './invites';
+import { cityIds, peopleCityFilter, visitsCity } from './peopleCities';
 import { inBelarusBounds, resolveEventCityFromLatLng } from './data/belarusCities';
 import {
   arePointsWithinMeters,
@@ -778,6 +779,12 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
     }
 
     let latLng = cleanLatLng(coordinates);
+    if (req.body?.frequentCityIds !== undefined) {
+      const ids = cityIds(req.body.frequentCityIds, 5);
+      if (!ids) return res.status(400).json({ error: 'Выбери до пяти городов из списка' });
+      updateData.frequentCityIds = ids.filter(id => id !== chosenCity?.cityId);
+    }
+
     // Если человек переключил город, а старые координаты остались в прежнем городе (> 40 км от нового центра) — переносим в выбранный город
     if (chosenCity) {
       const [cLng, cLat] = chosenCity.cityCenter;
@@ -1227,7 +1234,10 @@ async function appUsersCount() {
 app.get('/api/users/nearby-count', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const tgUser = req.telegramUser!;
-    const scopeAll = req.query.scope === 'all';
+    const peopleFeed = req.query.surface === 'people';
+    const cities = peopleFeed && req.query.peopleCities !== undefined ? peopleCityFilter(req.query.peopleCities) : null;
+    if (peopleFeed && req.query.peopleCities !== undefined && !cities) return res.status(400).json({ error: 'Проверь выбранные города' });
+    const scopeAll = req.query.scope === 'all' || !!cities;
     const currentUser = await User.findOne(
       { telegramId: tgUser.id },
       { blockedUsers: 1, skipped: 1, gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, avatarUrl: 1, photosHidden: 1, locationExact: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1, hasAgreedToRules: 1, openToSerious: 1 }
@@ -1242,15 +1252,16 @@ app.get('/api/users/nearby-count', telegramAuthMiddleware as any, async (req: Au
       }
     }
     const { and, maxKm } = peopleFilters(req.query, currentUser, tgUser.id);
+    if (cities) and.push(cities);
     if (and.length) query.$and = [...(query.$and || []), ...and];
     const myAnchor = userAnchorLngLat(currentUser);
     const cityMaxM = cityStatus.radiusKm * 1000;
     const total = scopeAll && !maxKm
       ? await User.countDocuments(query)
       : (
-          await User.find(query, { telegramId: 1, locationExact: 1, locationFuzzy: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1 }).lean()
+          await User.find(query, { telegramId: 1, frequentCityIds: 1, locationExact: 1, locationFuzzy: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1 }).lean()
         ).filter((u) => {
-          if (!scopeAll && !arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM)) return false;
+          if (!scopeAll && !(peopleFeed && visitsCity(u, cityStatus.cityId)) && !arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM)) return false;
           if (maxKm && (metersBetween(currentUser, u) ?? Infinity) > maxKm * 1000) return false;
           return true;
         }).length;
@@ -1267,14 +1278,17 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
   try {
     await Promise.all([ensureHostStats(), ensureInvitedCounts()]);
     const tgUser = req.telegramUser!;
-    const scopeAll = req.query.scope === 'all';
+    const peopleFeed = req.query.surface === 'people';
+    const cities = peopleFeed && req.query.peopleCities !== undefined ? peopleCityFilter(req.query.peopleCities) : null;
+    if (peopleFeed && req.query.peopleCities !== undefined && !cities) return res.status(400).json({ error: 'Проверь выбранные города' });
+    const scopeAll = req.query.scope === 'all' || !!cities;
     const currentUser = await User.findOne({ telegramId: tgUser.id });
     const cityStatus = await cityStatusForUser(currentUser);
     const query = nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined);
     const { and, maxKm } = peopleFilters(req.query, currentUser, tgUser.id);
+    if (cities) and.push(cities);
     if (and.length) query.$and = [...(query.$and || []), ...and];
-    const offset = Math.max(0, Math.min(3000, Math.floor(Number(req.query.offset)) || 0));
-    const peopleFeed = req.query.surface === 'people';
+    const offset = Math.max(0, Math.min(peopleFeed && scopeAll ? 100000 : 3000, Math.floor(Number(req.query.offset)) || 0));
     const requestedLimit = Math.floor(Number(req.query.limit));
     const pageLimit = Number.isFinite(requestedLimit) && requestedLimit > 0
       ? Math.max(1, Math.min(PEOPLE_PAGE, requestedLimit))
@@ -1294,13 +1308,19 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
     const rankFields = {
       ...RANK_USER_FIELDS,
       ...(plasterVisible ? PLASTER_RANK_FIELDS : {}),
-      ...(peopleFeed ? { openToCasual: 1 } : {})
+      ...(peopleFeed ? { openToCasual: 1, frequentCityIds: 1 } : {})
     };
     const myAnchor = userAnchorLngLat(currentUser);
     const cityMaxM = cityStatus.radiusKm * 1000;
     let candidates: any[];
     let rawHitLimit = false;
-    if (scopeAll) {
+    // Для широкой ленты ранжируем стабильными блоками, не обрезая страну до обзора карты.
+    const blockSize = Math.ceil(600 / pageLimit) * pageLimit;
+    const blockStart = peopleFeed && scopeAll && !maxKm ? Math.floor(offset / blockSize) * blockSize : 0;
+    if (peopleFeed && scopeAll) {
+      const cursor = User.find(query, rankFields).sort({ lastActiveAt: -1, _id: 1 });
+      candidates = await cursor.skip(blockStart).limit(maxKm ? RAW_CANDIDATES_LIMIT : blockSize).lean();
+    } else if (scopeAll) {
       // Для карты «🇧🇾 Вся Беларусь» обязательно берём жителей всех регионов + активных минчан, чтобы ни одно село не потерялось
       const [regions, capital] = await Promise.all([
         User.find({ ...query, cityId: { $exists: true, $nin: ['', 'minsk'] } }, rankFields).sort({ lastActiveAt: -1 }).limit(250).lean(),
@@ -1311,7 +1331,20 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
     } else {
       const raw = await User.find(query, rankFields).sort({ lastActiveAt: -1 }).limit(RAW_CANDIDATES_LIMIT).lean();
       rawHitLimit = raw.length >= RAW_CANDIDATES_LIMIT;
-      candidates = raw.filter((u) => arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM));
+      candidates = raw.filter((u) => (peopleFeed && visitsCity(u, cityStatus.cityId)) || arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM));
+      // Свежие анкеты столицы не должны вытеснять местных и тех, кто бывает в городе.
+      if (peopleFeed && rawHitLimit) {
+        const local = await User.find({
+          ...query,
+          $and: [...(query.$and || []), cityStatus.cityId === 'minsk'
+            ? { frequentCityIds: cityStatus.cityId }
+            : { $or: [{ cityId: cityStatus.cityId }, { frequentCityIds: cityStatus.cityId }] }]
+        }, rankFields).sort({ lastActiveAt: -1 }).limit(RAW_CANDIDATES_LIMIT).lean();
+        const seen = new Set(candidates.map(u => u.telegramId));
+        for (const u of local) {
+          if (!seen.has(u.telegramId) && (visitsCity(u, cityStatus.cityId) || arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM))) candidates.push(u);
+        }
+      }
     }
     if (maxKm) candidates = candidates.filter((u) => (metersBetween(currentUser, u) ?? Infinity) <= maxKm * 1000);
     // Тихая сортировка: кто жмёт 👋 всем подряд без ответа — после всех остальных (quietSort.ts)
@@ -1361,7 +1394,7 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
           )
         : quietLast(candidates, (u) => u.telegramId);
 
-      const selected = orderedCandidates.slice(offset, offset + pageLimit);
+      const selected = orderedCandidates.slice(offset - blockStart, offset - blockStart + pageLimit);
       // Догружаем фото, описания и Пластырь от Ани только для тех анкет, что реально попали в текущую порцию
       const detailFields = {
         ...DETAIL_USER_FIELDS,
@@ -1389,15 +1422,17 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
         total = candidates.length;
       } else {
         total = (
-          await User.find(query, { telegramId: 1, locationExact: 1, locationFuzzy: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1 }).lean()
+          await User.find(query, { telegramId: 1, frequentCityIds: 1, locationExact: 1, locationFuzzy: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1 }).lean()
         ).filter((u) => {
-          if (!scopeAll && !arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM)) return false;
-          if (maxKm && (metersBetween(currentUser, u) ?? Infinity) <= maxKm * 1000) return false;
+          if (!scopeAll && !(peopleFeed && visitsCity(u, cityStatus.cityId)) && !arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM)) return false;
+          if (maxKm && (metersBetween(currentUser, u) ?? Infinity) > maxKm * 1000) return false;
           return true;
         }).length;
       }
       const nowMs = Date.now();
-      const availableCount = candidates.filter((u) => u.availableUntil && new Date(u.availableUntil).getTime() > nowMs).length;
+      const availableCount = peopleFeed && scopeAll && !maxKm
+        ? await User.countDocuments({ ...query, $and: [...(query.$and || []), { availableUntil: { $gt: new Date(nowMs) } }] })
+        : candidates.filter((u) => u.availableUntil && new Date(u.availableUntil).getTime() > nowMs).length;
       return res.json({ users: formatted, total, availableCount, all: await appUsersCount(), cityStatus });
     }
 
@@ -1597,6 +1632,7 @@ function formatPublicUser(u: any, currentUser: any, flags?: ReactionFlags) {
     areaName: u.areaName,
     cityId: u.cityId || 'minsk',
     cityName: u.cityName || 'Минск',
+    frequentCityIds: u.frequentCityIds?.filter((id: string) => id !== (u.cityId || 'minsk')),
     isTourist: u.isTourist,
     coordinates: [fuzzyCoords[1], fuzzyCoords[0]], // [lat, lng]
     distanceMeters,

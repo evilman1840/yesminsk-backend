@@ -44,7 +44,7 @@ export type NavigationElement = keyof typeof NAVIGATION_LABELS;
 export const ELEMENTS = [
   ...(Object.keys(NAVIGATION_LABELS) as NavigationElement[]),
   'nav_map','nav_people','nav_meetups','nav_places','nav_news','nav_games','nav_profile',
-  'people_filters','people_want_now','meetup_create','meetup_join','person_wave','chat_open',
+  'people_filters','people_want_now','people_want_now_filters','meetup_create','meetup_join','person_wave','chat_open',
   'profile_save','profile_questionnaire','profile_help','profile_donate',
   'invite_continue','invite_later','map_donate','map_locate','donation_checkout','place_save','wish_create'
 ] as const;
@@ -127,7 +127,7 @@ export const ISKRA_ACTION_LABELS: Record<AnalyticsIskraAction,string> = {
 export const ELEMENT_LABELS: Record<AnalyticsElement,string> = {
  ...NAVIGATION_LABELS,
  nav_map:'Вкладка Карта',nav_people:'Вкладка Люди',nav_meetups:'Вкладка Сходки',nav_places:'Вкладка Места',nav_news:'Вкладка Новости',nav_games:'Вкладка Игры',nav_profile:'Вкладка Я',
- people_filters:'Фильтры людей',people_want_now:'Молния «Могу сейчас»',meetup_create:'Создать сходку',meetup_join:'Записаться на сходку',person_wave:'Отправить привет',chat_open:'Открыть переписку',
+ people_filters:'Фильтры людей',people_want_now:'Молния «Могу сейчас»',people_want_now_filters:'Молния в фильтрах',meetup_create:'Создать сходку',meetup_join:'Записаться на сходку',person_wave:'Отправить привет',chat_open:'Открыть переписку',
  profile_save:'Сохранить анкету',profile_questionnaire:'Подробные вопросы',profile_help:'Как работает приложение',profile_donate:'Поддержать проект',
  invite_continue:'Баннер: дополнить анкету',invite_later:'Баннер: позже',map_donate:'Донат на карте',map_locate:'Где я на карте',
  donation_checkout:'Перейти к оплате',place_save:'Сохранить место',wish_create:'Создать желание'

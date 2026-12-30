@@ -131,6 +131,7 @@ export interface IUser extends Document {
     coordinates: [number, number]; // [lng, lat]
   };
   locationManual?: boolean; // метку на карте человек поставил сам
+  frequentCityIds?: string[];
   cityId?: string;          // выбранный город или село Беларуси ('minsk', 'grodno', 'geo:53.6_23.8')
   cityNameBe?: string;
   cityName?: string;        // название города или села ('Минск', 'Гродно', 'д. Коробчицы')
@@ -175,7 +176,7 @@ export interface IUser extends Document {
   photosHidden?: boolean;    // жалоба «неприличное фото»: фото не показываем до решения модератора
   guideAbout?: string;    // что может показать
   // Уведомления о входящих 👋: день (по Минску), сколько написали сразу, сколько ждут вечерней сводки
-  waveNotify?: { day?: string; sent?: number; pending?: number; lastQueuedAt?: Date; digestDay?: string };
+  waveNotify?: { cityIntroAt?: Date; day?: string; sent?: number; pending?: number; lastQueuedAt?: Date; digestDay?: string };
   waveLimitDays?: string[]; // дни (по Минску, 'YYYY-MM-DD'), когда человек упёрся в дневной лимит 👋 — для /stats
   anyaPlaster?: IAnyaPlaster;
   anyaWeeklyPlan?: IAnyaWeeklyPlan;
@@ -257,6 +258,7 @@ const UserSchema = new Schema<IUser>(
       coordinates: { type: [Number], required: true }
     },
     locationManual: { type: Boolean, default: false },
+    frequentCityIds: { type: [String], default: undefined },
     cityId: { type: String, trim: true, index: { sparse: true } },
     cityName: { type: String, trim: true },
     cityNameBe: { type: String, trim: true, maxlength: 60, select: false },
@@ -324,6 +326,7 @@ const UserSchema = new Schema<IUser>(
     guideAbout: { type: String, maxlength: 140, default: '' },
     waveLimitDays: { type: [String], default: undefined },
     waveNotify: {
+      cityIntroAt: { type: Date },
       day: { type: String },
       sent: { type: Number },
       pending: { type: Number },

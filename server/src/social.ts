@@ -3,7 +3,8 @@ import { captureAnalytics } from './analytics';
 import { BUDDY_TEXTS as B } from './texts';
 import { IUser } from './models/User';
 import { Reaction } from './models/Reaction';
-import { sendTelegramMessage, escapeHtml } from './utils/telegramNotify';
+import { notifyWave } from './cityWave';
+import { escapeHtml } from './utils/telegramNotify';
 import { preferencesAllow } from './preferences';
 import { minskDayStart, waveQuota, markWaveLimitHit, WaveLimitError } from './waveLimit';
 import { noteIncomingWave } from './waveNotify';
@@ -113,7 +114,7 @@ export async function sendLike(
       const notify = async (to: IUser, other: IUser) => {
         const bridge = await matchBridgeLine(to, other).catch(() => null);
         const coin = coinLine(to.telegramId, first, `<b>${escapeHtml(other.firstName)}</b>`);
-        const otherLabel = `<b>${escapeHtml(other.firstName)}</b>`;
+        const otherLabel = `<b>${escapeHtml(other.firstName)}</b> (📍 ${escapeHtml(other.cityName || 'Минск')})`;
         await sendWithButtons(to.telegramId, `${B.matched(otherLabel)}${coin ? `\n\n${coin}` : ''}\n\n${bridge || B.bridgeAny}`, [
           [{ text: '💬 Открыть чат', path: helloPath(other.telegramId) }],
           [{ text: B.profileBtn, path: `?user=${other.telegramId}` }],
@@ -125,12 +126,7 @@ export async function sendLike(
       notify(me, target).catch(() => {});
     } else if (await noteIncomingWave(target.telegramId)) {
       // Первые 3 за день — сразу; дальше копим до вечерней сводки (waveNotify.ts)
-      sendTelegramMessage(
-        target.telegramId,
-        `👋 <b>${escapeHtml(me.firstName)}</b> передаёт тебе привет и хочет пообщаться${context ? ` ${escapeHtml(context)}` : ''}!\n\nЗагляни в «Хотят пообщаться». Если тоже захочешь, нажми 👋, и сможете написать друг другу.`,
-        'Посмотреть анкету',
-        `?user=${me.telegramId}`
-      );
+      void notifyWave(me, target, context).catch(() => {});
     }
   }
   return { isMatch, isNewLike, firstMove };
