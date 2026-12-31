@@ -129,6 +129,8 @@ export async function runNewYearMail(db: mongo.Db) {
   );
   if (!claimed.modifiedCount) return;
   let resumeAt = 0;
+  let previous = process.cpuUsage();
+  let measured = performance.now();
   while (
     Date.now() < end &&
     (await runs.findOne({
@@ -137,12 +139,21 @@ export async function runNewYearMail(db: mongo.Db) {
       until: { $gt: new Date() },
     }))
   ) {
+    // Leave headroom for interactive requests on the half-core Render instance.
+    const cpu = process.cpuUsage(previous);
+    const elapsed = performance.now() - measured;
+    previous = process.cpuUsage();
+    measured = performance.now();
+    if (elapsed > 1000 && (cpu.user + cpu.system) / (elapsed * 1000) > 0.32) {
+      await sleep(6000);
+      continue;
+    }
     const batch = await letters
       .find(
         { delivery: 'pending', expiresAt: { $gt: new Date() } },
         { projection: { _id: 1 } },
       )
-      .limit(80)
+      .limit(16)
       .toArray();
     if (!batch.length) {
       await runs.updateOne(
@@ -155,7 +166,7 @@ export async function runNewYearMail(db: mongo.Db) {
     let failed = false;
     for (const row of batch) {
       if (failed || resumeAt > Date.now()) break;
-      if (inFlight.size >= 8) await Promise.race(inFlight);
+      if (inFlight.size >= 3) await Promise.race(inFlight);
       if (failed || resumeAt > Date.now()) break;
       const task = sendLetter(db, row._id, call)
         .then((wait) => {
@@ -166,7 +177,7 @@ export async function runNewYearMail(db: mongo.Db) {
         })
         .finally(() => inFlight.delete(task));
       inFlight.add(task);
-      await sleep(50);
+      await sleep(260);
     }
     await Promise.all(inFlight);
     if (failed) throw Error('Mail batch interrupted');

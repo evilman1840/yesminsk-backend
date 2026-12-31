@@ -402,9 +402,29 @@ app.get('/api/cities/ranking', rateLimit({ name: 'рейтинг мест', wind
   }
 });
 
+// Share one thumbnail across the burst of holiday opens, never the recipient's letter.
+let authorPhoto: {until:number; image:Promise<string>} | undefined;
+function loadNewYearLetter(account:mongoose.Types.ObjectId, signed:string) {
+  return readLetter(mongoose.connection.db!, account, signed, () => {
+    if (!authorPhoto || Date.now() >= authorPhoto.until) {
+      const image = User.findOne({ username: /^evilman1840$/i, telegramId: { $in: adminIds() } }, { _id: 1 }).lean()
+        .then(author => author ? supportPortrait(author._id) : '').catch(() => '');
+      authorPhoto = {until: Date.now() + 60000, image};
+    }
+    return authorPhoto.image;
+  });
+}
+
 app.get('/api/users/me', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const tgUser = req.telegramUser!;
+    if (req.query.letter === 'ny2027') {
+      res.set('Cache-Control', 'private, no-store');
+      const reader = await User.findOne({telegramId:tgUser.id, hasAgreedToRules:true, isBanned:{$ne:true},
+        legalVersion:LEGAL_VERSION}, {_id:1}).lean();
+      const letter = reader && await loadNewYearLetter(reader._id, req.get('x-telegram-init-data') || '');
+      return res.json({newYearLetter:letter || null});
+    }
     let user = await User.findOne({ telegramId: tgUser.id }).select('+language +cityNameBe');
     if (user?.isBanned) return res.json({ telegramId: tgUser.id, isBanned: true, contactEnabled: contactEnabled() });
     if (!user && await DeletedAccountBan.exists({ _id: tgUser.id })) {
@@ -461,10 +481,7 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
     userObj.isAdmin = isAdmin(user.telegramId); // модератор: может удалять любые сходки
     if (userObj.isAdmin) userObj.newYearPreview = previewForAuthor(tgUser, req.get('x-telegram-init-data') || '', userObj.avatarUrl);
     if (!isDraft && userObj.hasAgreedToRules) {
-      const letter = await readLetter(mongoose.connection.db!, userObj._id, req.get('x-telegram-init-data') || '', async () => {
-        const author = await User.findOne({ username: /^evilman1840$/i, telegramId: { $in: adminIds() } }, { _id: 1 }).lean();
-        return author ? supportPortrait(author._id) : '';
-      }).catch(() => undefined);
+      const letter = await loadNewYearLetter(userObj._id, req.get('x-telegram-init-data') || '').catch(() => undefined);
       if (letter) {
         res.set('Cache-Control', 'private, no-store');
         userObj.newYearLetter = letter;
