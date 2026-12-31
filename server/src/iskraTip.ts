@@ -288,14 +288,14 @@ async function buildSnapshot(myId: number, recentTargetIds: string[] = []): Prom
     areaName
       ? User.countDocuments({
           telegramId: { $ne: myId },
-          isProfileActive: true,
+          isProfileActive: true, 'plusPreview.hidden': { $ne: true },
           profileCompleted: true,
           areaName
         })
       : Promise.resolve(0),
     User.countDocuments({
       telegramId: { $ne: myId },
-      isProfileActive: true,
+      isProfileActive: true, 'plusPreview.hidden': { $ne: true },
       profileCompleted: true,
       ...((me as any).cityId ? { cityId: (me as any).cityId } : {})
     }),

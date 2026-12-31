@@ -134,7 +134,7 @@ async function compute() {
     .sort((a, b) => b[1].month - a[1].month || b[1].monthPeople - a[1].monthPeople)
     .slice(0, MONTH_TOP * 2); // с запасом: часть анкет может быть скрыта или удалена
   const users = await User.find(
-    { telegramId: { $in: top.map(([id]) => id) }, isBanned: { $ne: true }, hiddenByReports: { $ne: true }, isProfileActive: { $ne: false } },
+    { telegramId: { $in: top.map(([id]) => id) }, isBanned: { $ne: true }, hiddenByReports: { $ne: true }, isProfileActive: { $ne: false }, 'plusPreview.hidden': { $ne: true } },
     { telegramId: 1, firstName: 1, avatarUrl: 1, photosHidden: 1 }
   ).lean();
   const userById = new Map(users.map((u) => [u.telegramId, u]));

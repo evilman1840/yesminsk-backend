@@ -132,8 +132,13 @@ function stableOffset(lng: number, lat: number, seed: number): [number, number] 
   return [Number((lng + (dLng * 180) / Math.PI).toFixed(6)), Number((lat + (dLat * 180) / Math.PI).toFixed(6))];
 }
 
-// Метка, которую видят другие. [lng, lat]
-export function shownPoint(u: any): [number, number] | null {
+export function hasPublicMarker(u: { mapHidden?: boolean; isProfileActive?: boolean; plusPreview?: { hidden?: boolean } } | null) {
+  return !!u && u.isProfileActive !== false && !u.mapHidden && !u.plusPreview?.hidden;
+}
+
+// Метка, которую видят другие. Только сам владелец может редактировать свою скрытую точку.
+export function shownPoint(u: any, owner = false): [number, number] | null {
+  if (!owner && !hasPublicMarker(u)) return null;
   const exact = u?.locationExact?.coordinates;
   const fuzzy = u?.locationFuzzy?.coordinates;
   if (!isMinskUser(u)) {
@@ -155,4 +160,11 @@ export function metersBetween(me: any, u: any): number | null {
   const a = realPoint(me);
   const b = shownPoint(u);
   return a && b ? calculateDistanceMeters(a[1], a[0], b[1], b[0]) : null;
+}
+
+// Не даём даже примерных координат и расстояния до скрытой метки, в том числе по прямой ссылке.
+export function publicMarkerFields(me: any, u: any) {
+  if (!hasPublicMarker(u)) return {};
+  const [lng, lat] = shownPoint(u) || [27.5615, 53.9045];
+  return { coordinates: [lat, lng], distanceMeters: metersBetween(me, u) ?? 350 };
 }

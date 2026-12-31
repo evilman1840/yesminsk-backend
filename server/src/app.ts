@@ -46,7 +46,7 @@ import { Event, EventCategory, IEvent, EVENT_TAGS, EVENT_CATEGORIES, SPLIT_CATEG
 import { Place } from './models/Place';
 import { EventTemplate } from './models/EventTemplate';
 import { obfuscateCoordinates, calculateDistanceMeters } from './utils/geoUtils';
-import { isKnownArea, metersBetween, realPoint, shownPoint, userCityCenter } from './utils/userLocation';
+import { isKnownArea, metersBetween, realPoint, shownPoint, userCityCenter, publicMarkerFields } from './utils/userLocation';
 import { Reaction, ReactionType } from './models/Reaction';
 import { sendLike, WaveBurstError, WaveReportPauseError } from './social';
 import { matchedUsername, meetupHostUsername } from './contactPrivacy';
@@ -101,6 +101,7 @@ import { setupInvitationMetrics, recordInvitationCreated } from './invitationMet
 import { setupMeetupMetricsRoutes } from './meetupMetrics';
 import { rankEvent, distanceTo, Viewer } from './eventRanking';
 import { assessPlaster, buildRankContext, scoreUser, whyShown, sharedKinds, orderForFeed, sharedPeopleAnswers } from './peopleRanking';
+import { setupPlusRoutes, hasPlusAccess, addPlusLooks, placeBoosts, recordBoostViews, canSeeHidden } from './plusAccess';
 import { PeopleSeen } from './models/PeopleSeen';
 import { cleanAudience, audienceError, audienceFeedQuery, audienceUsersQuery, audienceNote } from './eventAudience';
 import { setupPhotoRoutes, cleanPhotoIds, photoUrl } from './photos';
@@ -482,7 +483,7 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
     const real = realPoint(user);
     userObj.coordinates = real ? [real[1], real[0]] : [53.9045, 27.5615]; // [lat, lng]
     // Где тебя видят другие: смещённая метка или та, что поставил сам
-    const shown = shownPoint(user);
+    const shown = shownPoint(user, true);
     if (shown) userObj.shownCoordinates = [shown[1], shown[0]];
     userObj.locationManual = Boolean(user.locationManual);
     userObj.photos = (user.photos || []).map(photoUrl); // ещё фото в анкете — адресами
@@ -724,6 +725,7 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
       isTourist,
       avatarUrl,
       isProfileActive,
+      mapHidden,
       isGuide,
       guideAbout,
       photoOnly,
@@ -800,6 +802,15 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
       }
     }
     if (isProfileActive !== undefined) updateData.isProfileActive = Boolean(isProfileActive);
+    if (mapHidden !== undefined) {
+      if (typeof mapHidden !== 'boolean') return res.status(400).json({ error: 'Проверь видимость на карте' });
+      updateData.mapHidden = mapHidden;
+    }
+    // Новая команда вместо isProfileActive=true: старый сервер проигнорирует её и никого не раскроет.
+    if (req.body.resumeOffMap === true) {
+      updateData.isProfileActive = true;
+      updateData.mapHidden = true;
+    }
     if (isGuide !== undefined) updateData.isGuide = Boolean(isGuide);
     if (guideAbout !== undefined) updateData.guideAbout = String(guideAbout).slice(0, 140);
 
@@ -1117,9 +1128,11 @@ app.post('/api/users/block', telegramAuthMiddleware as any, async (req: Authenti
 // 4. ПОЛЬЗОВАТЕЛИ РЯДОМ (ДЛЯ КАРТЫ И ЛЕНТЫ)
 // ==========================================
 // Кого показывать человеку на карте и в «Людях»: общий фильтр для списка и для счётчика
-async function nearbyQuery(tgUser: { id: number }, currentUser: any, goal: any) {
+async function nearbyQuery(tgUser: { id: number }, currentUser: any, goal: any, peopleFeed = false) {
   const query: any = {
     isProfileActive: true,
+    ...(!peopleFeed ? { mapHidden: { $ne: true } } : {}),
+    'plusPreview.hidden': { $ne: true },
     hasAgreedToRules: true,
     age: { $gte: 18, $lte: 99, $mod: [1, 0] },
     profileCompleted: true, // пока человек не указал возраст и интересы, анкету не показываем
@@ -1214,6 +1227,7 @@ const RAW_CANDIDATES_LIMIT = 3500;
 // Лёгкие поля для гео-отбора и ранжирования (без длинных массивов фото, закладок пластыря и описаний гида):
 // у активных пользователей сотни записей в skipped/blockedUsers, а тексты пластыря тяжёлые — не тянем их на все 3500 анкет
 const RANK_USER_FIELDS = {
+  mapHidden: 1,
   telegramId: 1, avatarUrl: 1, age: 1, gender: 1, goal: 1, goals: 1, goesWith: 1, isBuddy: 1, bio: 1,
   areaName: 1, cityId: 1, cityName: 1, cityCenter: 1, questionnaire: 1, availableUntil: 1, liveStatus: 1,
   lastActiveAt: 1, createdAt: 1, locationExact: 1, locationFuzzy: 1, locationManual: 1, openToSerious: 1
@@ -1237,6 +1251,7 @@ const PLASTER_RANK_FIELDS = {
 
 // Полные поля карточки для ленты «Люди» — догружаются вторым коротким запросом ТОЛЬКО для тех 25–30 анкет, которые попали в срез
 const DETAIL_USER_FIELDS = {
+  mapHidden: 1,
   telegramId: 1, firstName: 1, username: 1, hasAgreedToRules: 1, photos: 1, photosHidden: 1,
   customGoal: 1, isEmpath: 1, isSupporter: 1, ventUntil: 1, isProfileActive: 1,
   isTourist: 1, isGuide: 1, guideAbout: 1
@@ -1244,6 +1259,7 @@ const DETAIL_USER_FIELDS = {
 
 // Облегчённые поля для 300 кружков на «Карте» (без галереи доп. фото, текстов гида и тяжёлого пластыря — они подтягиваются по тапу)
 const MAP_DETAIL_USER_FIELDS = {
+  mapHidden: 1,
   telegramId: 1, firstName: 1, username: 1, hasAgreedToRules: 1, photosHidden: 1,
   customGoal: 1, isEmpath: 1, isSupporter: 1, ventUntil: 1, isProfileActive: 1,
   isTourist: 1, isGuide: 1
@@ -1275,6 +1291,14 @@ async function appUsersCount() {
   return appUsersCache.n;
 }
 
+// У скрытой метки проверяем только указанный город и частые поездки.
+// Даже числом результатов не выдаём расстояние до человека.
+function withinCity(u: any, cityId: string, anchor: [number, number], radius: number, people: boolean) {
+  if (people && visitsCity(u, cityId)) return true;
+  if (u.mapHidden) return people && (u.cityId || 'minsk') === cityId;
+  return arePointsWithinMeters(anchor, userAnchorLngLat(u), radius);
+}
+
 // Сколько анкет видно человеку всего (на карту приходят только самые активные)
 app.get('/api/users/nearby-count', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -1288,7 +1312,7 @@ app.get('/api/users/nearby-count', telegramAuthMiddleware as any, async (req: Au
       { telegramId: 1, blockedUsers: 1, skipped: 1, gender: 1, age: 1, preferredGender: 1, preferredAgeRange: 1, photoOnly: 1, avatarUrl: 1, photosHidden: 1, locationExact: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1, hasAgreedToRules: 1, openToSerious: 1 }
     ).lean();
     const cityStatus = await cityStatusForUser(currentUser);
-    const query = await nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined);
+    const query = await nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined, peopleFeed);
     if (req.query.surface === 'people') {
       const liked = await Reaction.find({ fromTelegramId: tgUser.id, type: 'like' }, { toTelegramId: 1 }).lean();
       if (liked.length) {
@@ -1304,9 +1328,9 @@ app.get('/api/users/nearby-count', telegramAuthMiddleware as any, async (req: Au
     const total = scopeAll && !maxKm
       ? await User.countDocuments(query)
       : (
-          await User.find(query, { telegramId: 1, frequentCityIds: 1, locationExact: 1, locationFuzzy: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1 }).lean()
+          await User.find(query, { telegramId: 1, mapHidden: 1, frequentCityIds: 1, locationExact: 1, locationFuzzy: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1 }).lean()
         ).filter((u) => {
-          if (!scopeAll && !(peopleFeed && visitsCity(u, cityStatus.cityId)) && !arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM)) return false;
+          if (!scopeAll && !withinCity(u, cityStatus.cityId, myAnchor, cityMaxM, peopleFeed)) return false;
           if (maxKm && (metersBetween(currentUser, u) ?? Infinity) > maxKm * 1000) return false;
           return true;
         }).length;
@@ -1319,6 +1343,45 @@ app.get('/api/users/nearby-count', telegramAuthMiddleware as any, async (req: Au
 
 const peopleReadLimit = rateLimit({ name: 'анкеты людей', windowMs: 60 * 1000, max: 45 });
 
+import { plusSearchInput, searchConditions, searchFields, selectIntroductions } from './plusSearch';
+
+app.post('/api/plus/search', telegramAuthMiddleware as any, peopleReadLimit, async (req: AuthenticatedRequest, res: Response) => {
+  res.set('Cache-Control', 'private, no-store');
+  try {
+    const tgUser = req.telegramUser!;
+    if (!(await hasPlusAccess(tgUser.id))) return res.sendStatus(403);
+    const parsed = plusSearchInput.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Проверь условия поиска' });
+    const me = await User.findOne({
+      telegramId: tgUser.id, hasAgreedToRules: true, profileCompleted: true,
+      isBanned: { $ne: true }, hiddenByReports: { $ne: true }, ...legalVisibleQuery()
+    });
+    if (!me || !validProfileAge(me.age)) return res.sendStatus(403);
+    const now = Date.now();
+    const [query, reactions, wishes, seen] = await Promise.all([
+      nearbyQuery(tgUser, me, undefined, true),
+      Reaction.find({ $or: [{ fromTelegramId: tgUser.id }, { toTelegramId: tgUser.id }] }, { fromTelegramId: 1, toTelegramId: 1 }).lean(),
+      Wish.find({ telegramId: tgUser.id, status: { $in: ['active', 'matched'] }, windowEnd: { $gt: new Date(now) } }, { kind: 1, sport: 1 }).lean(),
+      PeopleSeen.distinct('userId', { viewerId: tgUser.id, lastSeenAt: { $gte: new Date(now - 30 * DAY) } })
+    ]);
+    const reacted = reactions.map(r => r.fromTelegramId === tgUser.id ? r.toTelegramId : r.fromTelegramId);
+    // Добавляем условия, не затирая исключения и ограничения обычной ленты.
+    query.$and.push(...searchConditions(me, now), { telegramId: { $nin: reacted } });
+    const fields = me.openToSerious ? { ...searchFields, openToSerious: 1 } : searchFields;
+    const pool = await User.find(query, fields).sort({ lastActiveAt: -1 }).limit(RAW_CANDIDATES_LIMIT + 1).lean();
+    const limited = pool.length > RAW_CANDIDATES_LIMIT;
+    if (limited) pool.pop();
+    const result = selectIntroductions(me, pool, wishes, new Set(seen), parsed.data, now, isQuiet);
+    const cards = result.cards.map(({ telegramId, ...card }) => {
+      const p = pool.find(u => u.telegramId === telegramId)!;
+      return { ...card, user: { telegramId, firstName: p.firstName, age: p.age, avatarUrl: publicAvatar(p, Boolean(me.photoOnly)) } };
+    });
+    res.json({ ...result, cards, limited });
+  } catch {
+    res.status(500).json({ error: 'Не получилось собрать подборку' });
+  }
+});
+
 app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, async (req: AuthenticatedRequest, res: Response) => {
   try {
     await Promise.all([ensureHostStats(), ensureInvitedCounts()]);
@@ -1329,7 +1392,7 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
     const scopeAll = req.query.scope === 'all' || !!cities;
     const currentUser = await User.findOne({ telegramId: tgUser.id });
     const cityStatus = await cityStatusForUser(currentUser);
-    const query = await nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined);
+    const query = await nearbyQuery(tgUser, currentUser, typeof req.query.goal === 'string' ? req.query.goal : undefined, peopleFeed);
     const { and, maxKm } = peopleFilters(req.query, currentUser, tgUser.id);
     if (cities) and.push(cities);
     if (and.length) query.$and = [...(query.$and || []), ...and];
@@ -1376,7 +1439,7 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
     } else {
       const raw = await User.find(query, rankFields).sort({ lastActiveAt: -1 }).limit(RAW_CANDIDATES_LIMIT).lean();
       rawHitLimit = raw.length >= RAW_CANDIDATES_LIMIT;
-      candidates = raw.filter((u) => (peopleFeed && visitsCity(u, cityStatus.cityId)) || arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM));
+      candidates = raw.filter(u => withinCity(u, cityStatus.cityId, myAnchor, cityMaxM, peopleFeed));
       // Свежие анкеты столицы не должны вытеснять местных и тех, кто бывает в городе.
       if (peopleFeed && rawHitLimit) {
         const local = await User.find({
@@ -1387,7 +1450,7 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
         }, rankFields).sort({ lastActiveAt: -1 }).limit(RAW_CANDIDATES_LIMIT).lean();
         const seen = new Set(candidates.map(u => u.telegramId));
         for (const u of local) {
-          if (!seen.has(u.telegramId) && (visitsCity(u, cityStatus.cityId) || arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM))) candidates.push(u);
+          if (!seen.has(u.telegramId) && withinCity(u, cityStatus.cityId, myAnchor, cityMaxM, true)) candidates.push(u);
         }
       }
     }
@@ -1413,11 +1476,11 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
         ...(plasterVisible ? { anyaPlaster: 1 } : {})
       };
       const [detailDocs, flags] = await Promise.all([
-        selectedIds.length ? User.find({ telegramId: { $in: selectedIds } }, mapDetailFields).lean() : Promise.resolve([]),
+        selectedIds.length ? User.find({ $and: [query, { telegramId: { $in: selectedIds } }] }, mapDetailFields).lean() : Promise.resolve([]),
         getReactionFlags(tgUser.id, selectedIds)
       ]);
       const detailById = new Map((detailDocs as any[]).map((d: any) => [d.telegramId, d]));
-      const users = selected.map((u) => ({ ...u, ...(detailById.get(u.telegramId) || {}) }));
+      const users = selected.filter(u => detailById.has(u.telegramId)).map(u => ({ ...u, ...detailById.get(u.telegramId) }));
       formatted = users.map((u) => ({
         ...formatPublicUser(u, currentUser, flags.get(u.telegramId), Boolean(currentUser?.photoOnly)),
         _mapNoGallery: true
@@ -1439,6 +1502,7 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
           )
         : quietLast(candidates, (u) => u.telegramId);
 
+      await placeBoosts(tgUser.id, orderedCandidates, u => Boolean(quietFlag(u)), offset - blockStart, pageLimit);
       const selected = orderedCandidates.slice(offset - blockStart, offset - blockStart + pageLimit);
       // Догружаем фото, описания и Пластырь от Ани только для тех анкет, что реально попали в текущую порцию
       const detailFields = {
@@ -1447,10 +1511,10 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
       };
       const selectedIds = selected.map((u) => u.telegramId);
       const detailDocs = selectedIds.length
-        ? await User.find({ telegramId: { $in: selectedIds } }, detailFields).lean()
+        ? await User.find({ $and: [query, { telegramId: { $in: selectedIds } }] }, detailFields).lean()
         : [];
       const detailById = new Map(detailDocs.map((d: any) => [d.telegramId, d]));
-      const users = selected.map((u) => ({ ...u, ...(detailById.get(u.telegramId) || {}) }));
+      const users = selected.filter(u => detailById.has(u.telegramId)).map(u => ({ ...u, ...detailById.get(u.telegramId) }));
 
       formatted = users.map((u) => ({
         ...formatPublicUser(u, currentUser, flags.get(u.telegramId), Boolean(currentUser?.photoOnly)),
@@ -1459,6 +1523,7 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
       }));
     }
 
+    if (peopleFeed) await addPlusLooks(tgUser.id, formatted);
     if (withMeta) {
       let total: number;
       if (scopeAll && !maxKm) {
@@ -1467,9 +1532,9 @@ app.get('/api/users/nearby', telegramAuthMiddleware as any, peopleReadLimit, asy
         total = candidates.length;
       } else {
         total = (
-          await User.find(query, { telegramId: 1, frequentCityIds: 1, locationExact: 1, locationFuzzy: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1 }).lean()
+          await User.find(query, { telegramId: 1, mapHidden: 1, frequentCityIds: 1, locationExact: 1, locationFuzzy: 1, areaName: 1, cityId: 1, cityName: 1, cityCenter: 1 }).lean()
         ).filter((u) => {
-          if (!scopeAll && !(peopleFeed && visitsCity(u, cityStatus.cityId)) && !arePointsWithinMeters(myAnchor, userAnchorLngLat(u), cityMaxM)) return false;
+          if (!scopeAll && !withinCity(u, cityStatus.cityId, myAnchor, cityMaxM, peopleFeed)) return false;
           if (maxKm && (metersBetween(currentUser, u) ?? Infinity) > maxKm * 1000) return false;
           return true;
         }).length;
@@ -1498,6 +1563,7 @@ app.post('/api/users/seen', telegramAuthMiddleware as any, async (req: Authentic
     const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter((n: number) => Number.isSafeInteger(n) && n !== viewerId))].slice(0, 50) as number[];
     if (ids.length) {
       const now = new Date();
+      await recordBoostViews(viewerId, ids).catch(() => undefined);
       await PeopleSeen.bulkWrite(ids.map((userId) => ({ updateOne: { filter: { viewerId, userId }, update: { $inc: { count: 1 }, $set: { lastSeenAt: now } }, upsert: true } })), { ordered: false });
     }
     res.sendStatus(204);
@@ -1507,7 +1573,8 @@ app.post('/api/users/seen', telegramAuthMiddleware as any, async (req: Authentic
 });
 
 // Можно ли мне видеть эту анкету: не забанен, не скрыт после жалоб, никто никого не заблокировал
-const visibleUserQuery = (me: any, targetId: number) => ({
+const visibleUserQuery = (me: any, targetId: number, revealed = false) => ({
+  ...(!revealed ? { 'plusPreview.hidden': { $ne: true } } : {}),
   telegramId: targetId,
   hasAgreedToRules: true,
   profileCompleted: true,
@@ -1525,15 +1592,23 @@ app.get('/api/users/:telegramId/public', telegramAuthMiddleware as any, peopleRe
     const targetId = Number(req.params.telegramId);
     if (!Number.isFinite(targetId)) return res.sendStatus(404);
     const me = await User.findOne({ telegramId: req.telegramUser!.id });
-    const target = await User.findOne(visibleUserQuery(me, targetId));
+    const viewer = req.telegramUser!.id;
+    const fromPlus = req.query.from === 'plus';
+    res.set('Cache-Control', 'private, no-store');
+    if (fromPlus && (!me || !(await hasPlusAccess(viewer)))) return res.sendStatus(403);
+    const target = await User.findOne(fromPlus
+      ? { $and: [await nearbyQuery(req.telegramUser!, me, undefined, true), ...searchConditions(me!, Date.now()), { telegramId: targetId }] }
+      : visibleUserQuery(me, targetId, await canSeeHidden(viewer, targetId))).select('+plusPreview');
     if (!target || !(await photoAccessAllowed(me, target))) {
       return res.status(404).json({ error: 'Анкета скрыта или удалена' });
     }
     const flags = await getReactionFlags(req.telegramUser!.id, [targetId]);
-    res.json({
+    const card = {
       ...formatPublicUser(target, me, flags.get(targetId)),
       sharedAnswers: sharedPeopleAnswers(me?.questionnaire, target.questionnaire)
-    });
+    };
+    await addPlusLooks(req.telegramUser!.id, [card]);
+    res.json(card);
   } catch {
     res.status(500).json({ error: 'Не удалось загрузить анкету' });
   }
@@ -1563,7 +1638,7 @@ app.get('/api/wishes/kind/:kind/people', telegramAuthMiddleware as any, async (r
       .limit(150);
     const myAnchor = userAnchorLngLat(me);
     const radius = (await cityStatusForUser(me)).radiusKm * 1000;
-    const people = rawPeople.filter((u) => arePointsWithinMeters(myAnchor, userAnchorLngLat(u), radius)).slice(0, 100);
+    const people = rawPeople.filter(u => withinCity(u, me?.cityId || 'minsk', myAnchor, radius, true)).slice(0, 100);
     const mine = await Wish.findOne({ ...sameWish, ...exact, telegramId: myId }).lean();
     const group = mine?.groupId ? await WishGroup.findById(mine.groupId, { status: 1, meetupId: 1 }).lean() : null;
     const flags = await getReactionFlags(myId, people.map((u) => u.telegramId));
@@ -1647,8 +1722,6 @@ function activeLiveStatus(user: Pick<IUser, 'liveStatus'>) {
 
 function formatPublicUser(u: any, currentUser: any, flags?: ReactionFlags, checkTelegramPhoto = false) {
   // Не ставил точку сам — метка в его районе из анкеты, а не в центре Минска по умолчанию
-  const fuzzyCoords = shownPoint(u) || [27.5615, 53.9045];
-  const distanceMeters = metersBetween(currentUser, u) ?? 350;
 
   const isMatch = Boolean(flags?.isMatch);
 
@@ -1684,8 +1757,7 @@ function formatPublicUser(u: any, currentUser: any, flags?: ReactionFlags, check
     cityName: u.cityName || 'Минск',
     frequentCityIds: u.frequentCityIds?.filter((id: string) => id !== (u.cityId || 'minsk')),
     isTourist: u.isTourist,
-    coordinates: [fuzzyCoords[1], fuzzyCoords[0]], // [lat, lng]
-    distanceMeters,
+    ...publicMarkerFields(currentUser, u),
     iLiked: Boolean(flags?.iLiked),
     likedMe: Boolean(flags?.likedMe),
     isMatch,
@@ -1725,9 +1797,9 @@ app.post('/api/reactions', telegramAuthMiddleware as any, async (req: Authentica
 
     const [me, target] = await Promise.all([
       User.findOne({ telegramId: tgUser.id }),
-      User.findOne({ telegramId: targetId })
+      User.findOne({ telegramId: targetId }).select('+plusPreview')
     ]);
-    if (!me || !target) {
+    if (!me || !target || (type === 'like' && target.plusPreview?.hidden && !(await canSeeHidden(tgUser.id, targetId)))) {
       return res.status(404).json({ error: 'Пользователь не найден' });
     }
 
@@ -1881,7 +1953,7 @@ app.get('/api/reactions/inbox', telegramAuthMiddleware as any, async (req: Authe
     const blocked = new Set(me?.blockedUsers || []);
 
     const likerIds = likesToMe.map((r) => r.fromTelegramId).filter((id) => !blocked.has(id));
-    const likers = await User.find({ telegramId: { $in: likerIds }, blockedUsers: { $ne: tgUser.id }, isBanned: { $ne: true } });
+    const likers = await User.find({ telegramId: { $in: likerIds }, blockedUsers: { $ne: tgUser.id }, isBanned: { $ne: true } }).select('+plusPreview');
     const likerById = new Map(likers.map((u) => [u.telegramId, u]));
 
     const likedMe: any[] = [];
@@ -1898,6 +1970,7 @@ app.get('/api/reactions/inbox', telegramAuthMiddleware as any, async (req: Authe
       }
     }
 
+    await addPlusLooks(tgUser.id, [...likedMe, ...matches]);
     res.json({ likedMe, matches });
   } catch (err: any) {
     res.status(500).json({ error: 'Ошибка загрузки симпатий' });
@@ -3210,6 +3283,7 @@ app.get('/api/health', (_req: Request, res: Response) => {
 
 // Product analytics: authenticated, allowlisted, and opt-in through the current privacy notice.
 setupAnalyticsRoutes(app);
+setupPlusRoutes(app);
 
 // Новости проекта
 setupNewsRoutes(app);

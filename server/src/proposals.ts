@@ -1,3 +1,4 @@
+import { proposalLead, proposalSlots } from './wishTiming';
 import { telegramFetch } from './i18n/telegram';
 import { calculateDistanceMeters } from './utils/geoUtils';
 import { Express, Response } from 'express';
@@ -12,7 +13,7 @@ import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
 import { formatWhen } from './eventNotify';
 import { joinAccountError, joinEvent } from './eventJoin';
 import { buildExtras } from './eventTemplates';
-import { sendWithButtons, Btn, phraseFor, proposalSlots, proposalLead, endsToday, groupSize, buildPath, setAfterMatch, CUSTOM_WISH, proposeAt } from './wishes';
+import { sendWithButtons, Btn, phraseFor, groupSize, buildPath, setAfterMatch, CUSTOM_WISH, proposeAt } from './wishes';
 import { isAdmin, adminIds } from './news';
 import { PROPOSAL_FALLBACK_PLACES } from './data/wishProposals';
 import { PROPOSAL_TEXTS as T, WISH_TEXTS as W, SUGGEST_TEXTS as SG } from './texts';
@@ -30,7 +31,6 @@ import { isMinskUser, userCityCenter } from './utils/userLocation';
 const HOUR = 60 * 60 * 1000;
 const MINSK = 3 * HOUR;
 const CONFIRM_MIN = () => Math.max(2, Number(process.env.CONFIRM_MIN) || 3);
-const leadHoursFor = (g: IWishGroup) => proposalLead(g);
 
 // «Сб 31.10, 14:00» — коротко для кнопок
 const shortWhen = (d: Date) => {
@@ -122,7 +122,8 @@ type ProposalPlace = { placeId?: string; placeName: string; coords: [number, num
 export async function proposeForGroup(group: IWishGroup, force = false, override?: ProposalPlace): Promise<boolean> {
   if (group.status !== 'open' || group.proposal) return false;
   if (!force && (await groupSize(group._id)) < proposeAt()) return false;
-  const times = proposalSlots(group, leadHoursFor(group), 3);
+  const now = new Date();
+  const times = proposalSlots(group, proposalLead(group, now), 3, now);
   if (!times.length) return false;
   const place = override || (await placeFor(group));
   if (!place) {

@@ -78,6 +78,11 @@ export interface IUser extends Document {
   photos?: string[]; // ещё до 5 фото в анкете (file_id в Telegram)
   bio: string;
   analyticsId?: string;
+  plusPreview?: {
+    level?: 'plus' | 'club'; until?: Date; material?: 'cotton' | 'linen' | 'tram' | 'kraft';
+    badge?: boolean; hidden?: boolean; requested?: boolean; interest?: boolean;
+    boostAt?: Date; boostUntil?: Date; boostViews?: number;
+  };
   plusRehearsal?: {
     variant: 'a' | 'b';
     stratum: 'minsk_new' | 'minsk_returning' | 'other_new' | 'other_returning';
@@ -152,6 +157,7 @@ export interface IUser extends Document {
   privacyAcceptedVersion?: string;
   legalAcceptedAt?: Date;   // когда принял(а) — доказательство согласия на обработку данных
   isProfileActive: boolean;
+  mapHidden?: boolean; // Только метка. Старое isProfileActive=false продолжает скрывать анкету целиком.
   blockedUsers: number[]; // Список telegramId заблокированных пользователей
   liveStatus?: LiveStatus;
   liveStatusSubmissionId?: string;
@@ -204,6 +210,13 @@ const UserSchema = new Schema<IUser>(
     bio: { type: String, maxlength: 200, default: '' },
     analyticsId: { type: String, select: false },
     // Internal measurement only. Never grants paid access or appears in a profile.
+    // Only the private test endpoints may read this. Hiding survives expiry and revocation.
+    plusPreview: { type: new Schema({
+      level: { type: String, enum: ['plus', 'club'] }, until: Date,
+      material: { type: String, enum: ['cotton', 'linen', 'tram', 'kraft'] },
+      badge: Boolean, hidden: Boolean, requested: Boolean, interest: Boolean,
+      boostAt: Date, boostUntil: Date, boostViews: Number
+    }, { _id: false }), select: false, default: undefined },
     plusRehearsal: {
       type: new Schema({
         variant: { type: String, enum: ['a','b'], required: true },
@@ -291,6 +304,7 @@ const UserSchema = new Schema<IUser>(
     privacyAcceptedVersion: String,
     legalAcceptedAt: { type: Date },
     isProfileActive: { type: Boolean, default: true },
+    mapHidden: { type: Boolean, default: false },
     blockedUsers: { type: [Number], default: [] },
     availableUntil: { type: Date },
     liveStatus: { type: new Schema({ want: String, offer: String, expiresAt: Date }, { _id: false }), default: undefined },

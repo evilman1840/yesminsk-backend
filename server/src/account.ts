@@ -10,6 +10,7 @@ import { MeetupMessage } from './models/MeetupMessage';
 import { DirectMessage } from './models/DirectMessage';
 import { Reaction } from './models/Reaction';
 import { Wish, WishGroup } from './models/Wish';
+import { forgetBoardgameVisits } from './wishPilot';
 import { PlaceTip } from './models/Place';
 import { PeopleSeen } from './models/PeopleSeen';
 import { Donation } from './models/Donation';
@@ -118,6 +119,7 @@ export function setupAccountRoutes(app: Express) {
         DirectMessage.deleteMany({ $or: [{ senderId: myId }, { recipientId: myId }] }),
         Reaction.deleteMany({ $or: [{ fromTelegramId: myId }, { toTelegramId: myId }] }),
         Wish.deleteMany({ telegramId: myId }),
+        forgetBoardgameVisits(me._id),
         PlaceTip.deleteMany({ telegramId: myId }),
         PeopleSeen.deleteMany({ $or: [{ viewerId: myId }, { userId: myId }] }),
         Donation.deleteMany({ telegramId: myId }),

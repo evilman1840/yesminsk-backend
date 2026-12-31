@@ -56,6 +56,7 @@ test('deletion erases the profile without lifting an active ban', async (t) => {
   const session = {};
   const eraseLetter = t.mock.method(User.db.collection('newYear2027Letters'), 'deleteOne', async () => ({}));
   const receipts = t.mock.method(require('../dist/announcements').AnnouncementReceipt, 'deleteMany', async () => ({}));
+  const visits = t.mock.method(require('../dist/wishPilot'), 'forgetBoardgameVisits', async () => {});
   const support = t.mock.method(require('../dist/supportStore'), 'forgetSupport', async () => {});
   const profile = { _id: id, telegramId, isBanned: true, banHistory: [{ban: true, reason: 'internal'}], photos: ['photo-profile-1'] };
   const readProfile = t.mock.method(User, 'findOne', async () => profile);
@@ -123,6 +124,7 @@ test('deletion erases the profile without lifting an active ban', async (t) => {
   assert.deepEqual(forgetAnalytics.mock.calls[0].arguments, [telegramId]);
   assert.deepEqual(receipts.mock.calls[0].arguments, [{account: id}]);
   assert.deepEqual(support.mock.calls[0].arguments, [id]);
+  assert.deepEqual(visits.mock.calls[0].arguments, [id]);
   assert.equal(transaction.mock.callCount(), 1);
   assert.deepEqual(saveBan.mock.calls[0].arguments, [
     { _id: telegramId }, { $setOnInsert: { _id: telegramId } }, { upsert: true, session }

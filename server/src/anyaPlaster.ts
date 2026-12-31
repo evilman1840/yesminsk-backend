@@ -480,7 +480,7 @@ export function setupAnyaPlasterRoutes(app: Express, authMiddleware: any) {
 
       const [viewer, target] = await Promise.all([
         User.findOne({ telegramId: uid }, { firstName: 1, openToSerious: 1, questionnaire: 1 }).lean(),
-        User.findOne({ telegramId: targetId, isBanned: { $ne: true }, hiddenByReports: { $ne: true } }).lean()
+        User.findOne({ telegramId: targetId, 'plusPreview.hidden': { $ne: true }, isBanned: { $ne: true }, hiddenByReports: { $ne: true } }).lean()
       ]);
       if (!target) return res.status(404).json({ error: 'Анкета не найдена' });
 
@@ -523,7 +523,7 @@ export function setupAnyaPlasterRoutes(app: Express, authMiddleware: any) {
 
       const [viewer, target] = await Promise.all([
         User.findOne({ telegramId: uid }, { firstName: 1, questionnaire: 1, cityName: 1, areaName: 1 }).lean(),
-        User.findOne({ telegramId: targetId, isBanned: { $ne: true } }, { firstName: 1, questionnaire: 1, cityName: 1, areaName: 1, anyaPlaster: 1 }).lean()
+        User.findOne({ telegramId: targetId, 'plusPreview.hidden': { $ne: true }, isBanned: { $ne: true } }, { firstName: 1, questionnaire: 1, cityName: 1, areaName: 1, anyaPlaster: 1 }).lean()
       ]);
       if (!target) return res.status(404).json({ error: 'Анкета не найдена' });
 
