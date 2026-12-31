@@ -23,6 +23,8 @@ export interface IReaction extends Document {
   directChatReadAt?: Date;      // когда последний раз прочитал входящие сообщения от toTelegramId
   directChatNotifiedAt?: Date;  // когда последний раз уходил пуш в бот о сообщении от fromTelegramId к toTelegramId
   directChatDialogDone?: boolean; // оба участника написали по 2+ сообщения (для однократной метрики)
+  firstMatchedAt?: Date; // первая взаимность, хранится на записи от меньшего ID к большему
+  directChatDialogAt?: Date; // первое достижение 2+2 без сообщений игры
   createdAt: Date;
   updatedAt: Date;
 }
@@ -43,7 +45,9 @@ const ReactionSchema = new Schema<IReaction>(
     directChatOpenedAt: { type: Date },
     directChatReadAt: { type: Date },
     directChatNotifiedAt: { type: Date },
-    directChatDialogDone: { type: Boolean }
+    directChatDialogDone: { type: Boolean },
+    firstMatchedAt: Date,
+    directChatDialogAt: Date
   },
   { timestamps: true }
 );

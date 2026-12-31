@@ -7,6 +7,7 @@ import { setupDonationSupportRoutes, startDonationSupportLoop } from './donation
 import { setupMeetupHelp, startMeetupHelp, hostStats, welcome, reminderTime, timeRequestsSummary, myTimeRequestOf, notifyTimeRequestersOnReschedule, notifyTimeRequestersOnRepeat } from './meetupHelp';
 import { setupEventLikeRoutes } from './eventLikes';
 import { setupAnalyticsRoutes, analyticsConfigured, analyticsAvailableFor, invalidateAnalyticsUser, captureAnalytics } from './analytics';
+import { enrollPlusRehearsal } from './analytics/plusTrial';
 import { questionnaireCount } from './profile/questionnaire';
 import { cleanQuestionnaire, publicQuestionnaire } from './profile/validation';
 import { QUESTIONNAIRE_VERSION, legacyActivities } from './profile/questionnaire';
@@ -542,6 +543,7 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
       }
     }
 
+    if (!isDraft) await enrollPlusRehearsal(tgUser.id).catch(() => {});
     res.json(userObj);
   } catch (err: any) {
     console.warn('⚠️ /api/users/me:', err?.message || err);
@@ -600,6 +602,7 @@ app.post('/api/users/accept-legal', telegramAuthMiddleware as any, async (req: A
     );
     if (!result.matchedCount) return res.status(404).json({ error: 'Аккаунт не найден' });
     invalidateAnalyticsUser(telegramId);
+    await enrollPlusRehearsal(telegramId).catch(() => {});
     res.sendStatus(204);
   } catch (err: any) {
     console.warn('⚠️ /api/users/accept-legal:', err?.message || err);
@@ -871,6 +874,8 @@ const handleUpdateProfile = async (req: AuthenticatedRequest, res: Response) => 
     // Новое фото — сразу и в сходках, где человек организатор или участник
     if (updateData.avatarUrl) syncEventAvatars(tgUser.id, updateData.avatarUrl).catch((err) => console.warn('⚠️ Фото в сходках:', err?.message || err));
 
+    // Completing registration does not require the user to reopen the app.
+    await enrollPlusRehearsal(tgUser.id).catch(() => {});
     captureAnalytics(tgUser.id,'gulyai_profile_saved');
     if (updateData.frequentCityIds?.length && addedVisit(prevTexts?.frequentCityIds, updatedUser.frequentCityIds, updatedUser.cityId || 'minsk')) {
       captureAnalytics(tgUser.id, 'gulyai_frequent_cities_saved');

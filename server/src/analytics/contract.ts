@@ -51,6 +51,7 @@ export const ELEMENTS = [
 export type AnalyticsElement = typeof ELEMENTS[number];
 export const CLIENT_EVENTS = [
   'gulyai_screen_viewed','gulyai_screen_active','gulyai_element_seen','gulyai_element_clicked',
+  'gulyai_inbox_viewed','gulyai_inbox_card_seen','gulyai_inbox_profile_opened',
   'gulyai_person_opened','gulyai_meetup_opened','gulyai_place_opened','gulyai_filters_opened','gulyai_filters_applied',
   'gulyai_questionnaire_started','gulyai_profile_invite_shown','gulyai_profile_invite_later','gulyai_profile_invite_continue',
   'gulyai_donation_feedback_opened','gulyai_donation_feedback_sent','gulyai_donation_badge_claimed',
@@ -76,12 +77,16 @@ export const SERVER_EVENTS = [
   'gulyai_meetup_created','gulyai_meetup_signup_saved','gulyai_meetup_joined','gulyai_meetup_join_requested','gulyai_wave_sent','gulyai_connection_created',
   'gulyai_place_saved','gulyai_meetup_form_opened','gulyai_meetup_form_template','gulyai_meetup_form_published','gulyai_meetup_form_closed','gulyai_meetup_form_error',
   'gulyai_direct_chat_opened','gulyai_direct_chat_first_message','gulyai_direct_chat_dialog_started',
+  'gulyai_direct_chat_dialog_participant',
+  'gulyai_plus_assigned','gulyai_plus_new_connection','gulyai_plus_new_dialog',
   'gulyai_for_you_liked','gulyai_for_you_hidden','gulyai_for_you_undo','gulyai_for_you_more',
   'gulyai_iskra_tip_generated','gulyai_want_now_enabled','gulyai_want_now_disabled'
 ] as const;
 export type ClientEventName = typeof CLIENT_EVENTS[number];
 export type ServerEventName = typeof SERVER_EVENTS[number];
 export interface AnalyticsProperties {
+  experiment?: 'plus_aa_v1';
+  variant?: 'a' | 'b';
   search_scope?: 'all' | 'selected';
   invitation_card?: typeof INVITATION_CARDS[number];
   navigation_layout?: 'drawer_v1';

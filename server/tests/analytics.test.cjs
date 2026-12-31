@@ -18,6 +18,19 @@ test('strips private text, IDs, URLs and injected identity',()=>{const [clean]=c
 test('rejects server-success spoofing, invalid duration, oversized batches and timestamps',()=>{for(const batch of [[{...event,event:'gulyai_meetup_created'}],[{...event,event:'gulyai_screen_active',properties:{screen:'map',active_ms:Infinity}}],Array(41).fill(event),[{...event,at:-4000000}],[{...event,id:'telegram-id'}]])assert.throws(()=>cleanClientBatch(batch,100000));assert.equal(cleanClientBatch([event,event],100000).length,1);assert.deepEqual(cleanProperties({screen:'private text',element:'unknown',answered_count:9}),{});});
 const ph={uuid:event.id,event:event.event,distinct_id:event.session_id,timestamp:new Date().toISOString(),properties:{}};
 
+test('incoming wave analytics accepts only the People screen and no sender or card attributes', () => {
+  for (const name of ['gulyai_inbox_viewed', 'gulyai_inbox_card_seen', 'gulyai_inbox_profile_opened']) {
+    const properties = {
+      screen: 'people', navigation_layout: 'drawer_v1', telegramId: 123, userId: 456, name: 'Private',
+      element: 'person_wave', answered_count: 7, meetup_id: '0123456789abcdef01234567'
+    };
+    const [item] = cleanClientBatch([{ ...event, event: name, properties }], event.at);
+    assert.deepEqual(item.properties, { screen: 'people', navigation_layout: 'drawer_v1' });
+    assert.throws(() => cleanClientBatch([{ ...event, event: name }], event.at));
+  }
+  assert.throws(() => cleanClientBatch([{ ...event, event: 'gulyai_inbox_unknown', properties: { screen: 'people' } }], event.at));
+});
+
 test('accepts map and donation telemetry and discards status text and payment details', () => {
   const accepted = [
     ['gulyai_map_live_status_clicked', {}],

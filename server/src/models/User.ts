@@ -78,6 +78,13 @@ export interface IUser extends Document {
   photos?: string[]; // ещё до 5 фото в анкете (file_id в Telegram)
   bio: string;
   analyticsId?: string;
+  plusRehearsal?: {
+    variant: 'a' | 'b';
+    stratum: 'minsk_new' | 'minsk_returning' | 'other_new' | 'other_returning';
+    assignedAt: Date;
+    newConnectionAt?: Date;
+    newDialogAt?: Date;
+  };
   questionnaire?: Questionnaire;
   profileInviteSeenVersion?: number;
   age: number;
@@ -196,6 +203,18 @@ const UserSchema = new Schema<IUser>(
     photos: { type: [String], default: undefined },
     bio: { type: String, maxlength: 200, default: '' },
     analyticsId: { type: String, select: false },
+    // Internal measurement only. Never grants paid access or appears in a profile.
+    plusRehearsal: {
+      type: new Schema({
+        variant: { type: String, enum: ['a','b'], required: true },
+        stratum: { type: String, enum: ['minsk_new','minsk_returning','other_new','other_returning'], required: true },
+        assignedAt: { type: Date, required: true },
+        newConnectionAt: Date,
+        newDialogAt: Date
+      }, { _id: false }),
+      select: false,
+      default: undefined
+    },
     questionnaire: { type: Schema.Types.Mixed, default: undefined },
     profileInviteSeenVersion: { type: Number },
     age: { type: Number, default: 25, min: 18, max: 99, validate: Number.isInteger },

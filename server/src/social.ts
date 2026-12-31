@@ -1,5 +1,6 @@
 import { reserveRecentAction } from './middleware/participantLimits';
 import { captureAnalytics } from './analytics';
+import { recordFirstMatch } from './analytics/dialog';
 import { BUDDY_TEXTS as B } from './texts';
 import { IUser } from './models/User';
 import { Reaction } from './models/Reaction';
@@ -99,6 +100,9 @@ export async function sendLike(
       throw err;
     }
     if (isMatch) isMatch = Boolean(await Reaction.exists({ fromTelegramId: target.telegramId, toTelegramId: me.telegramId, type: 'like' }));
+    if (previous?.type !== 'unmatch') {
+      await recordFirstMatch(me.telegramId, target.telegramId).catch(() => {});
+    }
     captureAnalytics(me.telegramId,'gulyai_wave_sent');
     if ((me.cityId || 'minsk') !== (target.cityId || 'minsk')) {
       captureAnalytics(me.telegramId, 'gulyai_cross_city_wave_sent');

@@ -13,6 +13,7 @@ import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
 import { checkDirectStopWords } from './stopWords';
 import { BANNED_ERROR, reportStopWords, submitUserReport } from './moderation';
 import { captureAnalytics } from './analytics';
+import { recordDialog } from './analytics/dialog';
 import { canStart } from './games';
 import { hasRepeatedOpening } from './directChatOpening';
 import {
@@ -510,28 +511,9 @@ export function setupDirectChatRoutes(app: Express) {
           captureAnalytics(me.telegramId, 'gulyai_direct_chat_first_message');
         }
 
-        // Однократное событие «живой диалог состоялся»: оба написали по 2+ сообщения
-        if (!myReaction?.directChatDialogDone && !peerReaction?.directChatDialogDone) {
-          const [mineCount, peerCount] = await Promise.all([
-            DirectMessage.countDocuments({ pairKey, senderId: me.telegramId, expiresAt: { $gt: now } }),
-            DirectMessage.countDocuments({ pairKey, senderId: peer.telegramId, expiresAt: { $gt: now } })
-          ]);
-          if (mineCount >= 2 && peerCount >= 2) {
-            const marked = await Reaction.updateMany(
-              {
-                $or: [
-                  { fromTelegramId: me.telegramId, toTelegramId: peer.telegramId },
-                  { fromTelegramId: peer.telegramId, toTelegramId: me.telegramId }
-                ],
-                type: 'like',
-                directChatDialogDone: { $ne: true }
-              },
-              { $set: { directChatDialogDone: true } }
-            );
-            if (marked.modifiedCount > 0) {
-              captureAnalytics(me.telegramId, 'gulyai_direct_chat_dialog_started');
-            }
-          }
+        // Исторические пары не пересчитываем. Сбой статистики не мешает отправке.
+        if (myReaction && peerReaction && !myReaction.directChatDialogDone && !peerReaction.directChatDialogDone) {
+          await recordDialog(me.telegramId, peer.telegramId, pairKey, now).catch(() => {});
         }
 
         // Умное уведомление в Telegram-боте без текста сообщения и с анти-спам троттлингом.

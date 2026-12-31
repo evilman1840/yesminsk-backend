@@ -9,6 +9,7 @@ import { checkProfanity, checkStopWords, StopHit } from './stopWords';
 import { isWavePausedByReports } from './moderation';
 import { tossCoin } from './hello';
 import { captureAnalytics } from './analytics';
+import { recordFirstMatch } from './analytics/dialog';
 
 export type PrizeTopic = 'casual' | 'personal' | 'spicy' | 'custom';
 
@@ -286,6 +287,9 @@ export async function ensureMutualMatchFromGame(a: IUser, b: IUser): Promise<{ o
     )
   ]);
 
+  if (rAB?.type !== 'unmatch' && rBA?.type !== 'unmatch') {
+    await recordFirstMatch(a.telegramId, b.telegramId).catch(() => {});
+  }
   await tossCoin(a, b).catch(() => null);
   captureAnalytics(a.telegramId, 'gulyai_connection_created');
   return { ok: true, newlyMatched: true };

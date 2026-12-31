@@ -29,9 +29,9 @@ export async function forgetAnalyticsUser(id: number): Promise<void> {
   if (record?.analyticsId) transport?.forget(record.analyticsId);
   identities.delete(id);
 }
-async function identity(id: number): Promise<string | null> {
+async function identity(id: number, fresh = false): Promise<string | null> {
   if (!analyticsConfigured() || excluded(id)) return null;
-  const hit = identities.get(id); if (hit && hit.until > Date.now()) return hit.id;
+  const hit = identities.get(id); if (!fresh && hit && hit.until > Date.now()) return hit.id;
   const user = await User.findOne({ telegramId: id }, { analyticsId:1, telegramId:1, legalVersion:1, hasAgreedToRules:1, isBanned:1 }).lean();
   let anonymousId: string | null = null;
   if (analyticsEnabledFor(user)) {
@@ -53,9 +53,18 @@ function envelope(id: string, event: string, props: AnalyticsProperties, uuid: s
   return { uuid,event,distinct_id:id,timestamp:new Date(at).toISOString(),properties:{...clean,...(clean.screen ? {screen_label:SCREEN_LABELS[clean.screen]} : {}),...(clean.element ? {element_label:ELEMENT_LABELS[clean.element]} : {}),...(clean.partner_id ? {partner_label:PARTNER_LABELS[clean.partner_id]} : {}),...(clean.iskra_action ? {iskra_action_label:ISKRA_ACTION_LABELS[clean.iskra_action]} : {}),...(session && UUID.test(session) ? { $session_id:session } : {}),$process_person_profile:false,$geoip_disable:true,$ip:null,app:'gulyai',analytics_schema:1,origin:SERVER_EVENTS.includes(event as any)?'server':'client'} };
 }
 /** Safe to call after a successful mutation; failures never change the business result. */
-export function captureAnalytics(id: number, event: ServerEventName, props: AnalyticsProperties = {}): void {
+export function captureAnalytics(id: number, event: ServerEventName, props: AnalyticsProperties = {}, at = Date.now()): void {
   if (!SERVER_EVENTS.includes(event)) return;
-  void identity(id).then(anon => { if (anon) getTransport()?.enqueue(envelope(anon,event,props)); }).catch(() => {});
+  // The other party may not be online. Recheck each person's permission independently.
+  const fresh = event.startsWith('gulyai_direct_chat_dialog_') || event.startsWith('gulyai_plus_');
+  // Don't give two unrelated analytics keys the same precise timestamp of a private interaction.
+  // Eligibility for 168 h is checked before rounding. Assignment still uses its actual time.
+  const sharedOutcome = event === 'gulyai_direct_chat_dialog_participant' ||
+    event === 'gulyai_plus_new_connection' || event === 'gulyai_plus_new_dialog';
+  const day = 24 * 60 * 60 * 1000;
+  const minskOffset = 3 * 60 * 60 * 1000;
+  const recordedAt = sharedOutcome ? at - ((at + minskOffset) % day) : at;
+  void identity(id, fresh).then(anon => { if (anon) getTransport()?.enqueue(envelope(anon,event,props,undefined,recordedAt)); }).catch(() => {});
 }
 export async function shutdownAnalytics(): Promise<void> { if (flushTimer) clearInterval(flushTimer); await transport?.flush(); }
 export function setupAnalyticsRoutes(app: Express): void {
