@@ -1,4 +1,6 @@
-import { previewForAuthor, deliverPreview } from './newYearPreview';
+import { runNewYearMail } from './newYearDelivery';
+import { previewForAuthor } from './newYearPreview';
+import { readLetter } from './newYearMail';
 import { legalAcceptance, LEGAL_VERSION } from './legalVersion';
 import { setupDonationSupportRoutes, startDonationSupportLoop } from './donationSupport';
 import { setupMeetupHelp, startMeetupHelp, hostStats, welcome, reminderTime, timeRequestsSummary, myTimeRequestOf, notifyTimeRequestersOnReschedule, notifyTimeRequestersOnRepeat } from './meetupHelp';
@@ -126,7 +128,7 @@ dotenv.config();
 
 import compression from 'compression';
 import { trafficMeter, startTrafficReport } from './middleware/traffic';
-import { avatarFor, setupAvatarRoutes, storeAvatar, isOwnAvatarLink, isOwnPhotoUrl, moveAvatarsOut, syncEventAvatars, syncAllEventAvatars, replaceOldStubAvatar, NO_PHOTO } from './avatars';
+import { supportPortrait, avatarFor, setupAvatarRoutes, storeAvatar, isOwnAvatarLink, isOwnPhotoUrl, moveAvatarsOut, syncEventAvatars, syncAllEventAvatars, replaceOldStubAvatar, NO_PHOTO } from './avatars';
 import { legalVisibleQuery, removeNonConsented } from './legal';
 import { registerAvatarUpload } from './photoModeration';
 import { needsRecruitHelp, startRecruitLoop } from './recruitHelp';
@@ -178,7 +180,7 @@ mongoose.connection.on('reconnected', () => console.log('✅ MongoDB снова 
 connectDb()
   .then(async () => {
     console.log('✅ MongoDB успешно подключена');
-    setTimeout(() => { void deliverPreview(mongoose.connection.db!).catch(() => console.warn('Не подтверждено тестовое письмо автора')); }, 45000).unref();
+    void runNewYearMail(mongoose.connection.db!).catch(() => console.warn('Новогодняя почта остановлена'));
     const loadPreview = () => refreshLanguagePreview(mongoose.connection.db!);
     void startPhraseDictionary();
     await loadPreview();
@@ -458,6 +460,16 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
     userObj.contactEnabled = contactEnabled();
     userObj.isAdmin = isAdmin(user.telegramId); // модератор: может удалять любые сходки
     if (userObj.isAdmin) userObj.newYearPreview = previewForAuthor(tgUser, req.get('x-telegram-init-data') || '', userObj.avatarUrl);
+    if (!isDraft && userObj.hasAgreedToRules) {
+      const letter = await readLetter(mongoose.connection.db!, userObj._id, req.get('x-telegram-init-data') || '', async () => {
+        const author = await User.findOne({ username: /^evilman1840$/i, telegramId: { $in: adminIds() } }, { _id: 1 }).lean();
+        return author ? supportPortrait(author._id) : '';
+      }).catch(() => undefined);
+      if (letter) {
+        res.set('Cache-Control', 'private, no-store');
+        userObj.newYearLetter = letter;
+      }
+    }
     userObj.gamesOpen = process.env.GAMES_OPEN === '1' || userObj.isAdmin; // вкладка «Игры» и человечки на карте
     userObj.anyaPlasterOpen = anyaPlasterOpenFor(user.telegramId); // Пластырь от Ани, закладки и значок открытости (пока только для админа, пока ANYA_PLASTER_OPEN !== '1')
     if (userObj.anyaPlasterOpen) {

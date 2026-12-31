@@ -109,6 +109,7 @@ export function setupAccountRoutes(app: Express) {
 
       await Promise.all([
         AnnouncementReceipt.deleteMany({ account: me._id }),
+        User.db.collection('newYear2027Letters').deleteOne({ _id: me._id }),
         forgetSupport(me._id as mongoose.Types.ObjectId),
         MeetupMessage.deleteMany({ $or: [
           { eventId: { $in: mine.map((event) => event._id) } },

@@ -54,6 +54,7 @@ function response() {
 test('deletion erases the profile without lifting an active ban', async (t) => {
   const id = 'test-profile';
   const session = {};
+  const eraseLetter = t.mock.method(User.db.collection('newYear2027Letters'), 'deleteOne', async () => ({}));
   const receipts = t.mock.method(require('../dist/announcements').AnnouncementReceipt, 'deleteMany', async () => ({}));
   const support = t.mock.method(require('../dist/supportStore'), 'forgetSupport', async () => {});
   const profile = { _id: id, telegramId, isBanned: true, banHistory: [{ban: true, reason: 'internal'}], photos: ['photo-profile-1'] };
@@ -108,6 +109,7 @@ test('deletion erases the profile without lifting an active ban', async (t) => {
   const res = response();
   await handler(req, res);
   assert.equal(res.code, 204);
+  assert.deepEqual(eraseLetter.mock.calls[0].arguments[0], { _id: id });
   assert.deepEqual(deleteAvatar.mock.calls[0].arguments, [telegramId]);
   assert.deepEqual(purgePhoto.mock.calls.map(call => call.arguments[0]), ['photo-profile-1', 'photo-event-1']);
   assert.deepEqual(invitationDelete.mock.calls[0].arguments, [{ telegramId }]);
