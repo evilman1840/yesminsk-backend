@@ -125,13 +125,14 @@ export async function readLetter(
   account: import('mongoose').Types.ObjectId,
   signedData: string,
   portrait: () => Promise<string>,
+  track = false,
 ) {
   if (new URLSearchParams(signedData).get('start_param') !== mailLaunch) return;
   const row = await db
     .collection('newYear2027Letters')
     .findOne(
       { _id: account, expiresAt: { $gt: new Date() } },
-      { projection: { _id: 0, first: 1, second: 1 } },
+      { projection: { _id: 0, first: 1, second: 1, nyStep: 1, nyChanged: 1, nyThreads: 1 } },
     );
   if (
     !row ||
@@ -144,6 +145,7 @@ export async function readLetter(
     return;
   const avatar = await portrait();
   return {
+    ...(track ? {progress: {step:Number(row.nyStep)||0, changed:!!row.nyChanged, threads:!!row.nyThreads}} : {}),
     first: row.first,
     second: row.second,
     avatar: avatar || '/misha-questionnaire-v1.jpg',

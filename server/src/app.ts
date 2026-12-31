@@ -1,3 +1,4 @@
+import { parseProgress, saveProgress } from './newYearStats';
 import { runNewYearMail } from './newYearDelivery';
 import { previewForAuthor } from './newYearPreview';
 import { readLetter } from './newYearMail';
@@ -164,6 +165,17 @@ app.use('/api', rateLimit({ name: 'все запросы', windowMs: 60 * 1000, 
 app.use('/api', rateLimit({ name: 'изменения', windowMs: 60 * 1000, max: 120, skip: (req) => req.method === 'GET' || isWebhook(req) }));
 // Забаненные не могут ничего менять
 setupSupport(app);
+// The statistics handler checks current consent and ban in one indexed lookup.
+app.post('/api/new-year/progress', telegramAuthMiddleware as any,
+  rateLimit({name:'ny-progress',windowMs:60000,max:12}), async (req:AuthenticatedRequest,res:Response) => {
+    const progress=parseProgress(req.body);
+    if(!progress)return res.sendStatus(400);
+    const id=req.telegramUser!.id;
+    try {
+      await saveProgress(mongoose.connection.db!,id,req.get('x-telegram-init-data')||'',analyticsAvailableFor(id),progress);
+      return res.status(204).end();
+    } catch {return res.status(503).end();}
+  });
 app.use('/api', banGuard);
 
 // Подключение к MongoDB
@@ -404,7 +416,7 @@ app.get('/api/cities/ranking', rateLimit({ name: 'рейтинг мест', wind
 
 // Share one thumbnail across the burst of holiday opens, never the recipient's letter.
 let authorPhoto: {until:number; image:Promise<string>} | undefined;
-function loadNewYearLetter(account:mongoose.Types.ObjectId, signed:string) {
+function loadNewYearLetter(account:mongoose.Types.ObjectId, signed:string, track:boolean) {
   return readLetter(mongoose.connection.db!, account, signed, () => {
     if (!authorPhoto || Date.now() >= authorPhoto.until) {
       const image = User.findOne({ username: /^evilman1840$/i, telegramId: { $in: adminIds() } }, { _id: 1 }).lean()
@@ -412,7 +424,7 @@ function loadNewYearLetter(account:mongoose.Types.ObjectId, signed:string) {
       authorPhoto = {until: Date.now() + 60000, image};
     }
     return authorPhoto.image;
-  });
+  }, track);
 }
 
 app.get('/api/users/me', telegramAuthMiddleware as any, async (req: AuthenticatedRequest, res: Response) => {
@@ -422,7 +434,7 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
       res.set('Cache-Control', 'private, no-store');
       const reader = await User.findOne({telegramId:tgUser.id, hasAgreedToRules:true, isBanned:{$ne:true},
         legalVersion:LEGAL_VERSION}, {_id:1}).lean();
-      const letter = reader && await loadNewYearLetter(reader._id, req.get('x-telegram-init-data') || '');
+      const letter = reader && await loadNewYearLetter(reader._id, req.get('x-telegram-init-data') || '', analyticsAvailableFor(tgUser.id));
       return res.json({newYearLetter:letter || null});
     }
     let user = await User.findOne({ telegramId: tgUser.id }).select('+language +cityNameBe');
@@ -481,7 +493,7 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
     userObj.isAdmin = isAdmin(user.telegramId); // модератор: может удалять любые сходки
     if (userObj.isAdmin) userObj.newYearPreview = previewForAuthor(tgUser, req.get('x-telegram-init-data') || '', userObj.avatarUrl);
     if (!isDraft && userObj.hasAgreedToRules) {
-      const letter = await loadNewYearLetter(userObj._id, req.get('x-telegram-init-data') || '').catch(() => undefined);
+      const letter = await loadNewYearLetter(userObj._id, req.get('x-telegram-init-data') || '', userObj.analyticsAvailable).catch(() => undefined);
       if (letter) {
         res.set('Cache-Control', 'private, no-store');
         userObj.newYearLetter = letter;

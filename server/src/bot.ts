@@ -1,3 +1,5 @@
+import { acceptsNy, nyReport } from './newYearStats';
+import { sendWithButtons } from './wishes';
 import { sender } from './i18n/telegram';
 import { captureAnalytics } from './analytics';
 import { handleSupportCallback, handleSupportMessage } from './donationSupport';
@@ -110,6 +112,10 @@ export function setupTelegramBot(app: Express) {
 async function handleMessage(message: any, chatId: number) {
   // Человек написал боту (в том числе «Старт») — теперь бот может ему писать
   markCanMessage(chatId);
+  if (acceptsNy(message)) {
+    await sendWithButtons(chatId, await nyReport(mongoose.connection.db!), []);
+    return;
+  }
   if (await handleSupportMessage(message)) return;
   // Ответ на «Предложить своё время» — раньше остальных текстов: человек только что нажал кнопку
   if (await handleOwnTimeReply(message)) return;
@@ -246,6 +252,7 @@ async function registerBotCommands(botToken: string) {
 
   const adminCommands = [
     { command: 'stats', description: 'Статистика приложения' },
+    { command: 'ny', description: 'Новогодние письма и переходы в Threads' },
     { command: 'threads', description: 'Находки и авторы из Threads' },
     ...(isAfishaEnabled() ? [{ command: 'afisha', description: 'Афиша из Telegram-каналов' }] : []),
     { command: 'ideas', description: 'Что вписывают в «Своя идея»' },
