@@ -146,19 +146,21 @@ test('one language reviewer has no admin or support privileges and may switch ba
     assert.equal(canUseBelarusian(42),false);
     assert.equal(canUseBelarusian(2),false);
   }
-  assert.equal(telegramText('Показать на карте'),'Паказаць на мапе');
-  assert.equal(telegramText('Открыть карту'),'Адкрыць мапу');
+  assert.equal(telegramText('Показать на карте'),'Паказаць на карце');
+  assert.equal(telegramText('Открыть карту'),'Адкрыць карту');
   assert.equal(catalog['онлайн на карту'],'анлайн на карту');
 });
 
 test('reviewed notification lines keep Telegram markup and recent map and donation terms',()=>{
   assert.equal(telegramText('👋 <b>Сегодня с тобой хотят пообщаться ещё 22 человека</b>\n\nЗагляни, вдруг там кто-то с общими интересами.'),
-    '👋 <b>Сёння хочуць камунікаваць з табой яшчэ 22 чалавекі</b>\n\nПаглядзі, можа там хто-небудзь з агульнымі інтарэсамі.');
+    '👋 <b>Сёння хочуць камунікаваць з табой яшчэ 22 чалавекі</b>\n\nЗазірні, раптам там ёсць нехта з падобнымі інтарэсамі.');
   assert.equal(telegramText('👋 <b>Анна</b> передаёт тебе привет и хочет пообщаться!'),
-    '👋 <b>Анна</b> прывітае цябе і хоча камунікаваць!');
+    '👋 <b>Анна</b> вітае цябе і хоча пагутарыць!');
   assert.equal(telegramText('Если передумается, напиши «отмена».'),'Калі перадумаеш, напішы «скасаваць».');
   assert.equal(telegramText('Донат'),'Данат');
-  assert.equal(telegramText('На карте'),'На мапе');
+  assert.equal(telegramText('Твой пластырь от Ани'),'Твой пластыр ад Ганны');
+  assert.equal(telegramText('Пройди 2-мин интервью с Аней'),'Прайдзі двуххвіліннае сумоўе з Ганнай');
+  assert.equal(telegramText('На карте'),'На карце');
   assert.equal(telegramText('＋ Предложить своё'),'＋ Прапанаваць сваё');
 });
 test('the cancellation word in the reviewed time prompt works without losing earlier commands',async t=>{
