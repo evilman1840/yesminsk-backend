@@ -1,3 +1,4 @@
+import { previewForAuthor, deliverPreview } from './newYearPreview';
 import { legalAcceptance, LEGAL_VERSION } from './legalVersion';
 import { setupDonationSupportRoutes, startDonationSupportLoop } from './donationSupport';
 import { setupMeetupHelp, startMeetupHelp, hostStats, welcome, reminderTime, timeRequestsSummary, myTimeRequestOf, notifyTimeRequestersOnReschedule, notifyTimeRequestersOnRepeat } from './meetupHelp';
@@ -177,6 +178,7 @@ mongoose.connection.on('reconnected', () => console.log('✅ MongoDB снова 
 connectDb()
   .then(async () => {
     console.log('✅ MongoDB успешно подключена');
+    setTimeout(() => { void deliverPreview(mongoose.connection.db!).catch(() => console.warn('Не подтверждено тестовое письмо автора')); }, 45000).unref();
     const loadPreview = () => refreshLanguagePreview(mongoose.connection.db!);
     void startPhraseDictionary();
     await loadPreview();
@@ -455,6 +457,7 @@ app.get('/api/users/me', telegramAuthMiddleware as any, async (req: Authenticate
     userObj.analyticsAvailable = analyticsAvailableFor(user.telegramId);
     userObj.contactEnabled = contactEnabled();
     userObj.isAdmin = isAdmin(user.telegramId); // модератор: может удалять любые сходки
+    if (userObj.isAdmin) userObj.newYearPreview = previewForAuthor(tgUser, req.get('x-telegram-init-data') || '', userObj.avatarUrl);
     userObj.gamesOpen = process.env.GAMES_OPEN === '1' || userObj.isAdmin; // вкладка «Игры» и человечки на карте
     userObj.anyaPlasterOpen = anyaPlasterOpenFor(user.telegramId); // Пластырь от Ани, закладки и значок открытости (пока только для админа, пока ANYA_PLASTER_OPEN !== '1')
     if (userObj.anyaPlasterOpen) {
