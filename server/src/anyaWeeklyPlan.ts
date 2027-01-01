@@ -232,11 +232,39 @@ function fitsUserBudget(user: any, ev: IEvent): boolean {
   return true;
 }
 
-function formatPlanDto(plan?: IAnyaWeeklyPlan | null) {
+function formatPlanDto(plan?: IAnyaWeeklyPlan | null, now = new Date()) {
   if (!plan) return null;
+  if (plan.when === 'unsure') {
+    if (shouldShowWeeklyCard(plan, now)) return null;
+    return {
+      when: 'unsure' as const,
+      customDates: [] as string[],
+      timeSlots: [] as WeeklyTimeSlot[],
+      mood: null,
+      comfort: null,
+      wishId: null,
+      notifyWhenFound: false,
+      notifiedAt: plan.notifiedAt ? new Date(plan.notifiedAt).toISOString() : null,
+      updatedAt: plan.updatedAt ? new Date(plan.updatedAt).toISOString() : null,
+      nextAskAt: plan.nextAskAt ? new Date(plan.nextAskAt).toISOString() : null
+    };
+  }
+
+  const activeRange = computeSearchRange(plan, now);
+  if (!activeRange) return null;
+
+  const customDates = plan.when === 'dates' ? sanitizeCustomDates(plan.customDates, now) : [];
+  let effectiveWhen: WeeklyWhen = plan.when;
+  if (plan.when === 'tomorrow' && plan.updatedAt) {
+    const savedDay = minskDateKey(new Date(plan.updatedAt));
+    if (minskDateKey(now) > savedDay) {
+      effectiveWhen = 'today';
+    }
+  }
+
   return {
-    when: plan.when,
-    customDates: plan.customDates?.length ? plan.customDates : [],
+    when: effectiveWhen,
+    customDates,
     timeSlots: plan.timeSlots?.length ? plan.timeSlots : [],
     mood: plan.mood || null,
     comfort: plan.comfort || null,
@@ -254,33 +282,37 @@ function shouldShowWeeklyCard(plan?: IAnyaWeeklyPlan | null, now = new Date()): 
 }
 
 function computeSearchRange(
-  when: Exclude<WeeklyWhen, 'unsure'>,
-  customDates: string[] | undefined,
-  timeSlots: WeeklyTimeSlot[] | undefined,
+  plan: Pick<IAnyaWeeklyPlan, 'when' | 'customDates' | 'timeSlots' | 'updatedAt'>,
   now: Date
 ): { start: Date; end: Date; dateSet: Set<string> | null; allowLateNightSpill: boolean } | null {
-  const allowLateNightSpill = !timeSlots?.length || timeSlots.includes('night');
+  if (!plan || plan.when === 'unsure') return null;
+  const allowLateNightSpill = !plan.timeSlots?.length || plan.timeSlots.includes('night');
+  const spillMs = allowLateNightSpill ? 5 * HOUR_MS : 0;
 
-  if (when === 'dates') {
-    const valid = sanitizeCustomDates(customDates, now);
+  if (plan.when === 'dates') {
+    const valid = sanitizeCustomDates(plan.customDates, now);
     if (!valid.length) return null;
     const firstStart = parseMinskDateStart(valid[0]);
     const lastStart = parseMinskDateStart(valid[valid.length - 1]);
     if (!firstStart || !lastStart) return null;
-    const spillMs = allowLateNightSpill ? 5 * HOUR_MS : 0;
+    const end = new Date(lastStart.getTime() + DAY_MS - 1 + spillMs);
+    if (end.getTime() <= now.getTime()) return null;
     return {
       start: firstStart,
-      end: new Date(lastStart.getTime() + DAY_MS - 1 + spillMs),
+      end,
       dateSet: new Set(valid),
       allowLateNightSpill
     };
   }
 
-  const [windowStart, windowEnd] = wishWindow(when as WishWindow, now);
-  const spillMs = allowLateNightSpill ? 5 * HOUR_MS : 0;
+  const rawAnchor = plan.updatedAt ? new Date(plan.updatedAt) : now;
+  const anchor = Number.isNaN(rawAnchor.getTime()) ? now : rawAnchor;
+  const [windowStart, windowEnd] = wishWindow(plan.when as WishWindow, anchor);
+  const end = new Date(windowEnd.getTime() + spillMs);
+  if (end.getTime() <= now.getTime()) return null;
   return {
     start: windowStart,
-    end: new Date(windowEnd.getTime() + spillMs),
+    end,
     dateSet: null,
     allowLateNightSpill
   };
@@ -295,12 +327,12 @@ interface RawScoredMatch {
 
 async function computeScoredMatches(
   user: any,
-  plan: Pick<IAnyaWeeklyPlan, 'when' | 'customDates' | 'timeSlots' | 'mood' | 'comfort'>,
+  plan: Pick<IAnyaWeeklyPlan, 'when' | 'customDates' | 'timeSlots' | 'mood' | 'comfort' | 'updatedAt'>,
   opts: { forBot?: boolean; maxResults?: number; now?: Date } = {}
 ): Promise<RawScoredMatch[]> {
   if (!plan || plan.when === 'unsure') return [];
   const now = opts.now || new Date();
-  const range = computeSearchRange(plan.when, plan.customDates, plan.timeSlots, now);
+  const range = computeSearchRange(plan, now);
   if (!range) return [];
 
   const minLead = opts.forBot ? NOTIFY_MIN_LEAD_MS : 30 * MIN_MS;
@@ -545,20 +577,22 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
       const user = await User.findOne({ telegramId }).lean<IUser>();
       if (!user) return res.status(404).json({ error: 'Анкета не найдена' });
 
+      const now = new Date();
       const plan = user.anyaWeeklyPlan || null;
-      const show = shouldShowWeeklyCard(plan);
+      const show = shouldShowWeeklyCard(plan, now);
+      const activePlanDto = formatPlanDto(plan, now);
       let matchingEvents: WeeklyPlanMatchDto[] = [];
       let unseenCount = 0;
 
-      if (plan && plan.when !== 'unsure' && !show) {
-        const scored = await computeScoredMatches(user, plan, { maxResults: 5 });
+      if (plan && activePlanDto && activePlanDto.when !== 'unsure' && !show) {
+        const scored = await computeScoredMatches(user, plan, { maxResults: 5, now });
         const synced = await syncAndFormatMatches(user, scored, false);
         matchingEvents = synced.items;
         unseenCount = synced.unseenCount;
       }
 
       res.json({
-        plan: formatPlanDto(plan),
+        plan: activePlanDto,
         shouldShowCard: show,
         matchingEvents,
         unseenCount
@@ -656,7 +690,7 @@ export function setupAnyaWeeklyPlanRoutes(app: Express) {
         await user.save();
 
         res.json({
-          plan: formatPlanDto(draftPlan),
+          plan: formatPlanDto(draftPlan, now),
           shouldShowCard: false,
           matchingEvents,
           unseenCount: 0,
@@ -782,17 +816,23 @@ const SLOT_LABELS_RU: Record<WeeklyTimeSlot, string> = {
   night: 'ночью'
 };
 
-function describeWhenForTelegram(plan: IAnyaWeeklyPlan): string {
+function describeWhenForTelegram(plan: IAnyaWeeklyPlan, now = new Date()): string {
   let dayPart = 'на эту неделю';
-  if (plan.when === 'today') dayPart = 'на сегодня';
-  else if (plan.when === 'tomorrow') dayPart = 'на завтра';
-  else if (plan.when === 'weekend') dayPart = 'на выходные';
-  else if (plan.when === 'dates' && plan.customDates?.length) {
-    const labels = plan.customDates.slice(0, 3).map((k) => {
+  if (plan.when === 'today') {
+    dayPart = 'на сегодня';
+  } else if (plan.when === 'tomorrow') {
+    const savedDay = plan.updatedAt ? minskDateKey(new Date(plan.updatedAt)) : minskDateKey(now);
+    dayPart = minskDateKey(now) > savedDay ? 'на сегодня' : 'на завтра';
+  } else if (plan.when === 'weekend') {
+    dayPart = 'на выходные';
+  } else if (plan.when === 'dates' && plan.customDates?.length) {
+    const validDates = sanitizeCustomDates(plan.customDates, now);
+    const sourceDates = validDates.length ? validDates : plan.customDates;
+    const labels = sourceDates.slice(0, 3).map((k) => {
       const [, m, d] = k.split('-').map(Number);
       return `${d} ${SHORT_MONTHS_RU[(m || 1) - 1]}`;
     });
-    dayPart = `на ${labels.join(', ')}${plan.customDates.length > 3 ? ` (+${plan.customDates.length - 3})` : ''}`;
+    dayPart = `на ${labels.join(', ')}${sourceDates.length > 3 ? ` (+${sourceDates.length - 3})` : ''}`;
   }
   const slotPart =
     plan.timeSlots?.length && plan.timeSlots.length < 4
@@ -957,7 +997,7 @@ export async function runAnyaWeeklyNotifyTick() {
       ).catch(() => {});
 
       const name = escapeHtml(user.firstName || 'Привет');
-      const whenPhrase = escapeHtml(describeWhenForTelegram(plan));
+      const whenPhrase = escapeHtml(describeWhenForTelegram(plan, now));
       const text = [
         `🤗 <b>${name}, нашла сходку как раз под твоё время ${whenPhrase}!</b>`,
         '',
@@ -1076,7 +1116,7 @@ export async function handleAnyaPlanCommand(message: any): Promise<boolean> {
     ]);
 
     const name = escapeHtml(user.firstName || 'Миша');
-    const whenPhrase = escapeHtml(plan ? describeWhenForTelegram(plan) : 'на эту неделю');
+    const whenPhrase = escapeHtml(plan ? describeWhenForTelegram(plan, now) : 'на эту неделю');
     const html = [
       `🧪 <i>Тест /anyatest · в приложении сейчас тоже загорелось «Новое (+1)»</i>`,
       '',
