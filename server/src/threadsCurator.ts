@@ -13,6 +13,7 @@ import { NO_PHOTO } from './avatars';
 import { escapeHtml, sendTelegramMessage, userMentionHtml } from './utils/telegramNotify';
 import { AREA_COORDINATES } from './profile/areas';
 import { findCityByName } from './data/belarusCities';
+import { normalizeEventText, normalizeExternalUrl } from './utils/dedupeEvents';
 
 /**
  * Находки из Threads для ГУЛЯЙ!:
@@ -495,6 +496,33 @@ async function publishDraftToEvents(d: mongoose.HydratedDocument<IThreadsDraft>)
   const when = d.dateTime && d.dateTime.getTime() > Date.now() - 2 * 3600 * 1000
     ? d.dateTime
     : new Date(Date.now() + 24 * 3600 * 1000);
+
+  // Защита от повторного создания такой же сходки (если пост уже добавлен по другой ссылке или самим автором)
+  const normUrl = normalizeExternalUrl(d.sourceUrl);
+  const normTitle = normalizeEventText(d.title);
+  const normHandle = (d.authorHandle || '').trim().toLowerCase().replace(/^@/, '');
+  const nearEvents = await Event.find({
+    isActive: true,
+    dateTime: {
+      $gte: new Date(when.getTime() - 60 * 60 * 1000),
+      $lte: new Date(when.getTime() + 60 * 60 * 1000)
+    }
+  }).limit(30);
+
+  const existingDuplicate = nearEvents.find((cand) => {
+    if (normUrl && normalizeExternalUrl(cand.external?.url) === normUrl) return true;
+    if (normTitle.length >= 4 && normalizeEventText(cand.title) === normTitle) return true;
+    const candHandle = (cand.external?.authorHandle || '').trim().toLowerCase().replace(/^@/, '');
+    if (normHandle && candHandle && normHandle === candHandle) return true;
+    return false;
+  });
+
+  if (existingDuplicate) {
+    d.status = 'published';
+    d.publishedEventId = String(existingDuplicate._id);
+    await d.save();
+    return existingDuplicate;
+  }
 
   const isPaid = d.payment === 'paid' || d.payment === 'donation';
   const payTo = d.payment === 'donation' || d.payment === 'paid' ? ('host' as const) : undefined;
@@ -992,7 +1020,16 @@ export async function handleThreadsCallback(query: any): Promise<boolean> {
       await answer('Уже опубликовано');
       return true;
     }
-    const ev = await publishDraftToEvents(d as any);
+    const claimedDraft = await ThreadsDraft.findOneAndUpdate(
+      { _id: d._id, status: { $ne: 'published' } },
+      { $set: { status: 'published' } },
+      { new: true }
+    );
+    if (!claimedDraft) {
+      await answer('Уже опубликовано');
+      return true;
+    }
+    const ev = await publishDraftToEvents(claimedDraft as any);
     await answer('Опубликовано в Сходках!');
     if (messageId) await tgCall('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
 

@@ -14,6 +14,7 @@ import { freeSeats, joinBlockReason } from './eventJoin';
 import { eventSummaryHtml, eventAppPath } from './eventNotify';
 import { invitePoint, isKnownArea, nearestArea } from './utils/userLocation';
 import { isEventInUserReach } from './utils/cityScope';
+import { areDuplicateRecommendedEvents, dedupeRecommendedEvents } from './utils/dedupeEvents';
 import { inCityPhrase } from './data/belarusCities';
 import { calculateDistanceMeters } from './utils/geoUtils';
 import { escapeHtml, markCannotMessage, sendTelegramMessage, userMentionHtml } from './utils/telegramNotify';
@@ -673,10 +674,11 @@ async function wishMeetups(wish: IWish, viewer: WishViewer, now: number, notify 
     telegramId: { $in: events.map(event => event.creator.telegramId).filter(id => id > 0) },
     $or: [{ isBanned: true }, { blockedUsers: wish.telegramId }]
   }));
-  return events.filter(event => !blockedHosts.has(event.creator.telegramId)
+  const filtered = events.filter(event => !blockedHosts.has(event.creator.telegramId)
     && (!choice || Boolean(wish.sport && event.extras?.[choice.key] === wish.sport))
     && freeSeats(event) > 0 && !joinBlockReason(event, viewer, wish.telegramId)
     && (notify ? fitsBotInvite(viewer, event, false) : fitsBudget(viewer, event.isPaid, event.price, event.donation)));
+  return dedupeRecommendedEvents(filtered, (ev) => ev);
 }
 
 let watchCursor: Types.ObjectId | undefined;
@@ -1915,13 +1917,14 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
       const hidden = new Set(me?.hiddenEvents || []);
       const includedIds = new Set<string>(excludeSet);
       const items: Array<{ event: any; reason: string; seen: boolean; personal?: boolean; wishId?: string }> = [];
+      const hasDupInItems = (candEv: any) => items.some((existing) => areDuplicateRecommendedEvents(existing.event, candEv));
       let unseenCount = 0;
 
       if (me) {
         const anyaPlanItems = await getAnyaPlanForYouItems(me, formatEvent, now).catch(() => []);
         for (const item of anyaPlanItems) {
           const id = String(item.event?.id || '');
-          if (!id || items.length >= maxItems || includedIds.has(id)) continue;
+          if (!id || items.length >= maxItems || includedIds.has(id) || hasDupInItems(item.event)) continue;
           includedIds.add(id);
           if (!item.seen) unseenCount += 1;
           items.push(item);
@@ -1931,9 +1934,10 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
         for (const { wish, events } of wishEvents) {
           for (const event of events) {
             const id = String(event._id);
-            if (!eligible(event) || items.length >= maxItems || includedIds.has(id) || event.likedBy?.includes(myId)) continue;
+            const formatted = formatEvent(event, myId);
+            if (!eligible(event) || items.length >= maxItems || includedIds.has(id) || event.likedBy?.includes(myId) || hasDupInItems(formatted)) continue;
             includedIds.add(id);
-            items.push({ event: formatEvent(event, myId), reason: wishReason, seen: true, personal: true, wishId: String(wish._id) });
+            items.push({ event: formatted, reason: wishReason, seen: true, personal: true, wishId: String(wish._id) });
           }
         }
       }
@@ -1953,9 +1957,9 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
           if (!ev || !eligible(ev)) continue;
           if (ev.likedBy?.includes(myId)) continue;
           if (ev.participants.some((p) => p.telegramId === myId)) continue;
+          if (includedIds.has(idStr) || hasDupInItems(ev)) continue;
           const seen = Boolean(m.seenInAppAt || m.status === 'bundled' || m.status === 'opened');
           if (!seen) unseenCount++;
-          if (includedIds.has(idStr)) continue;
           if (items.length >= maxItems) continue;
           includedIds.add(idStr);
           items.push({
@@ -2052,7 +2056,9 @@ export function setupSmartGatherRoutes(app: Express, formatEvent: (ev: IEvent, v
         scored.sort((a, b) => b.totalScore - a.totalScore || a.ev.dateTime.getTime() - b.ev.dateTime.getTime());
         exploratory.sort((a, b) => b.totalScore - a.totalScore || a.ev.dateTime.getTime() - b.ev.dateTime.getTime());
 
-        for (const s of [...scored, ...exploratory].slice(0, Math.max(0, maxItems - items.length))) {
+        for (const s of [...scored, ...exploratory]) {
+          if (items.length >= maxItems) break;
+          if (includedIds.has(String(s.ev._id)) || hasDupInItems(s.ev)) continue;
           includedIds.add(String(s.ev._id));
           items.push({
             event: { ...formatEvent(s.ev, myId), smartReason: s.reason },

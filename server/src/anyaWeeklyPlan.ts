@@ -12,6 +12,7 @@ import { createWish, sendWithButtons, wishWindow } from './wishes';
 import { freeSeats, joinBlockReason } from './eventJoin';
 import { eventAppPath, eventSummaryHtml } from './eventNotify';
 import { isEventInUserReach } from './utils/cityScope';
+import { dedupeRecommendedEvents } from './utils/dedupeEvents';
 import { escapeHtml, sendTelegramMessage } from './utils/telegramNotify';
 import { isAdmin } from './news';
 
@@ -472,7 +473,8 @@ async function computeScoredMatches(
   }
 
   scored.sort((a, b) => b.score - a.score || new Date(a.ev.dateTime).getTime() - new Date(b.ev.dateTime).getTime());
-  return scored.slice(0, opts.maxResults ?? 5);
+  const uniqueScored = dedupeRecommendedEvents(scored, (s) => s.ev);
+  return uniqueScored.slice(0, opts.maxResults ?? 5);
 }
 
 async function syncAndFormatMatches(
@@ -816,6 +818,32 @@ const SLOT_LABELS_RU: Record<WeeklyTimeSlot, string> = {
   night: 'ночью'
 };
 
+function formatCompactDateKeysRu(keys: string[]): string {
+  if (!keys.length) return '';
+  const sorted = [...new Set(keys)].sort();
+  const uniqueMonths = new Set(sorted.map((k) => k.slice(0, 7))).size;
+  const maxFull = uniqueMonths > 1 ? 4 : 5;
+  const shown = sorted.length > maxFull ? sorted.slice(0, 4) : sorted;
+  const rest = sorted.length - shown.length;
+
+  const groups: Array<{ ym: string; monthLabel: string; days: number[] }> = [];
+  for (const k of shown) {
+    const [y, m, d] = k.split('-').map(Number);
+    if (!y || !m || !d) continue;
+    const ym = `${y}-${m}`;
+    const monthLabel = SHORT_MONTHS_RU[(m || 1) - 1] || '';
+    const last = groups[groups.length - 1];
+    if (last && last.ym === ym) {
+      last.days.push(d);
+    } else {
+      groups.push({ ym, monthLabel, days: [d] });
+    }
+  }
+
+  const text = groups.map((g) => `${g.days.join(', ')} ${g.monthLabel}`.trim()).join(', ');
+  return rest > 0 ? `${text} (+${rest})` : text;
+}
+
 function describeWhenForTelegram(plan: IAnyaWeeklyPlan, now = new Date()): string {
   let dayPart = 'на эту неделю';
   if (plan.when === 'today') {
@@ -828,11 +856,8 @@ function describeWhenForTelegram(plan: IAnyaWeeklyPlan, now = new Date()): strin
   } else if (plan.when === 'dates' && plan.customDates?.length) {
     const validDates = sanitizeCustomDates(plan.customDates, now);
     const sourceDates = validDates.length ? validDates : plan.customDates;
-    const labels = sourceDates.slice(0, 3).map((k) => {
-      const [, m, d] = k.split('-').map(Number);
-      return `${d} ${SHORT_MONTHS_RU[(m || 1) - 1]}`;
-    });
-    dayPart = `на ${labels.join(', ')}${sourceDates.length > 3 ? ` (+${sourceDates.length - 3})` : ''}`;
+    const formatted = formatCompactDateKeysRu(sourceDates);
+    if (formatted) dayPart = `на ${formatted}`;
   }
   const slotPart =
     plan.timeSlots?.length && plan.timeSlots.length < 4
